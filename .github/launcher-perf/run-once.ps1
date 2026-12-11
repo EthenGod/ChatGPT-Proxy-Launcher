@@ -10,8 +10,15 @@ foreach ($group in 'base','links','combined') {
     git worktree add --quiet --detach $trees[$group] $baseCommit
     if ($LASTEXITCODE) { throw "Unable to check out $group" }
 }
-$firstPatch = Join-Path $PSScriptRoot 'shortcut.patch'
-$secondPatch = Join-Path $PSScriptRoot 'chain.patch'
+function Stage-Patch([string]$Name) {
+    $source = Join-Path $PSScriptRoot $Name
+    $target = Join-Path $scratch $Name
+    $text = [IO.File]::ReadAllText($source) -replace '\r(?=\n)', ''
+    [IO.File]::WriteAllText($target, $text, [Text.UTF8Encoding]::new($false))
+    return $target
+}
+$firstPatch = Stage-Patch 'shortcut.patch'
+$secondPatch = Stage-Patch 'chain.patch'
 foreach ($group in 'links','combined') {
     git -C $trees[$group] apply --index $firstPatch
     if ($LASTEXITCODE) { throw "Shortcut patch failed for $group" }
