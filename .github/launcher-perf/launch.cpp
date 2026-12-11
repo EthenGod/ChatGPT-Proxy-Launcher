@@ -12,15 +12,15 @@ struct Observation {
     LONGLONG legacyCreated, registeredBegin;
 };
 static Observation observation{};
-static std::wstring trial, package, chat, state, module, legacyFixture, addons;
+static std::wstring fixtureTrial, fixturePackage, fixtureChat, fixtureState, fixtureModule, fixtureLegacy, fixtureAddons;
 static bool compareWorker = false;
 static_assert(sizeof(Observation) == 16 * sizeof(LONGLONG));
 
 static HRESULT WINAPI FixtureFolder(REFKNOWNFOLDERID id, DWORD, HANDLE, PWSTR* result) {
     *result = nullptr;
     std::wstring path;
-    if (IsEqualGUID(id, FOLDERID_Programs)) path = trial + L"\\programs";
-    else if (IsEqualGUID(id, FOLDERID_LocalAppData)) path = trial + L"\\local";
+    if (IsEqualGUID(id, FOLDERID_Programs)) path = fixtureTrial + L"\\programs";
+    else if (IsEqualGUID(id, FOLDERID_LocalAppData)) path = fixtureTrial + L"\\local";
     else return E_INVALIDARG;
     const auto bytes = (path.size() + 1) * sizeof(wchar_t);
     *result = static_cast<PWSTR>(CoTaskMemAlloc(bytes));
@@ -32,9 +32,9 @@ static void WINAPI FixtureNotify(LONG, UINT, LPCVOID, LPCVOID) { ++observation.s
 
 static BOOL WINAPI ObserveCreate(PCWSTR exe, PWSTR command, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, PCWSTR cwd, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION process) {
-    const bool primary = !_wcsicmp(exe, chat.c_str());
-    const bool extension = !_wcsnicmp(exe, addons.c_str(), addons.size());
-    const bool legacy = !_wcsicmp(exe, legacyFixture.c_str());
+    const bool primary = !_wcsicmp(exe, fixtureChat.c_str());
+    const bool extension = !_wcsnicmp(exe, fixtureAddons.c_str(), fixtureAddons.size());
+    const bool legacy = !_wcsicmp(exe, fixtureLegacy.c_str());
     if (inherit || (!primary && !extension && !legacy)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     const auto began = Ticks();
     if (primary) observation.mainBegin = began;
@@ -75,11 +75,11 @@ static LONG WINAPI FixturePackages(PCWSTR family, UINT32* count, PWSTR* names, U
 }
 static LONG WINAPI FixturePackagePath(PCWSTR name, UINT32* length, PWSTR data) {
     if (wcscmp(name, LocalPackage)) return ERROR_NOT_FOUND;
-    const auto required = static_cast<UINT32>(package.size() + 1);
+    const auto required = static_cast<UINT32>(fixturePackage.size() + 1);
     const bool fits = *length >= required && data;
     *length = required;
     if (!fits) return ERROR_INSUFFICIENT_BUFFER;
-    CopyMemory(data, package.c_str(), required * sizeof(wchar_t));
+    CopyMemory(data, fixturePackage.c_str(), required * sizeof(wchar_t));
     return ERROR_SUCCESS;
 }
 namespace chain {
@@ -88,10 +88,10 @@ Json TimedRun(const RunOptions& options, PCWSTR application, companions::Start s
         // Prototype only. Empty profiles stay in the original process. This fixture has
         // a fixed registry workload, so no options or user-controlled work are handed off.
         if (GetFileAttributesW(Join(options.root, rules::RegistryFolder).c_str()) != INVALID_FILE_ATTRIBUTES) {
-            auto command = automation::Quote(module) + L" --fixture-worker";
+            auto command = automation::Quote(fixtureModule) + L" --fixture-worker";
             STARTUPINFOW startup{sizeof(startup)};
             PROCESS_INFORMATION worker{};
-            if (CreateProcessW(module.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, trial.c_str(), &startup, &worker)) {
+            if (CreateProcessW(fixtureModule.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, fixtureTrial.c_str(), &startup, &worker)) {
                 CloseHandle(worker.hThread);
                 CloseHandle(worker.hProcess);
                 ++observation.workerCount;
@@ -104,7 +104,7 @@ Json TimedRun(const RunOptions& options, PCWSTR application, companions::Start s
     if (report.Has(L"exitCode")) observation.chainCode = report.At(L"exitCode").Integer(0, 255);
     if (EnvironmentValue(L"CGL_PERF_REPORT") == L"1") {
         const auto bytes = automation::WriteJson(report);
-        if (!Publish(trial + L"\\chain-report.json", bytes.data(), static_cast<DWORD>(bytes.size())))
+        if (!Publish(fixtureTrial + L"\\chain-report.json", bytes.data(), static_cast<DWORD>(bytes.size())))
             throw automation::Invalid("could-not-publish-test-report");
     }
     return report;
@@ -130,23 +130,23 @@ static LONGLONG Time100ns(FILETIME time) {
 }
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show) try {
     observation.entry = Ticks();
-    trial = TrialDirectory();
-    if (trial.empty()) return 90;
-    package = trial + L"\\" + LocalPackage;
-    chat = package + L"\\app\\ChatGPT.exe";
-    state = trial + L"\\local\\ChatGPTProxyLauncher";
+    fixtureTrial = TrialDirectory();
+    if (fixtureTrial.empty()) return 90;
+    fixturePackage = fixtureTrial + L"\\" + LocalPackage;
+    fixtureChat = fixturePackage + L"\\app\\ChatGPT.exe";
+    fixtureState = fixtureTrial + L"\\local\\ChatGPTProxyLauncher";
     wchar_t executable[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (!length || length >= MAX_PATH) return 91;
-    module.assign(executable, length);
-    legacyFixture = state + L"\\StartupApps\\legacy-probe.exe";
-    addons = trial + L"\\extensions\\";
+    fixtureModule.assign(executable, length);
+    fixtureLegacy = fixtureState + L"\\StartupApps\\legacy-probe.exe";
+    fixtureAddons = fixtureTrial + L"\\extensions\\";
     if (!wcscmp(args, L"--fixture-hold-lock")) {
         automation::UserLock lock;
-        if (lock.Acquire(chain::Join(state, L"chain-start"), 0) != ERROR_SUCCESS) return 106;
+        if (lock.Acquire(chain::Join(fixtureState, L"chain-start"), 0) != ERROR_SUCCESS) return 106;
         const auto ready = Ticks();
-        if (!Publish(trial + L"\\lock.bin", &ready, sizeof(ready))) return 107;
-        const auto release = trial + L"\\release-lock";
+        if (!Publish(fixtureTrial + L"\\lock.bin", &ready, sizeof(ready))) return 107;
+        const auto release = fixtureTrial + L"\\release-lock";
         const auto deadline = GetTickCount64() + 10000;
         while (GetFileAttributesW(release.c_str()) == INVALID_FILE_ATTRIBUTES) {
             if (GetTickCount64() >= deadline) return 108;
@@ -158,8 +158,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     compareWorker = !wcscmp(args, FixtureArgs) && EnvironmentValue(L"CGL_PERF_WORKER") == L"1";
     int status = 0;
     if (worker) {
-        const chain::RunOptions options{state, module, 0};
-        status = static_cast<int>(chain::TimedRun(options, chat.c_str(), StartApplication).At(L"exitCode").Integer(0, 255));
+        const chain::RunOptions options{fixtureState, fixtureModule, 0};
+        status = static_cast<int>(chain::TimedRun(options, fixtureChat.c_str(), StartApplication).At(L"exitCode").Integer(0, 255));
     } else {
         status = LauncherEntry(instance, previous, args, show);
     }
@@ -172,7 +172,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         return 92;
     observation.cpu100ns = Time100ns(kernel) + Time100ns(user);
     observation.peakCommit = static_cast<LONGLONG>(memory.PeakPagefileUsage);
-    return Publish(trial + (worker ? L"\\worker.bin" : L"\\launcher.bin"), &observation, sizeof(observation)) ? status : 93;
+    return Publish(fixtureTrial + (worker ? L"\\worker.bin" : L"\\launcher.bin"), &observation, sizeof(observation)) ? status : 93;
 } catch (...) {
     return 94;
 }

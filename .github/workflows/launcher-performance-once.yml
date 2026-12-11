@@ -1,5 +1,5 @@
 name: One-time launcher startup A/B
-run-name: Launcher A/B with canonical patch inputs
+run-name: Launcher A/B with isolated fixture symbols
 on:
   push:
     branches: [ci/launcher-performance-20261211]
