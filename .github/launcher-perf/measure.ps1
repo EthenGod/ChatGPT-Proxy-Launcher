@@ -302,7 +302,12 @@ if ($CompareWorker) { 'PASS: worker no-work gate, explicit receipt, main failure
 foreach ($group in ($rows | Group-Object comparison,scenario,group)) {
     $metrics = [ordered]@{ group = $group.Name; n = $group.Count }
     foreach ($field in 'repairMs','mainCreatedMs','windowReadyMs','launcherExitMs','firstCompanionMs','chainEndMs','workloadSerialWaitMs','workloadCriticalPathWaitMs','launcherCpuMs','workerCpuMs','totalLauncherCpuMs','launcherPeakCommitMiB','workerPeakCommitMiB','treeExitObservedMs','treeCpuMs','treePeakCommitMiB','treeProcessCount') {
-        $values = @($group.Group.$field | Where-Object { $null -ne $_ } | Sort-Object)
+        $values = @($group.Group | ForEach-Object {
+            $value = $_.PSObject.Properties[$field].Value
+            if ($null -ne $value -and ![string]::IsNullOrEmpty([string]$value)) {
+                [double]$value
+            }
+        } | Sort-Object)
         if ($values.Count -ne $group.Count) { continue }
         $mid = [int][Math]::Floor($values.Count / 2)
         $median = if ($values.Count % 2) { $values[$mid] } else { ($values[$mid - 1] + $values[$mid]) / 2 }
