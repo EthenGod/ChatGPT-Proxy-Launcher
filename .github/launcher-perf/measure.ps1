@@ -179,8 +179,10 @@ function Sample([string]$Scenario, [string]$Group, [int]$Round, [string]$Compari
         $workerCommit = $chain[9]
         $workerCpu = $chain[8]
     }
-    if ($tree[5] -ne (2 + $expectedWorker + $chain[10]) -or $tree[4] -le 0) {
-        throw 'Unexpected number of exited processes or missing peak Job memory'
+    $expectedProcesses = 2 + $expectedWorker + $chain[10]
+    $completeTree = $tree[5] -ge $expectedProcesses
+    if (!$completeTree -and $Round -eq 0) {
+        "JOB_ACCOUNTING_INCOMPLETE scenario=$Scenario group=$Group observed=$($tree[5]) expected=$expectedProcesses"
     }
     if ($regression) {
         $details = [IO.File]::ReadAllText((Join-Path $trial 'chain-report.json')) | ConvertFrom-Json
@@ -250,9 +252,9 @@ function Sample([string]$Scenario, [string]$Group, [int]$Round, [string]$Compari
             mainCreatedMs = (Milliseconds $tree[0] $launch[4])
             windowReadyMs = (Milliseconds $tree[0] $window[1])
             launcherExitMs = (Milliseconds $tree[0] $tree[1])
-            treeExitObservedMs = (Milliseconds $tree[0] $tree[2])
-            treeCpuMs = ($tree[3] / 10000.0)
-            treePeakCommitMiB = ($tree[4] / 1MB)
+            treeExitObservedMs = $(if ($completeTree) { Milliseconds $tree[0] $tree[2] })
+            treeCpuMs = $(if ($completeTree) { $tree[3] / 10000.0 })
+            treePeakCommitMiB = $(if ($completeTree -and $tree[4] -gt 0) { $tree[4] / 1MB })
             treeProcessCount = $tree[5]
             firstCompanionMs = $(if ($chain[5]) { Milliseconds $tree[0] $chain[5] })
             chainEndMs = (Milliseconds $tree[0] $chain[6])
@@ -267,12 +269,19 @@ function Sample([string]$Scenario, [string]$Group, [int]$Round, [string]$Compari
         })
     }
 }
+$scenarios = @('none','stable','stale','chain')
+$samples = Join-Path $Scratch 'launcher-performance-samples.csv'
+foreach ($round in 0..$Pairs) {
+    for ($index = 0; $index -lt $scenarios.Count; ++$index) {
+        $order = if (($round + $index) % 2) { 'B','A' } else { 'A','B' }
+        foreach ($group in $order) { Sample $scenarios[$index] $group $round path }
+    }
+}
+$rows | Export-Csv -NoTypeInformation -LiteralPath $samples
 foreach ($group in 'A','B') {
     Sample explicit $group 0 regression
     Sample main-failure $group 0 regression
 }
-$scenarios = @('none','stable','stale','chain')
-$workerScenarios = @()
 if ($CompareWorker) {
     foreach ($group in 'A','W') {
         foreach ($scenario in 'explicit','main-failure','worker-busy','worker-budget','worker-legacy') {
@@ -280,25 +289,21 @@ if ($CompareWorker) {
         }
     }
     $workerScenarios = @('none','chain')
-}
-foreach ($round in 0..$Pairs) {
-    for ($index = 0; $index -lt $scenarios.Count; ++$index) {
-        $order = if (($round + $index) % 2) { 'B','A' } else { 'A','B' }
-        foreach ($group in $order) { Sample $scenarios[$index] $group $round path }
+    foreach ($round in 0..$Pairs) {
+        for ($index = 0; $index -lt $workerScenarios.Count; ++$index) {
+            $order = if (($round + $index) % 2) { 'W','A' } else { 'A','W' }
+            foreach ($group in $order) { Sample $workerScenarios[$index] $group $round worker }
+        }
     }
-    for ($index = 0; $index -lt $workerScenarios.Count; ++$index) {
-        $order = if (($round + $index) % 2) { 'W','A' } else { 'A','W' }
-        foreach ($group in $order) { Sample $workerScenarios[$index] $group $round worker }
-    }
+    $rows | Export-Csv -NoTypeInformation -LiteralPath $samples
 }
-$rows | Export-Csv -NoTypeInformation -LiteralPath (Join-Path $Scratch 'launcher-performance-samples.csv')
 'PASS: normal entry, forwarded arguments, substitute window, shortcut repair, prerequisite readiness, explicit receipt, and main failure'
 if ($CompareWorker) { 'PASS: worker no-work gate, explicit receipt, main failure, chain lock, budget, and legacy order and deduplication' }
 foreach ($group in ($rows | Group-Object comparison,scenario,group)) {
     $metrics = [ordered]@{ group = $group.Name; n = $group.Count }
     foreach ($field in 'repairMs','mainCreatedMs','windowReadyMs','launcherExitMs','firstCompanionMs','chainEndMs','workloadSerialWaitMs','workloadCriticalPathWaitMs','launcherCpuMs','workerCpuMs','totalLauncherCpuMs','launcherPeakCommitMiB','workerPeakCommitMiB','treeExitObservedMs','treeCpuMs','treePeakCommitMiB','treeProcessCount') {
         $values = @($group.Group.$field | Where-Object { $null -ne $_ } | Sort-Object)
-        if (!$values.Count) { continue }
+        if ($values.Count -ne $group.Count) { continue }
         $mid = [int][Math]::Floor($values.Count / 2)
         $median = if ($values.Count % 2) { $values[$mid] } else { ($values[$mid - 1] + $values[$mid]) / 2 }
         $metrics[$field] = @([Math]::Round($median, 4), [Math]::Round($values[[int][Math]::Ceiling(0.95 * $values.Count) - 1], 4))

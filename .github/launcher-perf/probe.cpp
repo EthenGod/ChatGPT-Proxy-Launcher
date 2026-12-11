@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "fixture.h"
+#include <shellapi.h>
 #include <shlobj.h>
 #include <propkey.h>
 #include <wrl/client.h>
@@ -44,7 +45,7 @@ static int Link(const std::wstring& path, PCWSTR target, bool verify) {
         || FAILED(file->Save(path.c_str(), TRUE)) ? 16 : 0;
 }
 
-int wmain(int argc, wchar_t** argv) {
+static int Probe(int argc, wchar_t** argv) {
     const auto entered = Ticks();
     const auto trial = TrialDirectory();
     if (trial.empty()) return 2;
@@ -78,4 +79,13 @@ int wmain(int argc, wchar_t** argv) {
     const LONGLONG stamps[]{entered, Ticks()};
     DestroyWindow(window);
     return visible && Publish(trial + L"\\window.bin", stamps, sizeof(stamps)) ? 0 : 8;
+}
+
+int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) {
+    int argc = 0;
+    auto* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 17;
+    const int result = argc ? Probe(argc, argv) : 17;
+    LocalFree(argv);
+    return result;
 }

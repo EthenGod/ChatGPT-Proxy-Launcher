@@ -1,5 +1,5 @@
 name: One-time launcher startup A/B
-run-name: Launcher A/B with isolated fixture symbols
+run-name: Launcher A/B with GUI child and separate Job counters
 on:
   push:
     branches: [ci/launcher-performance-20261211]

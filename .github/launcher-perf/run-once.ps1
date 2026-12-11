@@ -40,11 +40,21 @@ foreach ($group in 'base','links','combined') {
         if ($LASTEXITCODE) { throw "Native build failed for $group" }
     } finally { Pop-Location }
 }
+$comparisonErrors = [Collections.Generic.List[string]]::new()
 foreach ($group in 'links','combined') {
     $stage = (New-Item -ItemType Directory -Path (Join-Path $scratch "replay-$group")).FullName
     "COMPARISON candidate=$group pairs=24"
-    & (Join-Path $PSScriptRoot 'measure.ps1') -Baseline $trees.base -Candidate $trees[$group] -Scratch $stage -Pairs 24 -CompareWorker:($group -eq 'combined')
-    Move-Item -LiteralPath (Join-Path $stage 'launcher-performance-samples.csv') -Destination (Join-Path $report "$group.csv")
+    try {
+        & (Join-Path $PSScriptRoot 'measure.ps1') -Baseline $trees.base -Candidate $trees[$group] -Scratch $stage -Pairs 24 -CompareWorker:($group -eq 'combined')
+    } catch {
+        $comparisonErrors.Add("$group $($_.Exception.Message)")
+        "COMPARISON_FAILED group=$group $($_.Exception.Message)"
+    } finally {
+        $samples = Join-Path $stage 'launcher-performance-samples.csv'
+        if (Test-Path -LiteralPath $samples) {
+            Move-Item -LiteralPath $samples -Destination (Join-Path $report "$group.csv")
+        }
+    }
 }
 
 # Existing test entry points with native MSVC objects from the same source tree.
@@ -70,3 +80,5 @@ foreach ($group in 'base','links','combined') {
         }
     } finally { Pop-Location }
 }
+
+if ($comparisonErrors.Count) { throw 'One or more benchmark checks failed. Completed comparisons and regression results were retained.' }

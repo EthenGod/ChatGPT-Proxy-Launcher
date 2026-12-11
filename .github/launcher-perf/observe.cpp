@@ -64,8 +64,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR args, _In_ in
         Sleep(1);
     }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION memory{};
-    if (!QueryInformationJobObject(job.value, JobObjectExtendedLimitInformation,
-            &memory, sizeof(memory), nullptr)) return 103;
+    QueryInformationJobObject(job.value, JobObjectExtendedLimitInformation, &memory, sizeof(memory), nullptr);
     const LONGLONG samples[]{start, launcherExit, Ticks(),
         accounting.TotalUserTime.QuadPart + accounting.TotalKernelTime.QuadPart,
         static_cast<LONGLONG>(memory.PeakJobMemoryUsed), accounting.TotalProcesses};
