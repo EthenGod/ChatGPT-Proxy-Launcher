@@ -18,6 +18,16 @@ static size_t dispatchAllocations = 0, dispatchBytes = 0;
 static LARGE_INTEGER dispatchStarted{}, dispatchCreated{};
 static bool checkLaunchLifetime = false, launchScratchReleased = false, launchThreadClosed = false;
 static HANDLE launchedProcess = nullptr, launchedThread = nullptr;
+static PWSTR failedFolderBuffer = nullptr;
+static HRESULT WINAPI TestKnownFolder(REFKNOWNFOLDERID id, DWORD flags, HANDLE token, PWSTR* path) {
+    if (!failedFolderBuffer) return SHGetKnownFolderPath(id, flags, token, path);
+    *path = failedFolderBuffer;
+    return E_FAIL;
+}
+static void WINAPI TestTaskFree(void* value) {
+    if (value == failedFolderBuffer) failedFolderBuffer = nullptr;
+    CoTaskMemFree(value);
+}
 static DWORD WINAPI TestTempPath(DWORD capacity, LPWSTR buffer) {
     if (protocolTempRoot.empty()) return GetTempPathW(capacity, buffer);
     if (capacity <= protocolTempRoot.size()) return static_cast<DWORD>(protocolTempRoot.size() + 1);
@@ -69,6 +79,11 @@ static HRESULT WINAPI FakeDialog(const TASKDIALOGCONFIG* c, int*, int*, BOOL*) {
     c->pfCallback(nullptr, TDN_TIMER, 9999, 0, 0); c->pfCallback(nullptr, TDN_TIMER, 10000, 0, 0); return S_OK;
 }
 static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { static_cast<USEROBJECTFLAGS*>(data)->dwFlags = WSF_VISIBLE; return TRUE; }
+// Keep the instrumented deleter distinct from production definitions in linked objects.
+#define native chain_test_native
+#define CoTaskMemFree TestTaskFree
+#include "../src/NativeMemory.h"
+#undef CoTaskMemFree
 #define TaskDialogIndirect FakeDialog
 #define SendMessageW FakeMessage
 #define GetUserObjectInformationW FakeUserObject
@@ -83,7 +98,10 @@ static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { sta
 #define GetTempPathW TestTempPath
 #define CreateProcessW TestCreateProcess
 #define WaitForSingleObject TestWaitForProcess
+#define SHGetKnownFolderPath TestKnownFolder
 #include "../src/CompanionRunner.cpp"
+#undef SHGetKnownFolderPath
+#undef native
 #undef CreateJobObjectW
 #undef QueryInformationJobObject
 #undef GetEnvironmentStringsW
@@ -256,6 +274,21 @@ int wmain(int argc, wchar_t** argv) {
         protocolTempRoot = base + L"\\";
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
+        {
+            const auto resultPath = Join(base, L"failed-folder-result.json");
+            const auto arguments = L"--launcher-chain --result " + automation::Quote(resultPath) + L" --";
+            chain::Invocation invocation;
+            const auto bytes = (base.size() + 1) * sizeof(wchar_t);
+            failedFolderBuffer = static_cast<PWSTR>(CoTaskMemAlloc(bytes));
+            REQUIRE(failedFolderBuffer);
+            CopyMemory(failedFolderBuffer, base.c_str(), bytes);
+            const int status = invocation.Parse(arguments.c_str());
+            const bool released = failedFolderBuffer == nullptr;
+            if (!released) TestTaskFree(failedFolderBuffer);
+            REQUIRE(status == 20 && released && !invocation.output.Ready());
+            REQUIRE(GetFileAttributesW(resultPath.c_str()) == INVALID_FILE_ATTRIBUTES);
+            puts("PASS chain folder lookup failure: API buffer released, no result file created");
+        }
         Case unreadablePolicy(base, L"unreadable-policy", self, L"task"); unreadablePolicy.Register();
         const auto policyPath = Join(unreadablePolicy.paths.defaultDirectory, automation::contract::PolicyFile);
         automation::Handle heldPolicy(CreateFileW(policyPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr));

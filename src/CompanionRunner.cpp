@@ -263,9 +263,10 @@ bool Succeeded(const Json& item) { return rules::ItemSucceeded(item.At(L"status"
 }
 std::wstring RootDirectory() {
     PWSTR path = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &path))) throw Invalid("local-data-unavailable");
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &path);
     native::TaskPtr<wchar_t> ownedPath(path);
-    return Join(path, companions::Root);
+    if (FAILED(hr)) throw Invalid("local-data-unavailable");
+    return Join(ownedPath.get(), companions::Root);
 }
 Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto report = Json::Object(); report[L"entries"] = Json::Array(); report[L"chainStatus"] = Json(L"completed"); report[L"exitCode"] = Json::Number(0);
@@ -330,7 +331,8 @@ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) 
                         result = Item(r.id, outcome.status.c_str(), outcome.code, tries, GetTickCount64() - began);
                     }
                 }
-                success[r.id] = rules::DependencyReady(result.At(L"status").String()); items.array.push_back(result);
+                success[r.id] = rules::DependencyReady(result.At(L"status").String());
+                items.array.push_back(std::move(result));
             }
         }
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
