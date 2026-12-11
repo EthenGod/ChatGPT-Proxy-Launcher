@@ -1,0 +1,109 @@
+diff --git a/src/ChatGPTProxyLauncher.cpp b/src/ChatGPTProxyLauncher.cpp
+index a82f0ae..2bee891 100644
+--- a/src/ChatGPTProxyLauncher.cpp
++++ b/src/ChatGPTProxyLauncher.cpp
+@@ -243,6 +243,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
+     if (result) return error(result);
+     try {
+         if (invocation.options.root.empty()) invocation.options.root = chain::RootDirectory();
++        invocation.options.reportNoWork = explicitChain;
+         const auto report = chain::Run(invocation.options, chat, StartApplication);
+         return explicitChain ? invocation.Finish(0, report) : 0;
+     } catch (...) {
+diff --git a/src/CompanionRunner.cpp b/src/CompanionRunner.cpp
+index 1d4ef73..e08426c 100644
+--- a/src/CompanionRunner.cpp
++++ b/src/CompanionRunner.cpp
+@@ -260,6 +260,13 @@ void LegacyResult(PCWSTR file, DWORD error) {
+     legacyResults->array.push_back(Item(L"legacy:" + std::wstring(leaf), error == ERROR_TIMEOUT ? L"skipped-budget" : error ? L"failed" : L"started-unverified", error == ERROR_TIMEOUT ? L"budget-exhausted" : error == ERROR_ALREADY_EXISTS ? L"legacy-entry-conflict" : error ? L"start-failed" : L"", error == ERROR_ALREADY_EXISTS ? 0 : 1));
+ }
+ bool Succeeded(const Json& item) { return rules::ItemSucceeded(item.At(L"status").String()); }
++Json EmptyReport(PCWSTR status = L"completed", int exitCode = 0) {
++    auto report = Json::Object();
++    report[L"entries"] = Json::Array();
++    report[L"chainStatus"] = Json(status);
++    report[L"exitCode"] = Json::Number(exitCode);
++    return report;
++}
+ }
+ std::wstring RootDirectory() {
+     PWSTR path = nullptr;
+@@ -268,13 +275,16 @@ std::wstring RootDirectory() {
+     return Join(path, companions::Root);
+ }
+ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
+-    auto report = Json::Object(); report[L"entries"] = Json::Array(); report[L"chainStatus"] = Json(L"completed"); report[L"exitCode"] = Json::Number(0);
++    Json report;
+     bool notify = options.feedback != 0;
+     try {
+         wchar_t guard[2]{};
+-        if (GetEnvironmentVariableW(Guard, guard, 2)) { report[L"chainStatus"] = Json(L"not-started"); report[L"exitCode"] = Json::Number(10); return report; }
++        if (GetEnvironmentVariableW(Guard, guard, 2))
++            return options.reportNoWork ? EmptyReport(L"not-started", 10) : Json{};
+         const auto folder = Join(options.root, rules::RegistryFolder), legacy = Join(options.root, companions::Folder);
+-        if (!DirectoryExists(folder) && !DirectoryExists(legacy)) return report;
++        if (!DirectoryExists(folder) && !DirectoryExists(legacy))
++            return options.reportNoWork ? EmptyReport() : Json{};
++        report = EmptyReport();
+         automation::UserLock lock;
+         const DWORD locked = lock.Acquire(Join(options.root, L"chain-start"), 0);
+         if (locked) { report[L"chainStatus"] = Json(L"skipped-busy"); report[L"exitCode"] = Json::Number(10); return report; }
+@@ -330,14 +340,17 @@ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart)
+                         result = Item(r.id, outcome.status.c_str(), outcome.code, tries, GetTickCount64() - began);
+                     }
+                 }
+-                success[r.id] = rules::DependencyReady(result.At(L"status").String()); items.array.push_back(result);
++                success[r.id] = rules::DependencyReady(result.At(L"status").String());
++                items.array.push_back(std::move(result));
+             }
+         }
+         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
+             report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial"); if (notify) NotifyFailures(report);
+         }
+     } catch (...) {
+-        legacyResults = nullptr; activeRecords = nullptr; report[L"chainStatus"] = Json(L"partial"); report[L"exitCode"] = Json::Number(10);
++        legacyResults = nullptr; activeRecords = nullptr;
++        if (report.type == Json::Type::Null) report = EmptyReport(L"partial", 10);
++        else { report[L"chainStatus"] = Json(L"partial"); report[L"exitCode"] = Json::Number(10); }
+         report[L"entries"].array.push_back(Item(L"registry", L"failed", L"chain-read-failed"));
+         if (notify) NotifyFailures(report);
+     }
+diff --git a/src/CompanionRunner.h b/src/CompanionRunner.h
+index 9bb80e7..bce832f 100644
+--- a/src/CompanionRunner.h
++++ b/src/CompanionRunner.h
+@@ -8,6 +8,7 @@ Json DeploymentInfo(const std::wstring& root);
+ struct RunOptions {
+     std::wstring root, launcher;
+     int feedback = -1; // -1 policy, 0 quiet, 1 notify.
++    bool reportNoWork = true; // Ordinary startup discards the report when nothing ran.
+ };
+ // Report construction can allocate; the launcher owns the final exception boundary.
+ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart);
+diff --git a/tests/chain-tests.cpp b/tests/chain-tests.cpp
+index fac8440..9bae198 100644
+--- a/tests/chain-tests.cpp
++++ b/tests/chain-tests.cpp
+@@ -256,6 +256,22 @@ int wmain(int argc, wchar_t** argv) {
+         protocolTempRoot = base + L"\\";
+         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
+         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
++        {
++            chain::RunOptions options{Join(base, L"no-work"), self, 0};
++            Json idle;
++            size_t explicitAllocations = 0, ordinaryAllocations = 0;
++            { memory_fault::Scope count; idle = chain::Run(options, L"ChatGPT.exe", Legacy); explicitAllocations = memory_fault::calls; }
++            REQUIRE(idle.At(L"chainStatus").String() == L"completed" && idle.At(L"entries").array.empty());
++            options.reportNoWork = false;
++            { memory_fault::Scope count; idle = chain::Run(options, L"ChatGPT.exe", Legacy); ordinaryAllocations = memory_fault::calls; }
++            REQUIRE(idle.type == Json::Type::Null && ordinaryAllocations < explicitAllocations);
++            REQUIRE(SetEnvironmentVariableW(automation::contract::Guard, L"1"));
++            REQUIRE(chain::Run(options, L"ChatGPT.exe", Legacy).type == Json::Type::Null);
++            options.reportNoWork = true;
++            idle = chain::Run(options, L"ChatGPT.exe", Legacy);
++            REQUIRE(idle.At(L"chainStatus").String() == L"not-started" && idle.At(L"exitCode").Integer(0, 255) == 10);
++            REQUIRE(SetEnvironmentVariableW(automation::contract::Guard, nullptr));
++        }
+         Case unreadablePolicy(base, L"unreadable-policy", self, L"task"); unreadablePolicy.Register();
+         const auto policyPath = Join(unreadablePolicy.paths.defaultDirectory, automation::contract::PolicyFile);
+         automation::Handle heldPolicy(CreateFileW(policyPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr));
