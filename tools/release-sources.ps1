@@ -36,6 +36,7 @@ $files = @(
     'docs/automation-maintenance.md'
     'docs/automation-review.md'
     'docs/automation-usage.md'
+    'docs/companion-adaptation.md'
     'docs/companion-protocol-v1.md'
     'docs/developer-guide.md'
     'docs/examples/companion-config-v1.json'
