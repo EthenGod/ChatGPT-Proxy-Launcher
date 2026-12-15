@@ -44,16 +44,20 @@
 
 ## 复制给 AI 的提示词
 
+把当前指南的链接和目标使用的 Launcher 版本一并交给 AI。指南链接可以指向文档分支；接口以实际安装版本为准。
+
 ```text
 请为以下程序评估并实现最小的 ChatGPT Launcher 链式启动适配。
 
+适配指南链接、Launcher 已安装或计划安装的版本：<填写>
 目标项目、版本及源码或可信文档：<填写>
 可改源码的范围、启动入口或宿主、参数和工作目录：<填写>
 需要顺带启动、等待任务完成，还是确认功能就绪：<填写>
 完成或就绪的证据、单实例接口、允许测试的范围：<填写，未知写未知>
 
-先读 EthenGod/ChatGPT-Proxy-Launcher 对应版本的 docs/companion-adaptation.md、
-docs/companion-protocol-v1.md、docs/automation-usage.md 和关联 Schema、示例。
+先读上面链接里的适配指南。指南可来自文档分支，不一定随已安装版本发布。
+然后按实际安装的 Launcher 版本和能力查询结果，核对该版本的
+docs/companion-protocol-v1.md、docs/automation-usage.md 和相关 Schema、示例。
 结合目标项目的源码或可信文档，在 StartupApps、直接注册入口和独立适配器中选择，
 说明依据、缺少的证据、验收状态和拟改文件。宿主插件先核对官方加载入口。
 只要顺带启动就给配置器操作，无需为目标程序创建 Launcher 分支。
