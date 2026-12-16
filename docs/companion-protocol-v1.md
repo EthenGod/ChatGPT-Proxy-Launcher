@@ -370,6 +370,8 @@ ChatGPTProxyLauncher.exe --launcher-chain --result <新文件绝对路径> --fee
 
 ## 8. 常见接入场景
 
+[适配指南与 AI 提示词](companion-adaptation.md)说明普通程序、宿主插件和独立适配器的选型及验收步骤。
+
 以下约定使用现有 v1 字段，不代表新增了心跳、自动更新或停止进程接口。
 
 ### 桌面插件与已有实例
