@@ -10,7 +10,26 @@
 #include "../src/TaskbarShortcut.h"
 #include "../src/StartupApps.h"
 #include "../src/CompanionRunner.h"
+#include "../src/PackagedChat.h"
 #include "MemoryFault.h"
+static constexpr wchar_t RealChat[] = L"C:\\Launcher Test\\Package\\app\\ChatGPT.exe";
+static constexpr wchar_t TestAlias[] = L"C:\\Fixture\\WindowsApps\\chatgpt-desktop.exe";
+static unsigned aliasCalls = 0, activationCalls = 0;
+static bool aliasPresent = true;
+static DWORD activationStatus = 0, creationError = ERROR_ACCESS_DENIED;
+static std::wstring activationId, activationArguments;
+namespace packaged {
+static std::wstring TestOpenAlias(PCWSTR executable, automation::Handle&) {
+    ++aliasCalls;
+    return aliasPresent && !wcscmp(executable, RealChat) ? TestAlias : L"";
+}
+static DWORD TestActivate(PCWSTR app, PCWSTR arguments) {
+    ++activationCalls;
+    activationId = app;
+    activationArguments = arguments;
+    return activationStatus;
+}
+}
 static unsigned companionCalls = 0;
 static unsigned companionFailure = 0;
 static bool testCompanion = false;
@@ -65,7 +84,11 @@ static BOOL WINAPI TestFreeEnvironment(LPWCH value) {
 #define HeapFree TestFree
 #define GetEnvironmentStringsW TestEnvironment
 #define FreeEnvironmentStringsW TestFreeEnvironment
+#define OpenAlias TestOpenAlias
+#define Activate TestActivate
 #include "../src/ChatGPTProxyLauncher.cpp"
+#undef Activate
+#undef OpenAlias
 #undef GetPackagesByPackageFamily
 #undef PackageIdFromFullName
 #undef GetPackagePathByFullName
@@ -206,7 +229,7 @@ static BOOL WINAPI TestCreate(PCWSTR exe, PWSTR command, LPSECURITY_ATTRIBUTES p
         process->hProcess = createdProcess; process->hThread = createdThread;
         return TRUE;
     }
-    SetLastError(ERROR_ACCESS_DENIED); return FALSE;
+    SetLastError(creationError); return FALSE;
 }
 
 static DWORD WINAPI TestMessage(DWORD flags, LPCVOID source, DWORD error, DWORD language, LPWSTR buffer,
@@ -277,6 +300,65 @@ static int CheckLookup() {
     return 0;
 }
 
+static int CheckPackageIdentity(const std::wstring& outputDir) {
+    // App and Skydive share an EXE. The launcher always needs the registered main app.
+    const auto link = std::make_unique<packaged::AliasData>();
+    const auto matches = [&](PCWSTR family, PCWSTR app, PCWSTR target) {
+        std::wstring fields;
+        for (const auto value : {family, app, target}) { fields += value; fields.push_back(0); }
+        link->tag = IO_REPARSE_TAG_APPEXECLINK;
+        link->version = 3;
+        const auto size = fields.size() * sizeof(wchar_t);
+        if (size > sizeof(link->fields)) return false;
+        CopyMemory(link->fields, fields.data(), size);
+        link->length = static_cast<WORD>(sizeof(DWORD) + size);
+        return packaged::MatchesAlias(*link, static_cast<DWORD>(offsetof(packaged::AliasData, fields) + size), RealChat);
+    };
+    REQUIRE(!matches(L"wrong", packaged::MainApp, RealChat));
+    REQUIRE(!matches(packaged::Family, L"OpenAI.Codex_2p2nqsd0c76g0!Skydive", RealChat));
+    REQUIRE(!matches(packaged::Family, packaged::MainApp, L"C:\\Other\\ChatGPT.exe"));
+    REQUIRE(matches(packaged::Family, packaged::MainApp, RealChat));
+    const DWORD bytes = static_cast<DWORD>(offsetof(packaged::AliasData, version) + link->length);
+    REQUIRE(!packaged::MatchesAlias(*link, bytes - 1, RealChat));
+    REQUIRE(!packaged::MatchesAlias(*link, 0, RealChat));
+    link->tag = IO_REPARSE_TAG_SYMLINK;
+    REQUIRE(!packaged::MatchesAlias(*link, bytes, RealChat));
+    link->tag = IO_REPARSE_TAG_APPEXECLINK;
+    link->length = static_cast<WORD>(link->length - sizeof(wchar_t));
+    REQUIRE(!packaged::MatchesAlias(*link, bytes - static_cast<DWORD>(sizeof(wchar_t)), RealChat));
+
+    std::wstring arguments = L"--proxy-server=http://proxy.invalid:3128  --open-skydive \"\" --text=\"中文 空格\"";
+    std::wstring check = L"--launcher-check " + arguments;
+    createCalls = aliasCalls = activationCalls = companionCalls = environmentReads = 0;
+    REQUIRE(wWinMain(nullptr, nullptr, check.data(), 0) == 0);
+    REQUIRE(!aliasCalls && !activationCalls && !createCalls && !companionCalls && !environmentReads);
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
+    REQUIRE(aliasCalls == 1 && !activationCalls && createCalls == 1 && companionCalls == 1);
+    REQUIRE(application == TestAlias && workingDirectory == L"C:\\Launcher Test\\Package\\app");
+    REQUIRE(forwarded == std::wstring(L"\"") + RealChat + L"\" " + arguments);
+    REQUIRE(environmentRecipient == TestAlias && environmentReads == 1);
+
+    aliasPresent = false;
+    auto chain = L"--launcher-chain --result \"" + outputDir + L"\\activate.json\" -- --launcher-no-cloud-proxy " + arguments;
+    REQUIRE(wWinMain(nullptr, nullptr, chain.data(), 0) == 0);
+    REQUIRE(activationId == L"OpenAI.Codex_2p2nqsd0c76g0!App" && activationArguments == arguments);
+    REQUIRE(activationCalls == 1 && createCalls == 1 && companionCalls == 2 && environmentReads == 1);
+    activationStatus = ERROR_ACCESS_DENIED;
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_ACCESS_DENIED);
+    REQUIRE(activationCalls == 2 && createCalls == 1 && companionCalls == 2);
+    activationStatus = 0;
+    aliasPresent = true;
+    createSuccess = false;
+    creationError = ERROR_FILE_NOT_FOUND;
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
+    REQUIRE(activationCalls == 3 && createCalls == 2 && companionCalls == 3);
+    creationError = ERROR_ACCESS_DENIED;
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_ACCESS_DENIED);
+    REQUIRE(activationCalls == 3 && createCalls == 3 && companionCalls == 3);
+    createSuccess = true;
+    return 0;
+}
+
 static int CheckCloudDispatch(const std::wstring& outputDir) {
     const std::wstring args = L"\"--proxy-server=https://[::1]:9443\"\t --text=\"中文 空格\" \"\" -- --no-proxy-server";
     const std::wstring disabled = L"\"--launcher-no-cloud-proxy\"   " + args;
@@ -288,8 +370,8 @@ static int CheckCloudDispatch(const std::wstring& outputDir) {
         createCalls = customEnvironmentCalls = environmentReads = environmentFrees = 0;
         REQUIRE(wWinMain(nullptr, nullptr, command.data(), 0) == 0);
         REQUIRE(createCalls == 2 && customEnvironmentCalls == 1 && companionStartCode == 0);
-        REQUIRE(environmentRecipient == L"C:\\Launcher Test\\Package\\app\\ChatGPT.exe");
-        REQUIRE(environmentCommand == L"\"" + environmentRecipient + L"\" " + args);
+        REQUIRE(environmentRecipient == TestAlias);
+        REQUIRE(environmentCommand == std::wstring(L"\"") + RealChat + L"\" " + args);
         REQUIRE(environmentEntries == expected && environmentReads == 1 && environmentFrees == 1);
     }
     testCompanion = false;
@@ -298,12 +380,12 @@ static int CheckCloudDispatch(const std::wstring& outputDir) {
     createCalls = customEnvironmentCalls = 0;
     REQUIRE(wWinMain(nullptr, nullptr, padded.data(), 0) == 0);
     REQUIRE(createCalls == 1 && customEnvironmentCalls == 1 && environmentEntries == expected);
-    REQUIRE(environmentCommand == L"\"" + environmentRecipient + L"\" " + padded);
+    REQUIRE(environmentCommand == std::wstring(L"\"") + RealChat + L"\" " + padded);
     for (auto command : {disabled, L"--launcher-chain --result \"" + outputDir + L"\\no-cloud.json\" -- " + disabled}) {
         createCalls = customEnvironmentCalls = environmentReads = 0;
         REQUIRE(wWinMain(nullptr, nullptr, command.data(), 0) == 0);
         REQUIRE(createCalls == 1 && !customEnvironmentCalls && !environmentReads);
-        REQUIRE(forwarded == L"\"" + environmentRecipient + L"\" " + args);
+        REQUIRE(forwarded == std::wstring(L"\"") + RealChat + L"\" " + args);
     }
     createCalls = repairCalls = companionCalls = environmentReads = customEnvironmentCalls = 0;
     for (auto check : {L"--launcher-check " + args, L"--launcher-check " + disabled}) {
@@ -330,7 +412,7 @@ static int CheckCloudDispatch(const std::wstring& outputDir) {
         L"--proxy-server=http://proxy.invalid:3128 --launcher-no-cloud-proxy"}) {
         std::wstring command = tail;
         REQUIRE(wWinMain(nullptr, nullptr, command.data(), 0) == 0);
-        REQUIRE(forwarded == L"\"" + environmentRecipient + L"\"" + (*tail ? L" " : L"") + tail);
+        REQUIRE(forwarded == std::wstring(L"\"") + RealChat + L"\"" + (*tail ? L" " : L"") + tail);
     }
     REQUIRE(!environmentReads && !customEnvironmentCalls);
     createCalls = companionCalls = 0;
@@ -369,6 +451,7 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
         REQUIRE(companionCalls == (item.check ? 0u : 1u));
         REQUIRE(messageCalls == 0 && liveAllocations == 0);
         if (!item.check) {
+            REQUIRE(application == TestAlias);
             REQUIRE(forwarded == std::wstring(L"\"C:\\Launcher Test\\Package\\app\\ChatGPT.exe\"")
                 + (tail.empty() ? L"" : L" ") + tail);
             DWORD flags = 0;
@@ -382,6 +465,7 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
         && std::wstring_view(diagnostic.forwarded) == L"\"\"  --value=\"中文 空格\"  ");
     REQUIRE(environmentReads == 1 && customEnvironmentCalls == 1);
     REQUIRE(CheckCloudDispatch(outputDir) == 0);
+    REQUIRE(CheckPackageIdentity(outputDir) == 0);
     createSuccess = false; createCalls = 0; companionCalls = 0;
     std::wstring launch = L"--test";
     REQUIRE(wWinMain(nullptr, nullptr, &launch[0], 0) == ERROR_ACCESS_DENIED);
@@ -471,7 +555,7 @@ static int CheckCloudChildren(PCWSTR executable) {
         L"--proxy-server=socks5://proxy.invalid:1080 --test-cloud-disabled", L"--test-cloud-disabled"}) {
         chain::Invocation invocation;
         REQUIRE(invocation.Parse(command) == 0);
-        REQUIRE(StartChat(executable, invocation) == 0 && observedChild);
+        REQUIRE(StartChat(executable, invocation, nullptr) == 0 && observedChild);
         automation::Handle child(observedChild);
         observedChild = nullptr;
         REQUIRE(WaitForSingleObject(child.value, 10000) == WAIT_OBJECT_0);

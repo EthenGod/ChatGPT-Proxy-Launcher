@@ -10,9 +10,10 @@
 #include "LauncherAutomation.h"
 #include "Localization.h"
 #include "ProcessEnvironment.h"
+#include "PackagedChat.h"
 
 // Local tool, not an OpenAI product. No proxy settings are compiled in.
-static const wchar_t Family[] = L"OpenAI.Codex_2p2nqsd0c76g0";
+using packaged::Family;
 static const size_t PathCapacity = 32768;
 
 class Buffer {
@@ -126,7 +127,8 @@ static DWORD BuildCommand(PCWSTR executable, PCWSTR arguments, wchar_t* command,
     return ERROR_SUCCESS;
 }
 
-static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment) {
+static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment,
+                                  PCWSTR alias = nullptr) {
     const size_t required = CommandCapacity(executable, arguments);
     if (!required) return ERROR_FILENAME_EXCED_RANGE;
     const size_t length = wcslen(executable);
@@ -151,7 +153,8 @@ static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cw
     startup.cb = sizeof(startup);
     if (show >= 0) { startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = static_cast<WORD>(show); }
     PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(executable, command, nullptr, nullptr, FALSE,
+    // The alias supplies package identity. Keep the real EXE for argv[0] and the working directory.
+    if (!CreateProcessW(alias ? alias : executable, command, nullptr, nullptr, FALSE,
         environment ? CREATE_UNICODE_ENVIRONMENT : 0, environment, cwd, &startup, &process)) return GetLastError();
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -171,13 +174,25 @@ static std::wstring_view NodeProxyName(std::wstring_view key) noexcept {
     return key;
 }
 
-static DWORD StartChat(PCWSTR executable, const chain::Invocation& invocation) {
-    if (invocation.cloudProxy.empty()) return StartApplication(executable, invocation.forwarded);
+static DWORD StartChat(PCWSTR executable, const chain::Invocation& invocation, PCWSTR alias) {
+    if (invocation.cloudProxy.empty())
+        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, nullptr, alias);
     try {
         auto environment = native::Environment({{L"HTTPS_PROXY", invocation.cloudProxy}, {L"NODE_USE_ENV_PROXY", L"1"}}, NodeProxyName);
-        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, environment.data());
+        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, environment.data(), alias);
     } catch (const automation::IoError& error) { return error.code; }
       catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
+}
+
+static DWORD StartPackagedChat(PCWSTR executable, const chain::Invocation& invocation) {
+    // A bare ChatGPT.exe can start without MSIX identity, breaking Skydive.
+    automation::Handle file;
+    const auto alias = packaged::OpenAlias(executable, file);
+    if (!alias.empty()) {
+        const DWORD status = StartChat(executable, invocation, alias.c_str());
+        if (!PathChanged(status)) return status;
+    }
+    return packaged::Activate(packaged::MainApp, invocation.forwarded);
 }
 
 static void WriteText(DWORD stream, PCWSTR text) {
@@ -239,7 +254,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
         return error(ERROR_FILENAME_EXCED_RANGE);
     RepairTaskbarShortcut(static_cast<PCWSTR>(executable.get()));
     const PCWSTR chat = static_cast<PCWSTR>(executable.get());
-    result = StartChat(chat, invocation);
+    result = StartPackagedChat(chat, invocation);
     if (result) return error(result);
     try {
         if (invocation.options.root.empty()) invocation.options.root = chain::RootDirectory();

@@ -10,6 +10,14 @@
 - 首参经 Windows 解码为 `--launcher-check` 时只检查路径与参数。引号和前导空白均可识别。诊断输出列出将传给 ChatGPT 的参数。启动器会先去掉自己的 `--launcher-no-cloud-proxy` 首参。
 - 正常启动前调用 `TaskbarShortcut.cpp`，有限修复已确认身份的开始菜单快捷方式；失败不阻止启动，检查模式跳过。细节及测试边界见 [任务栏修复说明](taskbar-repair.md)。
 
+## Skydive 与程序包身份
+
+直接运行安装目录里的 `ChatGPT.exe` 可能没有 MSIX 程序包身份，Skydive 打开时会报错。普通启动和链式启动均通过 `PackagedChat.h` 选择已注册的主应用入口。任务栏修复、工作目录及附加程序上下文仍使用真实程序路径。
+
+- 先检查当前用户 WindowsApps 下包系列专用目录中的 `chatgpt-desktop.exe`，再检查 WindowsApps 根目录的同名别名。只接受指向当前程序、包系列和 `!App` 都匹配的 AppExecLink。检查期间保持文件打开，通过显式别名调用 `CreateProcessW`，保留原参数与子进程代理环境。
+- 别名缺失、无法验证或创建时已消失时，通过 `IApplicationActivationManager` 激活 `OpenAI.Codex_2p2nqsd0c76g0!App`。该接口只传入参数，不接受自定义环境块。启动器不会回退到直接运行程序，也不会修改系统环境。进程创建遇到权限错误时直接返回，避免重复启动。
+- 隔离测试检查主应用与 Skydive 共用程序路径时的区分、无效别名、参数、错误和附加程序调用次数。Windows 实机验收需要完全退出旧进程，从配置后的快捷方式启动，确认主进程的 `GetPackageFamilyName` 返回上述包系列，再从侧边栏打开 Skydive，同时复查云端 Codex。检查模式不执行激活，不能证明程序包身份。
+
 ## 验证
 
 运行 `cmd /c tests\test-build.cmd`，脚本先构建正式程序，再运行测试。测试覆盖包筛选、更新竞态、内存分配失败、错误码、工作目录、参数原样传递和长度边界。测试替换接口只编入隔离测试程序。

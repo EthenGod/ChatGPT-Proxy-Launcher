@@ -98,6 +98,7 @@ $files = @(
     'src/Localization.cpp'
     'src/Localization.h'
     'src/NativeMemory.h'
+    'src/PackagedChat.h'
     'src/ProcessEnvironment.h'
     'src/ProxyDetection.cpp'
     'src/ProxyDetection.h'

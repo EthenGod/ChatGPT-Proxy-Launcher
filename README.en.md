@@ -57,6 +57,8 @@ The setup tool follows the Windows display language by default. It supports ç®€ä
 6. **Close the setup tool.** Once it shows **Saved**, click **Done**. There is no need to deploy again. With method 1, PowerShell removes the temporary downloads and shows a Star prompt. Press any key to open this project's page and exit, or wait 10 seconds for it to do so automatically. To exit without opening the page, close the PowerShell window. Download, verification, or cleanup failures leave the window open with an error.
 7. **Try starting ChatGPT.** Saving does not open ChatGPT. If you created a desktop shortcut, double-click **ChatGPT Launcher** on your desktop. If ChatGPT is already running, fully quit it first. If you only enabled sign-in startup, it will try to open ChatGPT the next time you sign in.
 
+**If Skydive reports that the process has no package identity**, save your work, quit ChatGPT completely and reopen it from the updated ChatGPT Launcher shortcut. The launcher uses the Windows registration for ChatGPT. If it cannot verify the `chatgpt-desktop.exe` execution alias, it activates ChatGPT by application ID. This fallback forwards proxy arguments but cannot set custom process environment variables for cloud Codex.
+
 Older shortcuts may still be named **ChatGPT Proxy Launcher**. Saving with the updated setup tool migrates the shortcuts it manages to the new name.
 
 **To change settings later:** run method 1 again, or open the downloaded setup tool from method 2. Make your changes and click **Save changes**.
