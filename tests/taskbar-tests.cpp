@@ -85,7 +85,9 @@ static int Verify(const std::wstring& path, const std::wstring& launcher, const 
     ComPtr<IShellLinkW> link; ComPtr<IPersistFile> persist; Values value;
     REQUIRE(SUCCEEDED(Load(path, link, persist)));
     REQUIRE(CorrectId(link.Get()));
-    REQUIRE(SUCCEEDED(Read(link.Get(), value)) && Stable(value, launcher));
+    std::vector<wchar_t> text(Capacity);
+    REQUIRE(SUCCEEDED(ReadLocation(link.Get(), value, text.data())) && Stable(value, launcher));
+    REQUIRE(SUCCEEDED(ReadArguments(link.Get(), value, text.data())));
     REQUIRE(value.arguments == args);
     wchar_t description[128]{}; int show = 0; WORD hotkey = 0;
     REQUIRE(SUCCEEDED(link->GetDescription(description, 128)) && wcscmp(description, L"保留说明") == 0);
@@ -93,10 +95,19 @@ static int Verify(const std::wstring& path, const std::wstring& launcher, const 
     REQUIRE(SUCCEEDED(link->GetHotkey(&hotkey)) && hotkey == MAKEWORD('G', HOTKEYF_CONTROL | HOTKEYF_ALT));
     return 0;
 }
+static unsigned backupQueries = 0;
+static HRESULT RepairFixture(const std::wstring& path, const std::wstring& backup,
+    const std::wstring& launcher, const std::wstring& application) {
+    return RepairLink(path, launcher, application, [&] {
+        ++backupQueries;
+        return backup;
+    });
+}
+
 int wmain(int argc, wchar_t** argv) {
     // Separate process timing, still restricted to a caller-provided test fixture.
     if (argc == 5 && wcscmp(argv[1], L"--repair-once") == 0)
-        return RepairLink(argv[2], argv[3], argv[4], Current) == S_FALSE ? 0 : 30;
+        return RepairFixture(argv[2], argv[3], argv[4], Current) == S_FALSE ? 0 : 30;
     REQUIRE(argc == 3);
     Apartment apartment;
     REQUIRE(SUCCEEDED(apartment.hr));
@@ -109,8 +120,8 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(CopyFileW(argv[2], launcher.c_str(), TRUE));
     const std::wstring path = root + L"\\ChatGPT.lnk", backup = root + L"\\backup\\original.lnk";
     const std::wstring args = L"--proxy-server=http://127.0.0.1:7897  --value=\"中文 空格\\\"引用\" \"\" --url=%TEMP%";
-    REQUIRE(RepairLink(path, backup, launcher, Current) == S_FALSE); // absent: no creation
-    REQUIRE(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+    REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE); // absent: no creation
+    REQUIRE(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && backupQueries == 0);
     REQUIRE(PackageTarget(Old, Current));
     for (PCWSTR bad : { L"C:\\Other\\OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe",
         L"C:\\Test Packages\\OpenAI.Other_1.2.3.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe",
@@ -121,23 +132,23 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(!PackageTarget(bad, Current));
         REQUIRE(SUCCEEDED(Make(path, bad, args)));
         const auto before = Bytes(path);
-        REQUIRE(RepairLink(path, backup, launcher, Current) == S_FALSE && Bytes(path) == before);
+        REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE && Bytes(path) == before);
     }
     for (PCWSTR id : { L"other.app", static_cast<PCWSTR>(nullptr) }) {
         REQUIRE(SUCCEEDED(Make(path, Old, args, id)));
         const auto before = Bytes(path);
-        REQUIRE(RepairLink(path, backup, launcher, Current) == S_FALSE && Bytes(path) == before);
+        REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE && Bytes(path) == before);
     }
     REQUIRE(SUCCEEDED(Make(path, Old, args)));
     const auto original = Bytes(path); REQUIRE(!original.empty());
     failCopy = true;
-    REQUIRE(FAILED(RepairLink(path, backup, launcher, Current)) && Bytes(path) == original);
+    REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)) && Bytes(path) == original);
     failCopy = false; failMove = true;
-    REQUIRE(FAILED(RepairLink(path, backup, launcher, Current)) && Bytes(path) == original);
-    REQUIRE(Bytes(backup) == original && notifications == 0);
+    REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)) && Bytes(path) == original);
+    REQUIRE(Bytes(backup) == original && notifications == 0 && backupQueries == 2);
     failMove = false;
-    REQUIRE(RepairLink(path, backup, launcher, Current) == S_OK);
-    REQUIRE(Verify(path, launcher, args) == 0);
+    REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
+    REQUIRE(Verify(path, launcher, args) == 0 && backupQueries == 3);
     REQUIRE(notifications == 1);
     const auto stable = Bytes(path); const unsigned moved = moves, copied = copies;
     WIN32_FILE_ATTRIBUTE_DATA beforeTime{}, afterTime{};
@@ -146,19 +157,19 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore));
     LARGE_INTEGER begin{}, end{}, frequency{};
     QueryPerformanceFrequency(&frequency); QueryPerformanceCounter(&begin);
-    for (unsigned i = 0; i < 100; ++i) REQUIRE(RepairLink(path, backup, launcher, Current) == S_FALSE);
+    for (unsigned i = 0; i < 100; ++i) REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE);
     QueryPerformanceCounter(&end);
     REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter));
     REQUIRE(handlesAfter <= handlesBefore + 1);
     REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &afterTime));
     REQUIRE(CompareFileTime(&beforeTime.ftLastWriteTime, &afterTime.ftLastWriteTime) == 0);
-    REQUIRE(Bytes(path) == stable && moves == moved && copies == copied && notifications == 1);
+    REQUIRE(Bytes(path) == stable && moves == moved && copies == copied && notifications == 1 && backupQueries == 3);
     printf("Unchanged shortcut check: %.3f ms mean (100 in-process calls; excludes process startup).\n",
         (end.QuadPart - begin.QuadPart) * 1000.0 / frequency.QuadPart / 100.0);
     // Simulate the updater replacing the link; keep the first backup untouched.
     for (const auto& sample : { std::wstring(), args, std::wstring(8191, L'中') }) {
         REQUIRE(SUCCEEDED(Make(path, Current, sample)));
-        REQUIRE(RepairLink(path, backup, launcher, Current) == S_OK);
+        REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
         REQUIRE(Verify(path, launcher, sample) == 0);
         REQUIRE(Bytes(backup) == original);
     }
@@ -168,23 +179,23 @@ int wmain(int argc, wchar_t** argv) {
         Handle lock;
         lock.h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         REQUIRE(lock.h != INVALID_HANDLE_VALUE);
-        REQUIRE(FAILED(RepairLink(path, backup, launcher, Current)));
+        REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)));
     }
     REQUIRE(Bytes(path) == lockedBytes);
     const std::wstring blocked = root + L"\\backup-directory.lnk";
     REQUIRE(CreateDirectoryW(blocked.c_str(), nullptr));
-    REQUIRE(FAILED(RepairLink(path, blocked, launcher, Current)) && Bytes(path) == lockedBytes);
-    REQUIRE(RepairLink(path, backup, std::wstring(260, L'x'), Current) == S_FALSE);
-    REQUIRE(RepairLink(path, backup, root + L"\\missing.exe", Current) == S_FALSE);
-    REQUIRE(RepairLink(path, backup, Current, Current) == S_FALSE);
-    REQUIRE(RepairLink(root, backup, launcher, Current) == S_FALSE);
+    REQUIRE(FAILED(RepairFixture(path, blocked, launcher, Current)) && Bytes(path) == lockedBytes);
+    REQUIRE(RepairFixture(path, backup, std::wstring(260, L'x'), Current) == S_FALSE);
+    REQUIRE(RepairFixture(path, backup, root + L"\\missing.exe", Current) == S_FALSE);
+    REQUIRE(RepairFixture(path, backup, Current, Current) == S_FALSE);
+    REQUIRE(RepairFixture(root, backup, launcher, Current) == S_FALSE);
     const std::wstring corrupt = root + L"\\corrupt.lnk";
     REQUIRE(CopyFileW(launcher.c_str(), corrupt.c_str(), TRUE));
     const auto corruptBytes = Bytes(corrupt);
-    REQUIRE(FAILED(RepairLink(corrupt, backup, launcher, Current)) && Bytes(corrupt) == corruptBytes);
-    REQUIRE(FAILED(RepairLink(path, corrupt, launcher, Current)) && Bytes(path) == lockedBytes);
+    REQUIRE(FAILED(RepairFixture(corrupt, backup, launcher, Current)) && Bytes(corrupt) == corruptBytes);
+    REQUIRE(FAILED(RepairFixture(path, corrupt, launcher, Current)) && Bytes(path) == lockedBytes);
     REQUIRE(Bytes(corrupt) == corruptBytes);
-    REQUIRE(RepairLink(path, backup, launcher, Current) == S_OK);
+    REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
     printf("PASS: taskbar shortcut repair (%u checks); real user shortcuts untouched.\n", checks);
     return 0;
 }

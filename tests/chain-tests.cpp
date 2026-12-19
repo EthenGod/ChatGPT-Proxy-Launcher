@@ -321,10 +321,29 @@ int wmain(int argc, wchar_t** argv) {
         }
         {
             chain::RunOptions noFolders{Join(base,L"no-folders"),self,0};
-            noFolders.needResult=false;
-            REQUIRE(chain::Run(noFolders,L"ChatGPT.exe",Legacy).object.empty());
-            noFolders.needResult=true;
-            REQUIRE(chain::Run(noFolders,L"ChatGPT.exe",Legacy).At(L"chainStatus").String()==L"completed");
+            for (const bool guarded : {false, true}) {
+                if (guarded) REQUIRE(SetEnvironmentVariableW(automation::contract::Guard,L"1"));
+                Json ordinary, explicitResult;
+                size_t ordinaryCalls=0, explicitCalls=0;
+                noFolders.needResult=false;
+                {
+                    memory_fault::Scope measure;
+                    ordinary=chain::Run(noFolders,L"ChatGPT.exe",Legacy);
+                    ordinaryCalls=memory_fault::calls;
+                }
+                noFolders.needResult=true;
+                {
+                    memory_fault::Scope measure;
+                    explicitResult=chain::Run(noFolders,L"ChatGPT.exe",Legacy);
+                    explicitCalls=memory_fault::calls;
+                }
+                if (guarded) REQUIRE(SetEnvironmentVariableW(automation::contract::Guard,nullptr));
+                REQUIRE(ordinary.object.empty() && ordinaryCalls<explicitCalls);
+                REQUIRE(explicitResult.At(L"entries").array.empty());
+                REQUIRE(explicitResult.At(L"chainStatus").String()==(guarded ? L"not-started" : L"completed"));
+                REQUIRE(explicitResult.At(L"exitCode").Integer(0,10)==(guarded ? 10 : 0));
+                printf("PASS idle dispatch: guarded=%d allocations ordinary=%zu explicit=%zu\n",guarded,ordinaryCalls,explicitCalls);
+            }
         }
         chain::RunOptions emptyOptions{Join(base, L"allocation-faults"), self, 0};
         REQUIRE(CreateDirectoryW(emptyOptions.root.c_str(), nullptr));
