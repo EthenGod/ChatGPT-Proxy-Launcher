@@ -80,20 +80,26 @@ bool CorrectId(IShellLinkW* link) {
     return same;
 }
 struct Values { std::wstring target, icon, directory, arguments; int iconIndex = 0; };
-HRESULT Read(IShellLinkW* link, Values& value) {
-    std::vector<wchar_t> text(Capacity);
-    HRESULT hr = link->GetPath(text.data(), static_cast<int>(text.size()), nullptr, SLGP_RAWPATH);
+HRESULT ReadLocation(IShellLinkW* link, Values& value, wchar_t* text) {
+    *text = 0;
+    HRESULT hr = link->GetPath(text, static_cast<int>(Capacity), nullptr, SLGP_RAWPATH);
     if (hr != S_OK) return FAILED(hr) ? hr : E_FAIL;
-    value.target = text.data();
-    hr = link->GetIconLocation(text.data(), static_cast<int>(text.size()), &value.iconIndex);
+    value.target = text;
+    *text = 0;
+    hr = link->GetIconLocation(text, static_cast<int>(Capacity), &value.iconIndex);
     if (FAILED(hr)) return hr;
-    value.icon = text.data();
-    hr = link->GetWorkingDirectory(text.data(), static_cast<int>(text.size()));
+    value.icon = text;
+    *text = 0;
+    hr = link->GetWorkingDirectory(text, static_cast<int>(Capacity));
     if (FAILED(hr)) return hr;
-    value.directory = text.data();
-    hr = link->GetArguments(text.data(), static_cast<int>(text.size()));
+    value.directory = text;
+    return S_OK;
+}
+HRESULT ReadArguments(IShellLinkW* link, Values& value, wchar_t* text) {
+    *text = 0;
+    const HRESULT hr = link->GetArguments(text, static_cast<int>(Capacity));
     if (FAILED(hr)) return hr;
-    value.arguments = text.data();
+    value.arguments = text;
     return S_OK;
 }
 bool Stable(const Values& value, const std::wstring& launcher) {
@@ -104,10 +110,11 @@ HRESULT LastErrorHr() { return HRESULT_FROM_WIN32(GetLastError()); }
 
 // Paths supplied explicitly so all repair tests use isolated directories.
 // S_OK: repaired; S_FALSE: unchanged/skipped; failure: original link left intact.
-HRESULT RepairLink(const std::wstring& path, const std::wstring& backup,
-    const std::wstring& launcher, const std::wstring& application) {
-    if (!LocalPath(path) || !LocalPath(backup) || !LocalPath(launcher)
-        || path.size() >= MAX_PATH || backup.size() >= MAX_PATH
+template<class GetBackupPath>
+HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
+    const std::wstring& application, GetBackupPath getBackupPath) {
+    if (!LocalPath(path) || !LocalPath(launcher)
+        || path.size() >= MAX_PATH
         || launcher.size() >= MAX_PATH || Same(launcher, application)
         || !PlainFile(path) || !PlainFile(launcher)) return S_FALSE;
     // Hold a read lock while loading, checking and preparing the replacement.
@@ -123,10 +130,14 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& backup,
     if (FAILED(hr)) return hr;
     if (!CorrectId(link.Get())) return S_FALSE;
     Values before;
-    hr = Read(link.Get(), before);
-    if (FAILED(hr)) return hr;
+    // One scratch buffer serves the original, the staged link and any existing backup.
+    std::vector<wchar_t> text(Capacity);
+    if (FAILED(hr = ReadLocation(link.Get(), before, text.data()))) return hr;
     if (!Same(before.target, launcher) && !PackageTarget(before.target, application)) return S_FALSE;
     if (Stable(before, launcher)) return S_FALSE;
+    const auto backup = getBackupPath();
+    if (!LocalPath(backup) || backup.size() >= MAX_PATH) return S_FALSE;
+    if (FAILED(hr = ReadArguments(link.Get(), before, text.data()))) return hr;
     if (FAILED(hr = link->SetPath(launcher.c_str()))
         || FAILED(hr = link->SetIconLocation(launcher.c_str(), 0))
         || FAILED(hr = link->SetWorkingDirectory(Parent(launcher).c_str()))) return hr;
@@ -138,7 +149,8 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& backup,
     ComPtr<IPersistFile> verifyPersist;
     if (FAILED(hr = Load(temp.path, verify, verifyPersist))) return hr;
     Values after;
-    if (FAILED(hr = Read(verify.Get(), after))) return hr;
+    if (FAILED(hr = ReadLocation(verify.Get(), after, text.data()))
+        || FAILED(hr = ReadArguments(verify.Get(), after, text.data()))) return hr;
     if (!CorrectId(verify.Get()) || !Stable(after, launcher) || after.arguments != before.arguments)
         return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     // Keep the first original outside the Start menu. Never overwrite this backup.
@@ -160,7 +172,7 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& backup,
         Values savedValues;
         if (FAILED(hr = Load(backup, saved, savedPersist))) return hr;
         if (!CorrectId(saved.Get())) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        if (FAILED(hr = Read(saved.Get(), savedValues))) return hr;
+        if (FAILED(hr = ReadLocation(saved.Get(), savedValues, text.data()))) return hr;
         if (!Same(savedValues.target, launcher) && !PackageTarget(savedValues.target, application))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     }
@@ -189,12 +201,10 @@ void RepairTaskbarShortcut(PCWSTR application) noexcept {
         // Reject redirected network paths before even probing file attributes.
         if (!taskbar::LocalPath(programs)) return;
         const std::wstring link = programs + L"\\ChatGPT.lnk";
-        if (link.size() >= MAX_PATH) return;
-        if (!taskbar::PlainFile(link)) return;
-        const std::wstring local = taskbar::Folder(FOLDERID_LocalAppData);
-        if (local.empty()) return;
-        taskbar::RepairLink(link, local + L"\\ChatGPTProxyLauncher\\TaskbarShortcut.original.lnk",
-            module, application);
+        taskbar::RepairLink(link, module, application, [] {
+            const auto local = taskbar::Folder(FOLDERID_LocalAppData);
+            return local.empty() ? local : local + L"\\ChatGPTProxyLauncher\\TaskbarShortcut.original.lnk";
+        });
     } catch (...) {
         // Icon maintenance must not prevent normal launching, even on allocation failure.
     }

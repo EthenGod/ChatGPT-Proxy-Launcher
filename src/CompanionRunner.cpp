@@ -285,10 +285,10 @@ std::wstring RootDirectory() {
 }
 Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto report = Json::Object();
-    auto initialize=[&] {
+    auto initialize=[&](PCWSTR status = L"completed", int exitCode = 0) {
         report[L"entries"]=Json::Array();
-        report[L"chainStatus"]=Json(L"completed");
-        report[L"exitCode"]=Json::Number(0);
+        report[L"chainStatus"]=Json(status);
+        report[L"exitCode"]=Json::Number(exitCode);
     };
     auto interrupted=[&](PCWSTR code) {
         legacyResults=nullptr;
@@ -301,7 +301,10 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     };
     try {
         wchar_t guard[2]{};
-        if (GetEnvironmentVariableW(Guard, guard, 2)) { initialize(); report[L"chainStatus"] = Json(L"not-started"); report[L"exitCode"] = Json::Number(10); return report; }
+        if (GetEnvironmentVariableW(Guard, guard, 2)) {
+            if (options.needResult) initialize(L"not-started", 10);
+            return report;
+        }
         const auto folder = Join(options.root, rules::RegistryFolder), legacy = Join(options.root, companions::Folder);
         if (!DirectoryExists(folder) && !DirectoryExists(legacy)) {
             if (options.needResult) initialize();
