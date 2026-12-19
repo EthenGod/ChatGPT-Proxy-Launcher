@@ -92,6 +92,8 @@
 
 ## 后台部署与链式启动
 
+- 性能实验的原始补丁留在 `bbeed22`，基线固定为 `cca4774`。不要把旧补丁重新套到当前调度器。普通启动跳过空报告，显式调用仍须返回状态和退出码。快捷方式只在确实需要修复时才查备份目录。见[复测记录](docs/performance-review.md#v130-快捷方式检查和空调度)。
+
 - v1.1.0 提供后台部署与链式启动。先读 `docs/developer-guide.md`，完整命令见 `docs/automation-usage.md`，接口见 `docs/automation-design.md` 和 `docs/companion-protocol-v1.md`。Schema、PowerShell 回执辅助函数和示例位于 `docs/schemas/`、`docs/examples/`。复审见 `docs/automation-maintenance.md`。本地打包与 GitHub 上传是两步。
 - 指南只保留接入步骤，命令放在自动化用法，字段和场景约束统一放规范，避免多处复制规则。`companion-task-v1.json` 是一次性脚本的 exit-code 示例，不写就绪回执。已有实例、运行环境、依赖、私有配置、离线接入和升级回滚见规范的应用场景部分。
 - PowerShell 后台入口先检查下载 EXE 至少为 1.1.0。不能先执行 `--headless` 探测，否则旧版仍会打开界面。旧启动器会把未知参数转发给 ChatGPT，也不能用新查询命令探测旧版。在线命令还依赖默认分支脚本与 Release 实际发布。
