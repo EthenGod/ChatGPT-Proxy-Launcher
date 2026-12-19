@@ -39,7 +39,8 @@ enum ControlId {
     Title = 1000, SetupVersion, ThemeToggle, LanguageButton, State, StartTitle, Startup, Silent, SilentHint, Desktop,
     ProxyTitle, Proxy, CodexEnv, CodexEnvHelp, ProtocolLabel, ProtocolHelp, Protocol, ProtocolHttps, ProtocolSocks, HostLabel, HostHelp, Host, PortLabel, PortHelp, Port,
     PreviewTitle, Preview, Advanced, DirectoryLabel, Directory, Browse, Reset,
-    DirectoryHint, BypassLabel, Bypass, ExtraLabel, Extra, CompanionLabel, AddProgram, OpenCompanions, Footer, ApplyButton, CloseButton, CloudCodex, CloudCodexHelp
+    DirectoryHint, BypassLabel, Bypass, ExtraLabel, Extra, CompanionLabel, AddProgram, OpenCompanions, Footer, ApplyButton, CloseButton, CloudCodex, CloudCodexHelp,
+    FallbackLabel, FallbackHelp, FallbackChoice
 };
 struct Palette {
     COLORREF background, surface, text, secondary, border, accent;
@@ -76,17 +77,23 @@ struct Completion {
 bool IsSwitch(int id) { return id == Startup || id == Silent || id == Proxy || id == Desktop || id == CodexEnv || id == CloudCodex; }
 bool IsSegment(int id) { return id == Protocol || id == ProtocolHttps || id == ProtocolSocks; }
 bool IsField(int id) { return id == Host || id == Port || id == Directory || id == Bypass || id == Extra || id == Preview; }
-bool IsHelp(int id) { return id == CodexEnvHelp || id == CloudCodexHelp || id == ProtocolHelp || id == HostHelp || id == PortHelp; }
+bool IsHelp(int id) { return id == FallbackHelp || id == CodexEnvHelp || id == CloudCodexHelp || id == ProtocolHelp || id == HostHelp || id == PortHelp; }
 bool IsButton(int id) {
-    return IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions;
+    return IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions;
 }
 bool IsActionButton(int id) { return IsButton(id) && !IsSwitch(id) && !IsSegment(id); }
 bool IsOwnerDrawButton(int id) { return IsActionButton(id) || IsSegment(id); }
 constexpr wchar_t AppearanceKey[] = L"Software\\Community\\ChatGPTLauncherSetup";
 PCWSTR HelpText(int id) {
+    if (id == FallbackHelp) return l10n::Text("help.fallback");
     if (id == CodexEnvHelp) return l10n::Text("help.codex");
     if (id == CloudCodexHelp) return l10n::Text("help.cloudcodex");
     return l10n::Text(id == PortHelp ? "help.port" : "help.protocol");
+}
+PCWSTR FallbackText(launch::Fallback value) {
+    if (value == launch::Fallback::Direct) return l10n::Text("setup.fallback.direct");
+    if (value == launch::Fallback::Stop) return l10n::Text("setup.fallback.stop");
+    return l10n::Text("setup.fallback.appid");
 }
 PCWSTR ChatGPTCloseMessage(setup::ChatGPTCloseResult result) {
     if (result == setup::ChatGPTCloseResult::Closed) return l10n::Text("setup.quit.closed");
@@ -134,6 +141,7 @@ struct App {
     bool dark = false, contrast = false, draggingScroll = false;
     bool preferredDark = true;
     int selectedProtocol = Protocol;
+    launch::Fallback fallback = launch::Fallback::AppId;
     bool motionEnabled = false;
     Motion cloudDisabled{};
     int scrollGrab = 0, wheelRemainder = 0;
@@ -360,6 +368,9 @@ void App::CreateControls() {
     SendMessageW(Get(Bypass), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(l10n::Text("setup.placeholder.bypass")));
     add(ExtraLabel, L"STATIC", l10n::Text("setup.label.extra"), label, 1);
     add(Extra, L"EDIT", L"", edit);
+    add(FallbackLabel, L"STATIC", l10n::Text("setup.label.fallback"), label, 1);
+    add(FallbackHelp, L"BUTTON", l10n::Text("setup.help.fallback"), WS_TABSTOP | BS_OWNERDRAW);
+    add(FallbackChoice, L"BUTTON", FallbackText(fallback), WS_TABSTOP | BS_OWNERDRAW);
     add(CompanionLabel, L"STATIC", l10n::Text("setup.label.companions"), label, 1);
     add(AddProgram, L"BUTTON", l10n::Text("setup.action.add"), WS_TABSTOP | BS_PUSHBUTTON);
     add(OpenCompanions, L"BUTTON", l10n::Text("setup.action.openstartup"), WS_TABSTOP | BS_PUSHBUTTON);
@@ -372,7 +383,7 @@ void App::CreateControls() {
     tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr, instance, nullptr);
     // No reserved v6 fields are used; this size also works without a visual-styles manifest.
-    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp}) {
+    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp}) {
         TOOLINFOW tip{ TTTOOLINFOW_V2_SIZE };
         tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         tip.hwnd = body; tip.uId = reinterpret_cast<UINT_PTR>(Get(id));
@@ -389,7 +400,7 @@ void App::UpdateTooltip() {
     SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, S(460));
     SendMessageW(tooltip, TTM_SETTIPBKCOLOR, colors.surface, 0);
     SendMessageW(tooltip, TTM_SETTIPTEXTCOLOR, colors.text, 0);
-    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp}) {
+    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp}) {
         TOOLINFOW tip{TTTOOLINFOW_V2_SIZE}; tip.hwnd = body;
         tip.uId = reinterpret_cast<UINT_PTR>(Get(id)); tip.lpszText = const_cast<PWSTR>(HelpText(id));
         SendMessageW(tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tip));
@@ -616,9 +627,11 @@ void App::TranslateControls() {
         {PreviewTitle,"setup.section.preview"}, {DirectoryLabel,"setup.label.directory"}, {Browse,"setup.action.browse"},
         {Reset,"setup.action.reset"}, {DirectoryHint,"setup.hint.directory"}, {BypassLabel,"setup.label.bypass"},
         {ExtraLabel,"setup.label.extra"}, {CompanionLabel,"setup.label.companions"}, {AddProgram,"setup.action.add"},
+        {FallbackLabel,"setup.label.fallback"}, {FallbackHelp,"setup.help.fallback"},
         {OpenCompanions,"setup.action.openstartup"}
     };
     for (const auto& label : labels) Set(label.id, l10n::Text(label.key));
+    Set(FallbackChoice, FallbackText(fallback));
     Set(Title, l10n::Text(advanced ? "setup.section.advanced" : "common.launcher"));
     Set(Advanced, l10n::Text(advanced ? "common.back" : "setup.action.advanced"));
     Set(SetupVersion, l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}));
@@ -656,7 +669,7 @@ void App::Layout() {
     const int versionOffset = 44 + titleWidth + versionWidth > languageLeft - 16 ? 24 : 0;
     const int stateHeight = std::max(20, CaptionHeight(State, 3, width - 64));
     headerOffset = versionOffset + stateHeight - 20;
-    contentHeight = S((advanced ? 710 : 666 + envOffset) + headerOffset);
+    contentHeight = S((advanced ? 810 : 666 + envOffset) + headerOffset);
     scroll = std::clamp(scroll, 0, std::max(0, contentHeight - static_cast<int>(area.bottom)));
     HDWP batch = BeginDeferWindowPos(static_cast<int>(controls.size()));
     auto place = [&](int id, int x, int y, int w, int h, bool visible = true) {
@@ -707,8 +720,8 @@ void App::Layout() {
     place(Host, hostLeft, 466 + envOffset, portLeft - editGap - hostLeft, 20, !advanced);
     proxyLabel(PortLabel, PortHelp, portLeft - 12);
     place(Port, portLeft, 466 + envOffset, portWidth, 20, !advanced);
-    place(PreviewTitle, 32, advanced ? 588 : 542 + envOffset, width - 64, 20);
-    place(Preview, 44, advanced ? 632 : 586 + envOffset, width - 88, 44);
+    place(PreviewTitle, 32, advanced ? 688 : 542 + envOffset, width - 64, 20);
+    place(Preview, 44, advanced ? 732 : 586 + envOffset, width - 88, 44);
     place(DirectoryLabel, 32, 108, width - 64, 20, advanced);
     const int browseWidth = std::max(72, CaptionWidth(Browse, 0) + 24);
     const int resetWidth = std::max(88, CaptionWidth(Reset, 0) + 24);
@@ -721,10 +734,14 @@ void App::Layout() {
     place(Bypass, 44, 322, width - 88, 20, advanced);
     place(ExtraLabel, 32, 380, width - 64, 20, advanced);
     place(Extra, 44, 422, width - 88, 20, advanced);
-    place(CompanionLabel, 32, 480, width - 64, 20, advanced);
+    const int fallbackWidth = std::min(width - 96, CaptionWidth(FallbackLabel, 1) + 4);
+    place(FallbackLabel, 32, 480, fallbackWidth, 20, advanced);
+    place(FallbackHelp, 36 + fallbackWidth, 478, 24, 24, advanced);
+    place(FallbackChoice, 32, 512, width - 64, 40, advanced);
+    place(CompanionLabel, 32, 580, width - 64, 20, advanced);
     const int addWidth = std::max(112, CaptionWidth(AddProgram, 0) + 32);
-    place(AddProgram, 32, 512, addWidth, 40, advanced);
-    place(OpenCompanions, 44 + addWidth, 512, std::max(128, CaptionWidth(OpenCompanions, 0) + 32), 40, advanced);
+    place(AddProgram, 32, 612, addWidth, 40, advanced);
+    place(OpenCompanions, 44 + addWidth, 612, std::max(128, CaptionWidth(OpenCompanions, 0) + 32), 40, advanced);
     if (batch) EndDeferWindowPos(batch);
     const int footerTop = root.bottom - footerHeight;
     HDWP footerBatch = BeginDeferWindowPos(4);
@@ -781,6 +798,7 @@ setup::Options App::Options() const {
     options.codexEnv = Checked(CodexEnv);
     options.protocol = Checked(ProtocolSocks) ? L"socks5" : Checked(ProtocolHttps) ? L"https" : L"http";
     options.cloudCodex = Checked(CloudCodex);
+    options.fallback = fallback;
     options.host = Text(Host); options.port = Text(Port); options.directory = Text(Directory);
     options.bypass = Text(Bypass); options.extra = Text(Extra);
     return options;
@@ -805,6 +823,8 @@ void App::Refresh(bool edited) {
         && std::all_of(options.host.begin(), options.host.end(), [](wchar_t c) { return c <= 0x7f; });
     EnableWindow(Get(CloudCodex), cloudAvailable && !busy);
     EnableWindow(Get(CloudCodexHelp), options.proxy && !busy);
+    EnableWindow(Get(FallbackChoice), !busy && !isolatedPreview);
+    EnableWindow(Get(FallbackHelp), !busy);
     EnableWindow(Get(ProtocolHelp), !busy);
     EnableWindow(Get(HostHelp), !busy);
     EnableWindow(Get(PortHelp), !busy);
@@ -896,6 +916,8 @@ void App::RestoreOptions(const setup::Loaded& loaded) {
     Check(Desktop, loaded.options.desktop);
     Check(CodexEnv, ReadCodexEnvPreference());
     Check(CloudCodex, loaded.options.cloudCodex);
+    fallback = loaded.options.fallback;
+    Set(FallbackChoice, FallbackText(fallback));
     Check(Protocol, loaded.options.protocol == L"http");
     Check(ProtocolHttps, loaded.options.protocol == L"https");
     Check(ProtocolSocks, loaded.options.protocol == L"socks5");
@@ -921,7 +943,7 @@ void App::Command(int id, int notification) {
     if (isolatedPreview && id != Advanced && id != CloseButton && !IsHelp(id)) return;
     if (id == LanguageButton && notification == BN_CLICKED) { LanguageMenu(); return; }
     if (IsHelp(id) && notification == BN_CLICKED) {
-        const auto title = id == CodexEnvHelp ? "setup.dialog.codex" : id == CloudCodexHelp ? "setup.dialog.cloudcodex" : "setup.dialog.proxy";
+        const auto title = id == FallbackHelp ? "setup.help.fallback" : id == CodexEnvHelp ? "setup.dialog.codex" : id == CloudCodexHelp ? "setup.dialog.cloudcodex" : "setup.dialog.proxy";
         MessageBoxW(window, HelpText(id), l10n::Text(title), MB_OK | MB_ICONINFORMATION); return;
     }
     if (id == ThemeToggle && notification == BN_CLICKED) {
@@ -941,6 +963,22 @@ void App::Command(int id, int notification) {
         Set(Advanced, advanced ? l10n::Text("common.back") : l10n::Text("setup.action.advanced"));
         Set(Title, advanced ? l10n::Text("setup.section.advanced") : l10n::Text("common.launcher"));
         Layout(); SetFocus(Get(Advanced)); return;
+    }
+    if (id == FallbackChoice && notification == BN_CLICKED) {
+        constexpr launch::Fallback choices[]{launch::Fallback::AppId, launch::Fallback::Direct, launch::Fallback::Stop};
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        for (UINT i = 0; i < _countof(choices); ++i)
+            AppendMenuW(menu, MF_STRING | (choices[i] == fallback ? MF_CHECKED : MF_UNCHECKED), i + 1, FallbackText(choices[i]));
+        RECT rect{}; GetWindowRect(Get(id), &rect);
+        const UINT picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, rect.left, rect.bottom, 0, window, nullptr);
+        DestroyMenu(menu);
+        if (picked && picked <= _countof(choices) && fallback != choices[picked - 1]) {
+            fallback = choices[picked - 1];
+            Set(FallbackChoice, FallbackText(fallback));
+            Refresh(true);
+        }
+        return;
     }
     if (id == Reset && notification == BN_CLICKED) { Set(Directory, paths.defaultDirectory); return; }
     if (id == OpenCompanions && notification == BN_CLICKED) {
@@ -1175,7 +1213,7 @@ void App::DrawControl(HWND control, HDC dc) {
     for (const auto& item : controls) if (item.window == control) {
         hover = item.hover.Value(now); toggle = item.toggle.Value(now); break;
     }
-    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions ? background : IsSegment(id) ? field : surface);
+    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions || id == FallbackChoice || id == FallbackHelp ? background : IsSegment(id) ? field : surface);
     SetBkMode(dc, TRANSPARENT);
     COLORREF textColor = enabled ? colors.text : colors.secondary;
     RECT text = rect;
@@ -1279,7 +1317,14 @@ void App::DrawControl(HWND control, HDC dc) {
             RECT inset = rect; InflateRect(&inset, -S(3), -S(3));
             Rounded(dc, inset, S(7), fill, textColor, 1.0f);
         }
-        textFlags |= DT_CENTER;
+        if (id == FallbackChoice) {
+            text.left += S(12); text.right -= S(32);
+            const float x = static_cast<float>(rect.right - S(18)), y = static_cast<float>(rect.bottom / 2);
+            Gdiplus::Graphics graphics(dc); graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(textColor), GetGValue(textColor), GetBValue(textColor)), static_cast<float>(S(1)) + 0.3f);
+            graphics.DrawLine(&pen, x - S(4), y - S(2), x, y + S(2));
+            graphics.DrawLine(&pen, x, y + S(2), x + S(4), y - S(2));
+        } else textFlags |= DT_CENTER;
         if (pressed && !segment) OffsetRect(&text, 0, S(1));
         if (quiet) {
             text.left += S(advanced ? 26 : 10); text.right -= S(advanced ? 10 : 26);
@@ -1581,10 +1626,7 @@ int setup::RunNativeSetup(HINSTANCE instance, int show, bool compatibility, PCWS
         app.compatibility = compatibility;
         app.isolatedPreview = isolatedPaths != nullptr;
         if (isolatedPaths) app.paths = *isolatedPaths;
-        HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_LAUNCHER), RT_RCDATA);
-        HGLOBAL loaded = resource ? LoadResource(instance, resource) : nullptr;
-        app.payload = { loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr,
-            resource ? SizeofResource(instance, resource) : 0 };
+        app.payload = setup::EmbeddedPayload(instance);
         if (!app.payload.data || !app.payload.size) {
             MessageBoxW(nullptr, l10n::Text("setup.error.payload"), l10n::Text("setup.error.open"), MB_OK | MB_ICONERROR);
             exitCode = ERROR_RESOURCE_DATA_NOT_FOUND;

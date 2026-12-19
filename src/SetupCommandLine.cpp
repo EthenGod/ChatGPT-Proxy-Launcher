@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupCommandLine.h"
+#include "NoticeBinary.h"
 #include "NativeMemory.h"
-#include "SetupResources.h"
 #include "AppVersion.h"
 #include "CompanionManifest.h"
 #include "DeploymentDiscovery.h"
@@ -79,6 +79,7 @@ Json PlanData(const Options& o, const Paths& paths, const Json& request) {
         j[L"changes"].array.push_back(c);
     };
     change(L"launcher", L"save", Join(o.directory, LauncherName));
+    change(L"notification-helper", L"save", Join(o.directory, notice::Program));
     change(L"settings", L"save", paths.settingsLink);
     change(L"startup", o.startup ? L"save" : L"remove-if-managed", paths.startupLink);
     change(L"desktop", o.desktop ? L"save" : L"remove-if-managed", paths.desktopLink);
@@ -303,9 +304,7 @@ int RunSetupCommandLine(HINSTANCE instance, const std::wstring& tail,
         const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(com)) return 50;
         struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-        HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_LAUNCHER), RT_RCDATA);
-        HGLOBAL loaded = resource ? LoadResource(instance, resource) : nullptr;
-        Payload payload{loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr, resource ? SizeofResource(instance, resource) : 0};
+        const auto payload = EmbeddedPayload(instance);
         auto result = RunAutomation(command, paths, payload, disableStartup, isolatedPaths != nullptr);
         return static_cast<int>(result.At(L"exitCode").Integer(0, 255));
     } catch (const Invalid& e) {

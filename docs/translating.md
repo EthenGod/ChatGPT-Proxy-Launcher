@@ -26,14 +26,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/locales.ps1
 3. `fontFamily` 填 Windows 自带且适合该语言的字体。拉丁文字可以用 `Segoe UI`。字体名称最多 31 个字符。首批只支持从左到右的布局。
 4. 在 `locales/languages.json` 的 `languages` 数组末尾加入 `{"tag":"fr-FR","complete":false}`。保留中文在首位。文件名与 `locale`、`tag` 必须一致。
 5. 翻译 `strings`。未完成的键可以删除，或把文本留空。程序会使用对应中文。全部完成后把 `complete` 改为 `true`，漏翻会阻止构建。
-6. 运行上面的命令。语言会自动进入菜单、两个 EXE、PowerShell 文案和源码发布包，不需要修改 C++ 或发布清单。
+6. 运行上面的命令。新语言会自动用于菜单、配置器、启动器、通知程序和 PowerShell，并随源码包交付。无需修改 C++ 或发布清单。
 
 三种正式内置语言必须完整。新增语言可以先提交部分翻译。校验会报告缺少多少条。编辑器可使用 `locales/catalog.schema.json` 提供格式提示；项目脚本还会检查重复键、未知键、占位符、字符和大小限制。
 
 ## 文案约定
 
 - 界面用短句。按钮说明操作，错误说明出了什么问题以及下一步怎么做。
-- `setup.*` 用于配置器；`help.*` 用于问号帮助；`error.*` 用于部署或输入错误；`proxy.*` 用于端口检测；`startup.*` 用于自启动报告；`chain.*` 用于附加程序通知；`download.*` 用于 PowerShell。
+- `setup.*` 用于配置器。`help.*` 用于问号帮助。`error.*` 用于部署或输入错误。`proxy.*` 用于端口检测。`startup.*` 用于自启动报告。`notice.*` 用于启动失败通知和详情。`download.*` 用于 PowerShell。
 - 技术名称保留原样：ChatGPT、Codex、`.env`、HTTP、SOCKS5、PowerShell 等。
 - 不翻译 `--proxy-server` 等参数、JSON 字段、机器错误代码、文件名、环境变量名和管理标记。程序和脚本依赖这些固定值。
 - 整句带变量时用命名占位符。不要添加靠前后拼接才能读懂的半句话。翻译不使用 HTML 或 Markdown 格式；问号帮助中的换行会直接显示。

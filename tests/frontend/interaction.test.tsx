@@ -325,6 +325,27 @@ describe('settings prototype behavior', () => {
       expect(env).toHaveAttribute('aria-checked', String(codexEnv))
       expect(cloud).toHaveAttribute('aria-checked', String(cloudCodex))
     })
+  it('explains, previews and saves the alias fallback without changing the cloud switch', async () => {
+    const { user, service } = mount(); await loaded()
+    const t = translator('zh-CN')
+    await user.click(screen.getByRole('button', { name: '高级设置' }))
+    const trigger = await screen.findByRole('button', { name: t('setup.label.fallback') })
+    expect(trigger).toHaveTextContent(t('setup.fallback.appid'))
+    expect(document.querySelector('.argument-preview')).not.toHaveTextContent('--launcher-fallback=')
+    await user.click(screen.getByRole('button', { name: t('setup.help.fallback') }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Skydive')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    for (const mode of ['stop', 'direct'] as const) {
+      await user.click(trigger)
+      await user.click(await screen.findByRole('menuitemradio', { name: t(mode === 'stop' ? 'setup.fallback.stop' : 'setup.fallback.direct') }))
+      expect(document.querySelector('.argument-preview')).toHaveTextContent('--launcher-fallback=' + mode + ' --proxy-server=')
+    }
+    expect(screen.getByText(t('setup.fallback.directhint'))).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '保存更改' }))
+    await screen.findByRole('button', { name: '完成' })
+    expect((await service.load()).options).toMatchObject({ fallback: 'direct', cloudCodex: true })
+  })
   it('keeps the cloud preference when SOCKS5 makes it unavailable', async () => {
     const { user, service } = mount(); await loaded()
     const cloud = screen.getByRole('switch', { name: '修复云端 Codex 对话无法连接' })

@@ -27,7 +27,8 @@ inline bool LocalPath(PCWSTR path) {
 inline bool ValidTarget(PCWSTR path, PCWSTR args, PCWSTR cwd) {
     if (!LocalPath(path) || (*cwd && !LocalPath(cwd))) return false;
     PCWSTR leaf = wcsrchr(path, L'\\') + 1;
-    if (!_wcsicmp(leaf, L"ChatGPTProxyLauncher.exe") || !_wcsicmp(leaf, L"ChatGPTLauncherSetup.exe")) return false;
+    if (!_wcsicmp(leaf, L"ChatGPTProxyLauncher.exe") || !_wcsicmp(leaf, L"ChatGPTLauncherSetup.exe")
+        || !_wcsicmp(leaf, L"ChatGPTLauncherNotice.exe")) return false;
     const auto kind = FileKind(path);
     return kind != Kind::Unknown && kind != Kind::Link && (kind != Kind::Batch || !*args);
 }

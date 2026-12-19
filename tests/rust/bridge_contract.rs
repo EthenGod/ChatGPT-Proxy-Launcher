@@ -216,6 +216,10 @@ fn native_snapshot_preserves_options_and_defaults_the_cloud_fix_on() {
     assert_eq!(snapshot.schema_version, 1);
     assert!(snapshot.options.silent);
     assert!(!snapshot.options.cloud_codex);
+    assert!(matches!(
+        snapshot.options.fallback,
+        model::LaunchFallback::AppId
+    ));
     assert_eq!(
         snapshot.options.extra,
         "\"\" \"中文 参数\" \"quote\\\"end\""

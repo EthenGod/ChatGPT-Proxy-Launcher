@@ -118,14 +118,18 @@ fn main() {
         "Build the native launcher first with build.cmd"
     );
     println!("cargo:rerun-if-changed={}", launcher.display());
+    let notice = root.join(launcher_dir).join("ChatGPTLauncherNotice.exe");
+    assert!(notice.is_file(), "Build the notification helper first");
+    println!("cargo:rerun-if-changed={}", notice.display());
     // Resource 102 identifies dual-UI builds without running an old EXE.
     let windows = tauri_build::WindowsAttributes::new()
         .static_vc_runtime(true)
         .window_icon_path(root.join("assets/ChatGPT.ico"))
         .app_manifest(fs::read_to_string(root.join("src/Setup.manifest")).unwrap())
         .append_rc_content(format!(
-            "101 RCDATA \"{}\"\n102 RCDATA \"{}\"",
+            "101 RCDATA \"{}\"\n103 RCDATA \"{}\"\n102 RCDATA \"{}\"",
             launcher.display().to_string().replace('\\', "\\\\"),
+            notice.display().to_string().replace('\\', "\\\\"),
             root.join("src/SetupUiCapabilities.json")
                 .display()
                 .to_string()

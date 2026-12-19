@@ -55,11 +55,18 @@ foreach ($group in $groups) {
         $code = @($blocks | ForEach-Object { ($_.Groups[1].Value -split '\r?\n' | ForEach-Object { $_.Trim() }) -join "`n" }) -join "`n---`n"
         if ($suffix -eq '') { $baseCode = $code }
         elseif ($code -cne $baseCode) { throw "Translated command example differs: $name" }
+        if ($group -eq 'docs/translating') {
+            $keys = @([regex]::Matches($text, '`([a-z]+)\.\*`') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            if ($keys -cnotcontains 'notice') { throw "Missing notification key prefix: $name" }
+            if ($suffix -eq '') { $baseKeys = $keys -join ',' }
+            elseif (($keys -join ',') -cne $baseKeys) { throw "Translated key prefixes differ: $name" }
+        }
         if ($group -eq 'README') {
             $tag = $localeTags[[Array]::IndexOf($suffixes, $suffix)]
             $catalog = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $ProjectRoot ('locales/' + $tag + '.json'))))
             foreach ($key in @('setup.language.system', 'ui.startup', 'ui.desktop',
                 'ui.proxy', 'setup.option.codex', 'setup.option.cloudcodex', 'setup.section.preview', 'setup.section.advanced',
+                'setup.label.fallback', 'setup.fallback.appid', 'setup.fallback.direct', 'setup.fallback.stop',
                 'setup.action.add', 'setup.action.openstartup', 'setup.action.deploy', 'setup.action.save')) {
                 if (!$text.Contains($catalog.strings.$key)) { throw "README no longer matches UI caption ${key}: $name" }
             }
@@ -78,7 +85,8 @@ Write-Host "PASS documentation: $count documents, language navigation, local lin
 
 # Developer docs are Chinese reference material. Validate their local links and runnable syntax too.
 $developerDocs = @('docs/developer-guide.md', 'docs/automation-usage.md', 'docs/automation-design.md',
-    'docs/companion-protocol-v1.md', 'docs/companion-adaptation.md', 'docs/automation-maintenance.md', 'docs/ui-refactor.md')
+    'docs/companion-protocol-v1.md', 'docs/companion-adaptation.md', 'docs/automation-maintenance.md', 'docs/ui-refactor.md',
+    'docs/notice-errors.md', 'docs/launcher-review.md')
 $powerShellBlocks = 0; $jsonBlocks = 0
 foreach ($name in $developerDocs) {
     $path = Join-Path $ProjectRoot $name

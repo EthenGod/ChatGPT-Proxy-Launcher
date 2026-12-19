@@ -14,6 +14,7 @@ $desktop = Join-Path $ProjectRoot 'work\ui-stage1-test\ChatGPTLauncherSetup.exe'
 $production = Join-Path $ProjectRoot 'outputs\ChatGPTLauncherSetup.exe'
 if ($BuildHarness) {
     $official = @($production, (Join-Path $ProjectRoot 'outputs\ChatGPTProxyLauncher.exe'),
+        (Join-Path $ProjectRoot 'outputs\ChatGPTLauncherNotice.exe'),
         (Join-Path $ProjectRoot 'work\ui-build.json'), (Join-Path $ProjectRoot 'work\SetupResources.res'))
     function Get-OfficialBuildStamp($Path) {
         (Get-FileHash -LiteralPath $Path).Hash + '/' + [IO.File]::GetLastWriteTimeUtc($Path).Ticks
@@ -111,6 +112,14 @@ foreach ($exe in @($production, $desktop)) {
     try { $payloadHash = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
     finally { $hash.Dispose() }
     Require ($payloadHash -eq $metadata.launcherSha256 -and $bytes.Length -eq $metadata.payloadBytes) 'Embedded launcher differs from its own build'
+    $noticeBytes = [SetupPeResource]::Read($exe, 103, 10)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $noticeHash = [BitConverter]::ToString($hash.ComputeHash($noticeBytes)).Replace('-', '') }
+    finally { $hash.Dispose() }
+    Require ($noticeHash -eq $metadata.noticeSha256) 'Embedded notice executable differs from its own build'
+    $pairedLauncher = if ($exe -eq $production) { $launcher } else { Join-Path $ProjectRoot 'work\ui-test-native\ChatGPTProxyLauncher.exe' }
+    $expectedNotice = [BitConverter]::ToString([SetupPeResource]::Read($pairedLauncher, 104, 10)).Replace('-', '')
+    Require ($expectedNotice -eq $noticeHash) 'Launcher does not recognize the embedded notice executable'
     # Tauri's resource compiler flattens XML whitespace and adds outer spaces.
     $manifest = [xml][Text.Encoding]::UTF8.GetString([SetupPeResource]::Read($exe, 1, 24)).TrimStart([char]0xFEFF).Trim()
     Require ($manifest.OuterXml -ceq $expectedManifest.OuterXml) 'Desktop manifest differs from the native manifest'

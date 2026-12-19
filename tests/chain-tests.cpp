@@ -9,7 +9,9 @@
 #include <psapi.h>
 #include <thread>
 #include "MemoryFault.h"
-static unsigned notifications = 0, closeSignals = 0, legacyCalls = 0;
+#include "../src/NoticeClient.h"
+static unsigned notifications = 0, legacyCalls = 0;
+static notice::Report lastNotice;
 static bool rejectJob = false, rejectJobQuery = false;
 static thread_local PCWSTR syntheticEnvironment = nullptr;
 static std::wstring protocolTempRoot;
@@ -72,11 +74,11 @@ static BOOL WINAPI TestQueryJob(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID valu
     if (rejectJobQuery) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
     return QueryInformationJobObject(job, kind, value, size, returned);
 }
-static LRESULT WINAPI FakeMessage(HWND, UINT msg, WPARAM button, LPARAM) { if (msg == TDM_CLICK_BUTTON && button == IDCLOSE) ++closeSignals; return 0; }
-static HRESULT WINAPI FakeDialog(const TASKDIALOGCONFIG* c, int*, int*, BOOL*) {
+namespace notice {
+static bool TestStartNotice(const std::wstring& payload) {
     ++notifications;
-    if (!(c->dwFlags & TDF_CALLBACK_TIMER) || !c->pfCallback) return E_INVALIDARG;
-    c->pfCallback(nullptr, TDN_TIMER, 9999, 0, 0); c->pfCallback(nullptr, TDN_TIMER, 10000, 0, 0); return S_OK;
+    return Decode(payload,lastNotice);
+}
 }
 static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { static_cast<USEROBJECTFLAGS*>(data)->dwFlags = WSF_VISIBLE; return TRUE; }
 // Keep the instrumented deleter distinct from production definitions in linked objects.
@@ -84,13 +86,21 @@ static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { sta
 #define CoTaskMemFree TestTaskFree
 #include "../src/NativeMemory.h"
 #undef CoTaskMemFree
-#define TaskDialogIndirect FakeDialog
-#define SendMessageW FakeMessage
+#define StartNotice TestStartNotice
 #define GetUserObjectInformationW FakeUserObject
 #include "../src/LauncherAutomation.cpp"
-#undef TaskDialogIndirect
-#undef SendMessageW
+#undef StartNotice
 #undef GetUserObjectInformationW
+static bool denyChainLock=false;
+namespace automation {
+struct TestChainLock {
+    UserLock lock;
+    DWORD Acquire(const std::wstring& key,DWORD timeout) {
+        return denyChainLock ? ERROR_ACCESS_DENIED : lock.Acquire(key,timeout);
+    }
+};
+}
+#define UserLock TestChainLock
 #define CreateJobObjectW TestCreateJob
 #define QueryInformationJobObject TestQueryJob
 #define GetEnvironmentStringsW TestEnvironmentStrings
@@ -100,6 +110,7 @@ static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { sta
 #define WaitForSingleObject TestWaitForProcess
 #define SHGetKnownFolderPath TestKnownFolder
 #include "../src/CompanionRunner.cpp"
+#undef UserLock
 #undef SHGetKnownFolderPath
 #undef native
 #undef CreateJobObjectW
@@ -308,6 +319,13 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(chain::Environment({}) == std::vector<wchar_t>({0, 0}));
             syntheticEnvironment = nullptr;
         }
+        {
+            chain::RunOptions noFolders{Join(base,L"no-folders"),self,0};
+            noFolders.needResult=false;
+            REQUIRE(chain::Run(noFolders,L"ChatGPT.exe",Legacy).object.empty());
+            noFolders.needResult=true;
+            REQUIRE(chain::Run(noFolders,L"ChatGPT.exe",Legacy).At(L"chainStatus").String()==L"completed");
+        }
         chain::RunOptions emptyOptions{Join(base, L"allocation-faults"), self, 0};
         REQUIRE(CreateDirectoryW(emptyOptions.root.c_str(), nullptr));
         REQUIRE(CreateDirectoryW(Join(emptyOptions.root, companions::Folder).c_str(), nullptr));
@@ -338,9 +356,10 @@ int wmain(int argc, wchar_t** argv) {
         {
             chain::Invocation invocation;
             REQUIRE(invocation.Parse((L"--launcher-chain --result " + automation::Quote(failedOutput) + L" --feedback quiet --").c_str()) == 0);
-            const auto report = Json::Object();
+            auto report = Json::Object();
             memory_fault::Scope fault(0);
-            REQUIRE(invocation.Finish(0, report) == 70);
+            REQUIRE(invocation.Finish(0, &report) == 70);
+            REQUIRE(invocation.writeError == ERROR_NOT_ENOUGH_MEMORY);
         }
         puts("PASS chain allocation failures: 128 positions, exceptions reach caller, no leaked handles or dangling callbacks; result failure returns 70");
         for (const bool signal : {false, true}) {
@@ -472,17 +491,73 @@ int wmain(int argc, wchar_t** argv) {
             Json busy; std::thread other([&] { busy = duplicate.Run(); }); other.join();
             REQUIRE(busy.At(L"chainStatus").String() == L"skipped-busy" && busy.At(L"entries").array.empty());
         }
-        REQUIRE(notifications == 0); chain::NotifyFailures(r); REQUIRE(notifications == 1 && closeSignals == 1);
+        denyChainLock=true;
+        const auto refusedLaunch=duplicate.Run();
+        denyChainLock=false;
+        REQUIRE(refusedLaunch.At(L"chainStatus").String()==L"partial" && Last(refusedLaunch).At(L"code").String()==L"chain-lock-failed");
+        REQUIRE(notifications == 0);
+        chain::RunOptions emit; emit.feedback=1;
+        chain::NotifyLaunch(emit,notice::Stage::Chain,0,&r);
+        REQUIRE(notifications == 1 && lastNotice.stage == notice::Stage::Chain && lastNotice.total == 1);
+        REQUIRE(lastNotice.items.size() == 1 && lastNotice.items[0].code == L"legacy-entry-conflict");
+        chain::RunOptions feedback; feedback.feedback = 0;
+        chain::NotifyLaunch(feedback,notice::Stage::Start,ERROR_ACCESS_DENIED);
+        REQUIRE(notifications == 1);
+        feedback.feedback = 1;
+        chain::NotifyLaunch(feedback,notice::Stage::Start,ERROR_ACCESS_DENIED);
+        REQUIRE(notifications == 2 && lastNotice.stage == notice::Stage::Start && lastNotice.error == ERROR_ACCESS_DENIED);
+        chain::NotifyLaunch(emit,notice::Stage::Chain,0,&r,ERROR_DISK_FULL);
+        REQUIRE(notifications==3 && lastNotice.total==1 && lastNotice.resultError==ERROR_DISK_FULL);
+        {
+            Case broken(base,L"bad-shortcut",self,L"task");
+            REQUIRE(CreateDirectoryW(broken.paths.defaultDirectory.c_str(),nullptr));
+            const auto directory=Join(broken.paths.defaultDirectory,companions::Folder);
+            REQUIRE(CreateDirectoryW(directory.c_str(),nullptr));
+            Write(Join(directory,L"broken.lnk"),Json::Object());
+            const auto failure=broken.Run();
+            REQUIRE(failure.At(L"chainStatus").String()==L"partial" && Last(failure).At(L"code").String()==L"shortcut-invalid");
+            REQUIRE(notifications==3 && legacyCalls==0);
+        }
+        const auto inPlace=Join(base,L"in-place.json");
+        {
+            chain::Invocation finish;
+            REQUIRE(finish.Parse((L"--launcher-chain --result "+automation::Quote(inPlace)+L" --feedback quiet --").c_str())==0);
+            auto& resultRows=r[L"entries"].array;
+            resultRows.resize(32,resultRows.front());
+            const auto* original=resultRows.data();
+            size_t copies=0,bytes=0;
+            {
+                memory_fault::Scope measure(-1);
+                const Json copy=r;
+                copies=memory_fault::calls;
+                bytes=memory_fault::bytes;
+                REQUIRE(copy.At(L"entries").array.data()!=original);
+            }
+            REQUIRE(finish.Finish(0,&r)==10 && r.At(L"entries").array.data()==original);
+            printf("PASS result report reused: synthetic 32-entry copy would request %zu allocations, %zu bytes\n",copies,bytes);
+        }
+        REQUIRE(automation::ParseJson(automation::ReadBytes(inPlace)).At(L"entries").array.size()==32);
         REQUIRE(chain::DeploymentInfo(ready.paths.defaultDirectory).At(L"state").String() == L"not-deployed");
+        {
+            Case damaged(base,L"bad-registration",self,L"task");
+            damaged.Register();
+            const auto file=Join(Join(damaged.paths.defaultDirectory,automation::contract::RegistryFolder),L"org.example.addon.json");
+            automation::Handle badEncoding(CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,TRUNCATE_EXISTING,0,nullptr));
+            REQUIRE(badEncoding);
+            automation::WriteBytes(badEncoding.value,"\xff\xff");
+            badEncoding.Reset();
+            const auto failure=damaged.Run();
+            REQUIRE(Last(failure).At(L"code").String()==L"invalid-utf8");
+        }
         const auto output = Join(base, L"chain-result.json");
         {
         chain::Invocation invocation;
         const std::wstring tail = L"--launcher-chain --result " + automation::Quote(output) + L" --feedback quiet --   --proxy-server=x  \"空 格\"  ";
         REQUIRE(invocation.Parse(tail.c_str()) == 0 && std::wstring(invocation.forwarded) == L"--proxy-server=x  \"空 格\"  ");
-        REQUIRE(invocation.Finish(ERROR_FILE_NOT_FOUND, Json{}) == 50);
+        REQUIRE(invocation.Finish(ERROR_FILE_NOT_FOUND) == 50);
         }
         REQUIRE(automation::ParseJson(automation::ReadBytes(output)).At(L"chatgpt").At(L"processCreated").Bool() == false);
-        puts("PASS chain: real isolated child readiness, fresh-token retry, permanent failures, residual child/no duplicate, timeouts, bad tokens, early exit, existing instance, task exit codes, registry overrides/migration/remove, graph cycles, legacy conflict and timed notification (UI mocked)");
+        puts("PASS chain: real isolated child readiness, fresh-token retry, permanent failures, residual child/no duplicate, timeouts, bad tokens, early exit, existing instance, task exit codes, registry overrides/migration/remove, graph cycles, legacy conflict and notification handoff (helper mocked)");
         CoUninitialize(); return 0;
     } catch (const std::exception& e) { printf("FAIL exception: %s\n", e.what()); return 20; }
     catch (const automation::IoError& e) { printf("FAIL I/O: %lu\n", e.code); return 20; }

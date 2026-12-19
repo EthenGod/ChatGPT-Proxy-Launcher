@@ -22,8 +22,13 @@ if /i "%~1"=="test-launcher" (
 )
 if not exist work mkdir work
 if not exist "%launcherDir%" mkdir "%launcherDir%"
+call tools\build-notice.cmd "%objectDir%" "%launcherDir%"
+if errorlevel 1 exit /b %errorlevel%
+set "digestFlags="
+if /i "%~1"=="native" set "digestFlags=/d NOTICE_NATIVE"
+if /i "%~1"=="test-launcher" set "digestFlags=/d NOTICE_TEST"
 pushd src
-rc /nologo /fo ..\%objectDir%\LauncherResources.res LauncherResources.rc
+rc /nologo %digestFlags% /fo ..\%objectDir%\LauncherResources.res LauncherResources.rc
 if errorlevel 1 (
     popd
     exit /b 1

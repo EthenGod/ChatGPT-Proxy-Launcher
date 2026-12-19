@@ -5,8 +5,10 @@
 IDI_CHATGPT ICON "../assets/ChatGPT.ico"
 #ifdef SETUP_STANDALONE_NATIVE
 IDR_LAUNCHER RCDATA "../work/ui-native/ChatGPTProxyLauncher.exe"
+IDR_NOTICE RCDATA "../work/ui-native/ChatGPTLauncherNotice.exe"
 #else
 IDR_LAUNCHER RCDATA "../outputs/ChatGPTProxyLauncher.exe"
+IDR_NOTICE RCDATA "../outputs/ChatGPTLauncherNotice.exe"
 #endif
 1 RT_MANIFEST "Setup.manifest"
 1 VERSIONINFO

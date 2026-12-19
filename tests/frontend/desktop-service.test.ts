@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createSetupService, parseProgramList, parseSaveResult } from '../../frontend/src/platform/setup-service'
 import { desktopWindow } from '../../frontend/src/platform/desktop'
 import fixture from '../fixtures/setup-snapshot.json'
+import { parseOptions } from '../../frontend/src/platform/types'
 
 const surfaces = vi.hoisted(() => ({ setTheme: vi.fn(), setBackgroundColor: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
@@ -36,8 +37,9 @@ describe('desktop command boundary', () => {
     const service = createSetupService()
     const busy = service.openLocation('startup')
     const obsolete = new AbortController()
-    const skipped = service.validate(fixture.options, obsolete.signal)
-    const current = { ...fixture.options, extra: '--latest' }
+    const options = parseOptions(fixture.options)
+    const skipped = service.validate(options, obsolete.signal)
+    const current = { ...options, extra: '--latest' }
     const latest = service.validate(current)
     obsolete.abort()
     await Promise.resolve()

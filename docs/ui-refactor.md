@@ -1,6 +1,6 @@
 # 配置器界面重构
 
-默认配置器使用 React、TypeScript 和 Tauri 2。Rust 通过 C ABI 调用原有 C++ 部署核心。单个 EXE 包含正式界面、原生兼容界面和同次构建的启动器。后台命令在创建窗口前分流。
+默认配置器使用 React、TypeScript 和 Tauri 2。Rust 通过 C ABI 调用原有 C++ 部署核心。单个 EXE 包含正式界面、原生兼容界面和同次构建的启动器与通知程序。后台命令在创建窗口前分流。
 
 ## 当前验收状态
 
@@ -63,7 +63,7 @@
 - `frontend/src-tauri/` 包含窗口、原生命令、Rust 数据类型和 C ABI 包装。主窗口可加载、校验、检测、保存、选择目录、列出和添加附加程序、打开指定位置及更改偏好。窗口权限限于显示、关闭、必要事件，以及设置自身主题和窗口、WebView 底色。
 - `src/SetupBridge.*` 把现有核心接入有界 UTF-8 JSON。C++ 分配结果，Rust 作用域对象调用 C++ 释放。异常不跨越 ABI。保存另传独立提交状态，响应构造失败仍保留已提交结果。`src/SetupUiServices.*` 共用原生偏好、选择器和保存后处理。
 - 现有部署核心与启动器不迁移。后台命令在 WebView2 检查和 Tauri 初始化之前分流。原始 UTF-16 参数不重新编码或拼接。
-- 新 EXE 静态链接 C++ 核心、原生兼容界面和 Visual C++ 运行库。Tauri 生成图标和版本资源；额外资源放同次构建的启动器和界面能力信息，避免重复 manifest 或版本资源。
+- 新 EXE 静态链接 C++ 核心、原生兼容界面和 Visual C++ 运行库。Tauri 生成图标和版本资源。资源 101、102、103 分别保存启动器、界面能力信息和通知程序。
 - `test-harness` 仅用于独立测试产物。它要求显式测试目录，隔离全部快捷方式、部署文件、`.env` 和 WebView 数据。测试观测文件只存在于该构建。普通产物不读取测试环境变量。
 - `ui-prototype` 强制依赖 `test-harness`，不能用于正式交付。窗口关闭请求先交给页面：保存期间忽略，未保存时确认，确认后才由受限命令关闭。原型的目录与程序选择使用样例列表；功能包使用原生文件选择器。
 
@@ -93,7 +93,7 @@ cmd /c tests\test-build.cmd
 
 若 Cargo 不在 PATH，可用 `-RustBin` 指定现有 MSVC 工具链的 `bin` 目录，或设置进程变量 `CHATGPT_RUST_BIN`。脚本结束后恢复环境变量。
 
-根目录 `cmd /c build.cmd` 生成配套的正式配置器和启动器。`cmd /c build.cmd native` 在 `work/ui-native/` 编译旧 GUI 和内嵌的启动器。`cmd /c build.cmd launcher` 单独重建 `outputs/` 中的启动器。三个入口共用一把构建锁。旧 GUI 和独立启动器只需 C++ 工具和 Windows SDK。原型、功能测试版和示例版默认从 `work/ui-test-native/` 嵌入各自构建的启动器。如果最后一次只构建了正式启动器，交付前须再做一次完整构建，确保两个 EXE 配对。`tests/build-lock-tests.ps1` 检查编译和内嵌时是否持有同一把锁。
+在根目录运行 `cmd /c build.cmd` 生成配套的正式配置器、启动器和通知程序。`cmd /c build.cmd native` 在 `work/ui-native/` 编译旧 GUI 和两个内嵌程序。`cmd /c build.cmd launcher` 重建 `outputs/` 中的启动器和通知程序。后两种构建只需 C++ 工具和 Windows SDK。原型、功能测试版和示例版默认使用 `work/ui-test-native/` 中的配套程序。交付前运行完整构建，再用[文件核对工具](launcher-review.md#如何核对文件)检查配对。`tests/build-lock-tests.ps1` 检查三个入口是否共用一把构建锁。
 
 静态分析覆盖 C++ 和 Rust 的正式及测试配置。完整测试构建正式 EXE 和隔离配置器，检查 C++、C ABI、前端、Rust、后台命令和交付文件。在有桌面会话的 Windows 上，使用完整测试生成的隔离配置器继续检查实际窗口。
 

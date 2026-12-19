@@ -6,12 +6,15 @@
 #include "DeploymentDiscovery.h"
 #include "AppVersion.h"
 #include "NativeMemory.h"
+#include "SetupResources.h"
+#include "NoticeBinary.h"
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <aclapi.h>
 #include <sddl.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <new>
 
@@ -99,7 +102,7 @@ Result ReadFileBytes(const std::wstring& path, Snapshot& file, bool requirePlain
 }
 
 enum class FileMatch { Missing, Different, Identical };
-Result CompareLauncher(const std::wstring& path, Payload payload, FileMatch& match, Snapshot* backup = nullptr) {
+Result CompareProgram(const std::wstring& path, Payload payload, FileMatch& match, Snapshot* backup = nullptr) {
     match = FileMatch::Missing;
     Handle handle;
     DWORD length = 0;
@@ -156,7 +159,31 @@ Result CommitTemp(TempFile& temp, const std::wstring& target, bool replace = tru
     temp.path.clear();
     return {};
 }
-Result WriteAtomicBytes(const std::wstring& path, const BYTE* data, size_t size, bool replace) {
+// Recheck the previous bytes after staging, immediately before replacement.
+// For a new EXE, rollback checks and removes through one handle, even under OOM.
+Result CheckProgram(const std::wstring& path, std::string_view expected, bool remove) {
+    automation::Handle file(CreateFileW(path.c_str(), GENERIC_READ | (remove ? DELETE : 0), FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!file) {
+        const DWORD error = GetLastError();
+        if (remove && IsMissing(error)) return {};
+        return Fail(error, l10n::Format("error.files.read", {{"path", path}}));
+    }
+    try { automation::CheckFileContents(file.value, expected); }
+    catch (const automation::IoError& error) {
+        return Fail(error.code, l10n::Format(error.code == ERROR_RETRY ? "error.files.lateconflict" : "error.files.read", {{"path", path}}));
+    }
+    if (remove) {
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        if (!SetFileInformationByHandle(file.value, FileDispositionInfo, &disposition, sizeof(disposition))) {
+            const DWORD error = GetLastError();
+            return Fail(error, l10n::Format("error.files.undo", {{"path", path}}));
+        }
+    }
+    return {};
+}
+Result WriteAtomicBytes(const std::wstring& path, const BYTE* data, size_t size, bool replace,
+                        std::optional<std::string_view> expected = std::nullopt) {
     TempFile temp;
     Result result = NewTemp(path, temp);
     if (!result) return result;
@@ -166,9 +193,14 @@ Result WriteAtomicBytes(const std::wstring& path, const BYTE* data, size_t size,
             FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle.h == INVALID_HANDLE_VALUE) return Fail(GetLastError(), l10n::Text("error.files.opentemp"));
         DWORD written = 0;
-        if (!WriteFile(handle.h, data, static_cast<DWORD>(size), &written, nullptr)
-            || written != size || !FlushFileBuffers(handle.h))
+        if (!WriteFile(handle.h, data, static_cast<DWORD>(size), &written, nullptr))
             return Fail(GetLastError(), l10n::Text("error.files.write"));
+        if (written != size) return Fail(ERROR_WRITE_FAULT, l10n::Text("error.files.write"));
+        if (!FlushFileBuffers(handle.h)) return Fail(GetLastError(), l10n::Text("error.files.write"));
+    }
+    if (expected) {
+        result = CheckProgram(path, *expected, false);
+        if (!result) return result;
     }
     return CommitTemp(temp, path, replace);
 }
@@ -369,7 +401,12 @@ Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vec
         return Fail(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, l10n::Format("error.files.save", {{"path", path}}));
     return {};
 }
-Result Restore(const std::wstring& path, const Snapshot& snapshot, bool replace = true) {
+Result Restore(const std::wstring& path, const Snapshot& snapshot, bool replace = true, const Payload* installed = nullptr) {
+    if (installed) {
+        const std::string_view expected(reinterpret_cast<const char*>(installed->data), installed->size);
+        if (!snapshot.exists) return CheckProgram(path, expected, true);
+        return WriteAtomicBytes(path, snapshot.data.data(), snapshot.data.size(), true, expected);
+    }
     if (snapshot.exists) return WriteAtomic(path, snapshot.data, replace);
     if (DeleteFileW(path.c_str()) || IsMissing(GetLastError())) return {};
     return Fail(GetLastError(), l10n::Format("error.files.undo", {{"path", path}}));
@@ -616,6 +653,18 @@ Result Load(const Paths& paths, Loaded& loaded) {
     }
     return {};
 }
+Payload EmbeddedPayload(HMODULE module) noexcept {
+    Payload payload{};
+    const auto read = [&](int id, const BYTE*& data, size_t& size) {
+        const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
+        const auto loaded = resource ? LoadResource(module,resource) : nullptr;
+        data = loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr;
+        size = data ? SizeofResource(module,resource) : 0;
+        return size != 0;
+    };
+    if (!read(IDR_LAUNCHER,payload.data,payload.size) || !read(IDR_NOTICE,payload.noticeData,payload.noticeSize)) return {};
+    return payload;
+}
 static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight) {
     deployedTarget.clear();
     std::wstring directory, arguments;
@@ -639,6 +688,12 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     result = Load(paths, previous);
     if (!result) return result;
     std::wstring target = Join(directory, LauncherName);
+    const Payload helper{payload.noticeData, payload.noticeSize};
+    const auto helperPath = Join(directory, notice::Program);
+    if (helper.data && (!helper.size || helper.size > notice::MaxProgramBytes || helperPath.size() >= MAX_PATH))
+        return Fail(ERROR_INVALID_DATA, l10n::Text("error.payload.incomplete"));
+    Snapshot oldHelper;
+    FileMatch existingHelper = FileMatch::Missing;
     Snapshot oldExe, oldSettings, oldStartup, oldDesktop, oldEnv, oldDiscovery, legacyStartup, legacyDesktop;
     const auto discoveryPath = Join(paths.defaultDirectory, automation::contract::DiscoveryFile);
     const bool touchDesktop = options.desktop || previous.options.desktop;
@@ -656,6 +711,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     };
     try {
         for (const auto& path : {target, paths.settingsLink, paths.startupLink, discoveryPath}) automation::CheckPlainPath(path);
+        if (helper.data) automation::CheckPlainPath(helperPath);
         if (touchDesktop && !paths.desktopLink.empty()) automation::CheckPlainPath(paths.desktopLink);
         if (touchEnv && !paths.codexEnvFile.empty()) automation::CheckPlainPath(paths.codexEnvFile);
         result = readLegacy(paths.legacyStartupLink, legacyStartup); if (!result) return result;
@@ -678,8 +734,16 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     }
     const bool managedTarget = Same(target, previous.managedTarget);
     FileMatch existingExe;
-    result = CompareLauncher(target, payload, existingExe, managedTarget && !preflight ? &oldExe : nullptr);
+    result = CompareProgram(target, payload, existingExe, managedTarget && !preflight ? &oldExe : nullptr);
     if (!result) return result;
+    if (helper.data) {
+        result = CompareProgram(helperPath, helper, existingHelper, managedTarget ? &oldHelper : nullptr);
+        if (!result) return result;
+        // An old managed launcher must identify the exact helper it deployed.
+        if (existingHelper == FileMatch::Different && (!managedTarget ||
+                !notice::MatchesInstalled(target,oldHelper.data.data(),oldHelper.data.size())))
+            return Conflict(l10n::Text("error.deployment.conflict"),directory);
+    }
     result = ReadFileBytes(paths.settingsLink, oldSettings); if (!result) return result;
     result = ReadFileBytes(paths.startupLink, oldStartup); if (!result) return result;
     if (touchDesktop) {
@@ -717,7 +781,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     if (options.startup) { result = EnsureDirectory(Parent(paths.startupLink)); if (!result) return result; }
     if (options.desktop) { result = EnsureDirectory(desktopDirectory); if (!result) return result; }
     if (touchEnv) { result = EnsureDirectory(Parent(paths.codexEnvFile)); if (!result) return result; }
-    bool exeChanged = false, settingsChanged = false, startupChanged = false, desktopChanged = false, discoveryChanged = false;
+    bool exeChanged = false, helperChanged = false, settingsChanged = false, startupChanged = false, desktopChanged = false, discoveryChanged = false;
     EnvChange envChange;
     bool legacyStartupRemoved = false, legacyDesktopRemoved = false;
     auto notifyDesktopChanges = [&](bool committed) noexcept {
@@ -740,10 +804,11 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     auto rollback = [&](Result failure) noexcept {
         bool incomplete = false, detailsUnavailable = false;
         std::wstring restoreErrors;
-        auto restore = [&](bool changed, const std::wstring& path, const Snapshot& before, bool replace = true) noexcept {
+        auto restore = [&](bool changed, const std::wstring& path, const Snapshot& before, bool replace = true,
+                           const Payload* installed = nullptr) noexcept {
             if (!changed) return;
             try {
-                const Result restored = Restore(path, before, replace);
+                const Result restored = Restore(path, before, replace, installed);
                 if (!restored) { incomplete = true; restoreErrors += L"\n" + restored.message; }
             } catch (...) { incomplete = true; detailsUnavailable = true; }
         };
@@ -761,7 +826,8 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         restore(desktopChanged, paths.desktopLink, oldDesktop, options.desktop);
         restore(startupChanged, paths.startupLink, oldStartup, options.startup);
         restore(settingsChanged, paths.settingsLink, oldSettings);
-        restore(exeChanged, target, oldExe);
+        restore(helperChanged, helperPath, oldHelper, true, &helper);
+        restore(exeChanged, target, oldExe, true, &payload);
         notifyDesktopChanges(false);
         failure.commit = incomplete ? CommitState::Incomplete : CommitState::RolledBack;
         try {
@@ -782,15 +848,30 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         removed = true;
         return {};
     };
-    try {
-        if (existingExe != FileMatch::Identical) {
-            result = WriteAtomicBytes(target, payload.data, payload.size, oldExe.exists); if (!result) return rollback(std::move(result));
-            exeChanged = true;
+    auto install = [](const std::wstring& path, Payload program, FileMatch existing,
+                      const Snapshot& before, bool& changed) -> Result {
+        if (existing != FileMatch::Identical) {
+            std::optional<std::string_view> expected;
+            if (before.exists) expected = Bytes(before.data);
+            const auto saved = WriteAtomicBytes(path, program.data, program.size, before.exists, expected);
+            if (!saved) return saved;
+            changed = true;
         }
         FileMatch written;
-        result = CompareLauncher(target, payload, written);
+        auto verified = CompareProgram(path, program, written);
+        if (!verified) return verified;
+        if (written != FileMatch::Identical) return Fail(ERROR_CRC, l10n::Text("error.deployment.verify"));
+        return {};
+    };
+    try {
+        result = install(target, payload, existingExe, oldExe, exeChanged);
         if (!result) return rollback(std::move(result));
-        if (written != FileMatch::Identical) return rollback(Fail(ERROR_CRC, l10n::Text("error.deployment.verify")));
+        if (helper.data) {
+            result = install(helperPath, helper, existingHelper, oldHelper, helperChanged);
+            if (!result) return rollback(std::move(result));
+            if (!notice::MatchesInstalled(target,helper.data,helper.size))
+                return rollback(Fail(ERROR_CRC,l10n::Text("error.deployment.verify")));
+        }
         result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
         settingsChanged = true;
         if (options.startup) {
@@ -815,7 +896,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         result = Load(paths, verify);
         if (!result) return rollback(std::move(result));
         if (!verify.deployed || verify.options.startup != options.startup || verify.options.desktop != options.desktop
-            || !Same(verify.managedTarget, target))
+            || verify.options.fallback != options.fallback || !Same(verify.managedTarget, target))
             return rollback(Fail(ERROR_INVALID_DATA, l10n::Text("error.settings.verify")));
         Snapshot check;
         if (touchEnv && (!oldEnv.exists || oldEnv.data != envBytes)) {

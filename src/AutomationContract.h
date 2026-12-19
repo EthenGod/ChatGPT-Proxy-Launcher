@@ -15,7 +15,7 @@ inline constexpr unsigned TimeoutMinMs = 1000, TimeoutMaxMs = 30000, TimeoutDefa
 inline constexpr unsigned StabilityMs = 1000, AttemptsMax = 3;
 inline constexpr unsigned RetryMinMs = 250, RetryMaxMs = 5000, RetryDefaultMs = 1000;
 inline constexpr unsigned BudgetMinMs = 1000, BudgetMaxMs = 120000, BudgetDefaultMs = 60000;
-inline constexpr unsigned JobPollMs = 250, NotificationMs = 10000, LockWaitMs = 5000;
+inline constexpr unsigned JobPollMs = 250, LockWaitMs = 5000;
 inline constexpr wchar_t ManagedBy[] = L"ChatGPTProxyLauncher";
 inline constexpr wchar_t DiscoveryFile[] = L"discovery.json", PolicyFile[] = L"companion-policy.json";
 inline constexpr wchar_t RegistryFolder[] = L"CompanionRegistry", SettingsLink[] = L"Launcher settings.lnk";

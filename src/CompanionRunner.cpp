@@ -257,7 +257,22 @@ bool AllowLegacy(PCWSTR target) {
 void LegacyResult(PCWSTR file, DWORD error) {
     if (!legacyResults) return;
     PCWSTR leaf = wcsrchr(file, L'\\'); leaf = leaf ? leaf + 1 : file;
-    legacyResults->array.push_back(Item(L"legacy:" + std::wstring(leaf), error == ERROR_TIMEOUT ? L"skipped-budget" : error ? L"failed" : L"started-unverified", error == ERROR_TIMEOUT ? L"budget-exhausted" : error == ERROR_ALREADY_EXISTS ? L"legacy-entry-conflict" : error ? L"start-failed" : L"", error == ERROR_ALREADY_EXISTS ? 0 : 1));
+    const auto status=error==ERROR_TIMEOUT ? L"skipped-budget" : error ? L"failed" : L"started-unverified";
+    PCWSTR code=L"";
+    switch (error) {
+    case ERROR_SUCCESS: break;
+    case ERROR_TIMEOUT: code=L"budget-exhausted"; break;
+    case ERROR_ALREADY_EXISTS: code=L"legacy-entry-conflict"; break;
+    case ERROR_BAD_FORMAT: code=L"shortcut-invalid"; break;
+    case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: code=L"entry-missing"; break;
+    case ERROR_MOD_NOT_FOUND: code=L"runtime-missing"; break;
+    case ERROR_ACCESS_DENIED: code=L"permission-denied"; break;
+    case ERROR_DIRECTORY: code=L"working-directory-missing"; break;
+    case ERROR_READ_FAULT: code=L"legacy-read-failed"; break;
+    default: code=L"start-failed";
+    }
+    legacyResults->array.push_back(Item(L"legacy:"+std::wstring(leaf),status,code,
+        error==ERROR_ALREADY_EXISTS || error==ERROR_BAD_FORMAT || error==ERROR_TIMEOUT || error==ERROR_READ_FAULT ? 0 : 1));
 }
 bool Succeeded(const Json& item) { return rules::ItemSucceeded(item.At(L"status").String()); }
 }
@@ -265,26 +280,46 @@ std::wstring RootDirectory() {
     PWSTR path = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &path);
     native::TaskPtr<wchar_t> ownedPath(path);
-    if (FAILED(hr)) throw Invalid("local-data-unavailable");
+    if (FAILED(hr) || !ownedPath) throw Invalid("local-data-unavailable");
     return Join(ownedPath.get(), companions::Root);
 }
-Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
-    auto report = Json::Object(); report[L"entries"] = Json::Array(); report[L"chainStatus"] = Json(L"completed"); report[L"exitCode"] = Json::Number(0);
-    bool notify = options.feedback != 0;
+Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
+    auto report = Json::Object();
+    auto initialize=[&] {
+        report[L"entries"]=Json::Array();
+        report[L"chainStatus"]=Json(L"completed");
+        report[L"exitCode"]=Json::Number(0);
+    };
+    auto interrupted=[&](PCWSTR code) {
+        legacyResults=nullptr;
+        activeRecords=nullptr;
+        report[L"chainStatus"]=Json(L"partial");
+        report[L"exitCode"]=Json::Number(10);
+        auto& list=report[L"entries"];
+        if (list.type!=Json::Type::Array) list=Json::Array();
+        list.array.push_back(Item(L"registry",L"failed",code));
+    };
     try {
         wchar_t guard[2]{};
-        if (GetEnvironmentVariableW(Guard, guard, 2)) { report[L"chainStatus"] = Json(L"not-started"); report[L"exitCode"] = Json::Number(10); return report; }
+        if (GetEnvironmentVariableW(Guard, guard, 2)) { initialize(); report[L"chainStatus"] = Json(L"not-started"); report[L"exitCode"] = Json::Number(10); return report; }
         const auto folder = Join(options.root, rules::RegistryFolder), legacy = Join(options.root, companions::Folder);
-        if (!DirectoryExists(folder) && !DirectoryExists(legacy)) return report;
+        if (!DirectoryExists(folder) && !DirectoryExists(legacy)) {
+            if (options.needResult) initialize();
+            return report;
+        }
+        initialize();
         automation::UserLock lock;
         const DWORD locked = lock.Acquire(Join(options.root, L"chain-start"), 0);
-        if (locked) { report[L"chainStatus"] = Json(L"skipped-busy"); report[L"exitCode"] = Json::Number(10); return report; }
+        if (locked && locked!=ERROR_BUSY) throw Invalid("chain-lock-failed");
+        if (locked==ERROR_BUSY) {
+            report[L"chainStatus"] = Json(L"skipped-busy"); report[L"exitCode"] = Json::Number(10);
+            return report;
+        }
         Policy policy;
         std::wstring policyError;
         try { policy = ReadPolicy(options.root); }
         catch (...) { policyError = L"invalid-policy"; }
-        notify = policy.notify;
-        if (options.feedback >= 0) notify = options.feedback != 0;
+        if (options.feedback<0) options.feedback=policy.notify ? 1 : 0;
         const auto deadline = GetTickCount64() + policy.budget;
         auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
@@ -300,8 +335,16 @@ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) 
         else if (!records.empty()) {
             RunOptions execution = options;
             if (execution.launcher.empty()) {
-                execution.launcher.resize(32768); const DWORD n = GetModuleFileNameW(nullptr, execution.launcher.data(), static_cast<DWORD>(execution.launcher.size()));
-                if (!n || n >= execution.launcher.size()) throw Invalid("launcher-path-unavailable"); execution.launcher.resize(n);
+                wchar_t path[512];
+                const DWORD length=GetModuleFileNameW(nullptr,path,_countof(path));
+                if (!length) throw Invalid("launcher-path-unavailable");
+                if (length<_countof(path)) execution.launcher.assign(path,length);
+                else {
+                    execution.launcher.resize(32768);
+                    const DWORD n=GetModuleFileNameW(nullptr,execution.launcher.data(),static_cast<DWORD>(execution.launcher.size()));
+                    if (!n || n>=execution.launcher.size()) throw Invalid("launcher-path-unavailable");
+                    execution.launcher.resize(n);
+                }
             }
             const auto deployment = DeploymentInfo(options.root);
             const auto runId = Random(); std::map<std::wstring, bool> success; std::map<companions::Kind, std::wstring> hosts;
@@ -336,13 +379,11 @@ Json Run(const RunOptions& options, PCWSTR chat, companions::Start legacyStart) 
             }
         }
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
-            report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial"); if (notify) NotifyFailures(report);
+            report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial");
         }
-    } catch (...) {
-        legacyResults = nullptr; activeRecords = nullptr; report[L"chainStatus"] = Json(L"partial"); report[L"exitCode"] = Json::Number(10);
-        report[L"entries"].array.push_back(Item(L"registry", L"failed", L"chain-read-failed"));
-        if (notify) NotifyFailures(report);
-    }
+    } catch (const Invalid& error) {
+        interrupted(automation::FromUtf8(error.what()).c_str());
+    } catch (...) { interrupted(L"chain-read-failed"); }
     return report;
 }
 }

@@ -10,9 +10,10 @@
 #include "LauncherAutomation.h"
 #include "Localization.h"
 #include "ProcessEnvironment.h"
+#include "PackagedChat.h"
 
 // Local tool, not an OpenAI product. No proxy settings are compiled in.
-static const wchar_t Family[] = L"OpenAI.Codex_2p2nqsd0c76g0";
+using packaged::Family;
 static const size_t PathCapacity = 32768;
 
 class Buffer {
@@ -90,7 +91,8 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity) {
         if (PathChanged(result)) { lastError = result; continue; }
         if (result != ERROR_SUCCESS) return result;
         const wchar_t suffix[] = L"\\app\\ChatGPT.exe";
-        const size_t length = wcslen(executable);
+        const size_t length = wcsnlen_s(executable,capacity);
+        if (!length || length==capacity) return ERROR_INVALID_DATA;
         if (length + sizeof(suffix) / sizeof(wchar_t) > capacity) return ERROR_FILENAME_EXCED_RANGE;
         CopyMemory(executable + length, suffix, sizeof(suffix));
         DWORD attributes = GetFileAttributesW(executable);
@@ -126,7 +128,8 @@ static DWORD BuildCommand(PCWSTR executable, PCWSTR arguments, wchar_t* command,
     return ERROR_SUCCESS;
 }
 
-static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment) {
+static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment,
+                                  PCWSTR alias = nullptr) {
     const size_t required = CommandCapacity(executable, arguments);
     if (!required) return ERROR_FILENAME_EXCED_RANGE;
     const size_t length = wcslen(executable);
@@ -151,7 +154,8 @@ static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cw
     startup.cb = sizeof(startup);
     if (show >= 0) { startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = static_cast<WORD>(show); }
     PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(executable, command, nullptr, nullptr, FALSE,
+    // The alias supplies package identity. Keep the real EXE for argv[0] and the working directory.
+    if (!CreateProcessW(alias ? alias : executable, command, nullptr, nullptr, FALSE,
         environment ? CREATE_UNICODE_ENVIRONMENT : 0, environment, cwd, &startup, &process)) return GetLastError();
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -165,19 +169,38 @@ static DWORD StartApplication(PCWSTR executable, PCWSTR arguments, PCWSTR cwd = 
 static std::wstring_view NodeProxyName(std::wstring_view key) noexcept {
     // Windows matches environment keys without case. Node Worker copies use case-sensitive keys.
     if (key == L"no_proxy") return key;
-    for (const auto name : {L"NODE_USE_ENV_PROXY", L"HTTPS_PROXY", L"NO_PROXY"}) {
-        if (CompareStringOrdinal(key.data(), static_cast<int>(key.size()), name, -1, TRUE) == CSTR_EQUAL) return name;
+    for (const std::wstring_view name : {L"NODE_USE_ENV_PROXY", L"HTTPS_PROXY", L"NO_PROXY"}) {
+        if (key.size()==name.size() && CompareStringOrdinal(key.data(),static_cast<int>(key.size()),
+            name.data(),static_cast<int>(name.size()),TRUE)==CSTR_EQUAL) return name;
     }
     return key;
 }
 
-static DWORD StartChat(PCWSTR executable, const chain::Invocation& invocation) {
-    if (invocation.cloudProxy.empty()) return StartApplication(executable, invocation.forwarded);
+static DWORD StartChat(PCWSTR executable, const chain::Invocation& invocation, PCWSTR alias) {
+    if (invocation.cloudProxy.empty())
+        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, nullptr, alias);
     try {
         auto environment = native::Environment({{L"HTTPS_PROXY", invocation.cloudProxy}, {L"NODE_USE_ENV_PROXY", L"1"}}, NodeProxyName);
-        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, environment.data());
+        return StartWithEnvironment(executable, invocation.forwarded, nullptr, -1, environment.data(), alias);
     } catch (const automation::IoError& error) { return error.code; }
       catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
+}
+
+static packaged::StartResult StartPackagedChat(PCWSTR executable, const chain::Invocation& invocation) {
+    automation::Handle file;
+    const auto alias = packaged::OpenAlias(executable, file);
+    DWORD status = ERROR_NOT_FOUND;
+    if (!alias.empty()) {
+        status = StartChat(executable, invocation, alias.c_str());
+        // Never retry a successful launch or a permission/policy failure.
+        if (!PathChanged(status) && status != ERROR_BAD_EXE_FORMAT && status != ERROR_SHARING_VIOLATION
+            && status != ERROR_INVALID_REPARSE_DATA && status != ERROR_CANT_ACCESS_FILE) return {status};
+        file.Reset();
+    }
+    if (invocation.fallback == launch::Fallback::Stop) return {status};
+    // Only explicit opt-in permits launching without MSIX identity.
+    if (invocation.fallback == launch::Fallback::Direct) return {StartChat(executable, invocation, nullptr)};
+    return packaged::Activate(packaged::MainApp, invocation.forwarded);
 }
 
 static void WriteText(DWORD stream, PCWSTR text) {
@@ -216,42 +239,80 @@ static int ReportError(DWORD error) {
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
     chain::Invocation invocation;
     const int parsed = invocation.Parse(arguments);
-    if (parsed) return parsed;
+    if (parsed) {
+        // Never display a window for check/info or a request that failed protocol validation.
+        if (invocation.mode==chain::Invocation::Mode::Normal && parsed==20)
+            chain::NotifyLaunch(invocation.options,notice::Stage::Options,ERROR_INVALID_PARAMETER);
+        return parsed;
+    }
     if (invocation.mode == chain::Invocation::Mode::Info) return invocation.Info();
     PCWSTR forwarded = invocation.forwarded;
     const bool explicitChain = invocation.mode == chain::Invocation::Mode::Chain;
-    auto error = [&](DWORD code) { return explicitChain ? invocation.Finish(code, automation::Json{}) : ReportError(code); };
-    Buffer executable(PathCapacity * sizeof(wchar_t));
-    if (!executable.get()) return error(ERROR_NOT_ENOUGH_MEMORY);
-    DWORD result = FindExecutable(static_cast<PWSTR>(executable.get()), PathCapacity);
-    if (result) return error(result);
+    auto error = [&](DWORD code, notice::Stage stage = notice::Stage::Start) {
+        const int status=explicitChain ? invocation.Finish(code) : ReportError(code);
+        if (invocation.mode!=chain::Invocation::Mode::Check)
+            chain::NotifyLaunch(invocation.options,stage,code,nullptr,invocation.writeError);
+        return status;
+    };
+    // Most package paths fit in 1 KiB. Keep the existing long-path ceiling on overflow.
+    constexpr size_t commonCapacity=512;
+    std::optional<Buffer> storage;
+    auto* chat=static_cast<PWSTR>(storage.emplace(commonCapacity*sizeof(wchar_t)).get());
+    if (!chat) return error(ERROR_NOT_ENOUGH_MEMORY);
+    DWORD result=FindExecutable(chat,commonCapacity);
+    if (result==ERROR_INSUFFICIENT_BUFFER || result==ERROR_FILENAME_EXCED_RANGE) {
+        chat=static_cast<PWSTR>(storage.emplace(PathCapacity*sizeof(wchar_t)).get());
+        if (!chat) return error(ERROR_NOT_ENOUGH_MEMORY);
+        result=FindExecutable(chat,PathCapacity);
+    }
+    if (result) return error(result, notice::Stage::Find);
     if (invocation.mode == chain::Invocation::Mode::Check) {
-        if (!CommandCapacity(static_cast<PCWSTR>(executable.get()), forwarded))
+        if (!CommandCapacity(chat, forwarded))
             return ReportError(ERROR_FILENAME_EXCED_RANGE);
         WriteText(STD_OUTPUT_HANDLE, L"Executable=");
-        WriteText(STD_OUTPUT_HANDLE, static_cast<PCWSTR>(executable.get()));
+        WriteText(STD_OUTPUT_HANDLE, chat);
         WriteText(STD_OUTPUT_HANDLE, L"\r\nArguments=");
         WriteText(STD_OUTPUT_HANDLE, forwarded);
         WriteText(STD_OUTPUT_HANDLE, L"\r\n");
         return 0;
     }
-    if (!CommandCapacity(static_cast<PCWSTR>(executable.get()), forwarded))
+    if (!CommandCapacity(chat, forwarded))
         return error(ERROR_FILENAME_EXCED_RANGE);
-    RepairTaskbarShortcut(static_cast<PCWSTR>(executable.get()));
-    const PCWSTR chat = static_cast<PCWSTR>(executable.get());
-    result = StartChat(chat, invocation);
-    if (result) return error(result);
+    RepairTaskbarShortcut(chat);
+    packaged::StartResult start{};
+    try { start=StartPackagedChat(chat,invocation); }
+    catch (const std::bad_alloc&) { return error(ERROR_NOT_ENOUGH_MEMORY); }
+    catch (const automation::IoError& e) { return error(e.code); }
+    catch (...) { return error(ERROR_GEN_FAILURE); }
+    if (start.error) {
+        if (start.activated && !explicitChain) return 0;
+        return error(start.error, start.activated ? notice::Stage::Activation : notice::Stage::Start);
+    }
     try {
         if (invocation.options.root.empty()) invocation.options.root = chain::RootDirectory();
-        const auto report = chain::Run(invocation.options, chat, StartApplication);
-        return explicitChain ? invocation.Finish(0, report) : 0;
+        invocation.options.needResult=explicitChain;
+        auto report=chain::Run(invocation.options,chat,StartApplication);
+        storage.reset();
+        if (!explicitChain && report.object.empty()) return 0;
+        const auto& state=report.At(L"chainStatus").String();
+        const bool partial=state==L"partial", busy=state==L"skipped-busy";
+        // The chain lock is released. A single handoff carries both errors, if any.
+        const int status=explicitChain ? invocation.Finish(0,&report) : 0;
+        if (partial || busy)
+            chain::NotifyLaunch(invocation.options,notice::Stage::Chain,busy ? ERROR_BUSY : 0,
+                partial ? &report : nullptr,invocation.writeError);
+        else if (invocation.writeError)
+            chain::NotifyLaunch(invocation.options,notice::Stage::Result,invocation.writeError);
+        return status;
     } catch (...) {
-        if (explicitChain) {
-            auto report = automation::Json::Object(); report[L"entries"] = automation::Json::Array();
-            report[L"exitCode"] = automation::Json::Number(10); report[L"chainStatus"] = automation::Json(L"partial");
-            return invocation.Finish(0, report);
-        }
-        return 0; // An optional extension failure must not change the ChatGPT launch result.
+        int status=0;
+        if (explicitChain) try {
+            auto report=automation::Json::Object(); report[L"entries"]=automation::Json::Array();
+            report[L"exitCode"]=automation::Json::Number(10); report[L"chainStatus"]=automation::Json(L"partial");
+            status=invocation.Finish(0,&report);
+        } catch (...) { status=70; invocation.writeError=ERROR_NOT_ENOUGH_MEMORY; }
+        chain::NotifyLaunch(invocation.options,notice::Stage::Chain,ERROR_GEN_FAILURE,nullptr,invocation.writeError);
+        return status;
     }
 } catch (...) {
     // Even an empty JSON value can allocate. Do not allocate another error report here.

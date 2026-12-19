@@ -28,14 +28,14 @@ Validation does not require Visual Studio. `-Generate` updates embedded text; ru
 3. Set `fontFamily` to a Windows font suitable for the language. `Segoe UI` works for Latin scripts. The font name can contain at most 31 characters. Only left-to-right layouts are currently supported.
 4. Append `{"tag":"fr-FR","complete":false}` to the `languages` array in `locales/languages.json`. Keep Chinese first. The filename, `locale` and `tag` must match.
 5. Translate `strings`. For unfinished entries, remove the key or leave its value empty; the program will use the Chinese text. Once complete, set `complete` to `true` so missing translations fail the build.
-6. Run the commands above. The language is automatically included in the menu, both EXEs, PowerShell text and source archive. No C++ or release manifest edits are required for a UI language.
+6. Run the commands above. The menu, configurator, launcher, notification helper, PowerShell messages and source archive all include the new language automatically. No C++ or release manifest edits are required.
 
 The three built-in languages must be complete. New languages may start with partial translations. Validation reports the number of missing entries. Editors can use `locales/catalog.schema.json` for format hints. The project script also checks duplicate and unknown keys, placeholders, characters and size limits.
 
 ## Writing rules
 
 - Keep UI text concise. Buttons name actions. Errors explain what went wrong and what to do next.
-- `setup.*` is for the configurator; `help.*` for question-mark help; `error.*` for deployment and input errors; `proxy.*` for port detection; `startup.*` for startup reports; `chain.*` for companion notifications; `download.*` for PowerShell.
+- Use `setup.*` for the configurator, `help.*` for question-mark help and `error.*` for deployment and input errors. Use `proxy.*` for port detection, `startup.*` for startup reports, `notice.*` for launch failure notifications and details, and `download.*` for PowerShell.
 - Keep technical names such as ChatGPT, Codex, `.env`, HTTP, SOCKS5 and PowerShell unchanged.
 - Do not translate flags such as `--proxy-server`, JSON fields, machine error codes, filenames, environment variable names or ownership markers. Programs and scripts depend on these fixed values.
 - Use named placeholders in complete sentences. Avoid fragments that depend on concatenation. Catalog text is plain text, without HTML or Markdown; line breaks in help text are displayed as written.

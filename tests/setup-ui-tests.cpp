@@ -116,6 +116,11 @@ static BOOL WINAPI TestShellExecute(SHELLEXECUTEINFOW* info) {
     if (!openFolderSucceeds) SetLastError(ERROR_ACCESS_DENIED);
     return openFolderSucceeds;
 }
+static BOOL popupSelection = 0;
+static BOOL WINAPI TestFallbackMenu(HMENU menu, UINT, int, int, int, HWND, const RECT*) {
+    return GetMenuItemCount(menu) == 3 ? popupSelection : 0;
+}
+#define TrackPopupMenu TestFallbackMenu
 #define MessageBoxW TestMessageBox
 #define ShellExecuteExW TestShellExecute
 #define RegGetValueW TestThemeRead
@@ -128,6 +133,7 @@ static BOOL WINAPI TestShellExecute(SHELLEXECUTEINFOW* info) {
 #define SetForegroundWindow TestSetForegroundWindow
 #include "../src/SetupUiServices.cpp"
 #include "../src/ChatGPTLauncherSetup.cpp"
+#undef TrackPopupMenu
 #undef wWinMain
 #undef ShowWindow
 #undef SetForegroundWindow
@@ -706,12 +712,15 @@ static int RunTests(PCWSTR folder) {
     REQUIRE(GetNextDlgTabItem(app.body, app.Get(CloudCodexHelp), FALSE) == app.Get(CloudCodex));
     REQUIRE(app.Text(CodexEnv) == L"应用于 Codex 环境变量" && app.Text(CloudCodex) == L"修复云端 Codex 对话无法连接");
     REQUIRE(wcsstr(HelpText(CloudCodexHelp), L"绕过") && wcsstr(HelpText(CloudCodexHelp), L"Punycode"));
-    REQUIRE(SendMessageW(app.tooltip, TTM_GETTOOLCOUNT, 0, 0) == 5);
+    REQUIRE(SendMessageW(app.tooltip, TTM_GETTOOLCOUNT, 0, 0) == 6);
     wchar_t helpText[2048]{};
     TOOLINFOW help{TTTOOLINFOW_V2_SIZE}; help.hwnd = app.body;
     help.uId = reinterpret_cast<UINT_PTR>(app.Get(CodexEnvHelp)); help.lpszText = helpText;
     SendMessageW(app.tooltip, TTM_GETTEXTW, _countof(helpText), reinterpret_cast<LPARAM>(&help));
     REQUIRE(!wcscmp(helpText, HelpText(CodexEnvHelp)));
+    help.uId = reinterpret_cast<UINT_PTR>(app.Get(FallbackHelp));
+    SendMessageW(app.tooltip, TTM_GETTEXTW, _countof(helpText), reinterpret_cast<LPARAM>(&help));
+    REQUIRE(!wcscmp(helpText, HelpText(FallbackHelp)) && wcsstr(helpText, L"Skydive"));
     for (int id : {ProtocolHelp, HostHelp, PortHelp}) {
         help.uId = reinterpret_cast<UINT_PTR>(app.Get(id));
         SendMessageW(app.tooltip, TTM_GETTEXTW, _countof(helpText), reinterpret_cast<LPARAM>(&help));
@@ -1007,6 +1016,17 @@ static int RunTests(PCWSTR folder) {
     REQUIRE(app.Text(Preview).find(L"socks5://127.0.0.1:7897") != std::wstring::npos);
     app.Command(Advanced, BN_CLICKED);
     REQUIRE(app.advanced && app.Text(Advanced) == L"返回");
+    REQUIRE(IsWindowVisible(app.Get(FallbackChoice)) && IsWindowEnabled(app.Get(FallbackChoice)));
+    REQUIRE(app.Options().fallback == launch::Fallback::AppId);
+    popupSelection = 2;
+    SendMessageW(app.Get(FallbackChoice), BM_CLICK, 0, 0);
+    REQUIRE(app.Options().fallback == launch::Fallback::Direct && app.Text(Preview).find(L"--launcher-fallback=direct ") == 0);
+    popupSelection = 3;
+    SendMessageW(app.Get(FallbackChoice), BM_CLICK, 0, 0);
+    REQUIRE(app.Options().fallback == launch::Fallback::Stop && app.Text(Preview).find(L"--launcher-fallback=stop ") == 0);
+    popupSelection = 1;
+    SendMessageW(app.Get(FallbackChoice), BM_CLICK, 0, 0);
+    REQUIRE(app.Options().fallback == launch::Fallback::AppId && app.Text(Preview).find(L"--launcher-fallback=") == std::wstring::npos);
     REQUIRE(IsWindowVisible(app.Get(AddProgram)) && IsWindowVisible(app.Get(OpenCompanions)));
     const auto previewBeforeFolder = app.Text(Preview);
     const auto revisionBeforeFolder = app.editRevision;

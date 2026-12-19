@@ -14,6 +14,15 @@ pub enum Action {
     ListPrograms = 8,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchFallback {
+    #[default]
+    AppId,
+    Direct,
+    Stop,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
@@ -24,6 +33,8 @@ pub struct Options {
     pub codex_env: bool,
     #[serde(default = "default_cloud_codex")]
     pub cloud_codex: bool,
+    #[serde(default)]
+    pub fallback: LaunchFallback,
     pub protocol: String,
     pub host: String,
     pub port: String,

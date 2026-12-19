@@ -221,11 +221,15 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(call(SETUP_SAVE, malformed) != 0 && commit == 0);
         malformed = Options(options); malformed[L"extraKey"] = Json(true);
         REQUIRE(call(SETUP_SAVE, malformed) != 0 && commit == 0);
+        malformed = Options(options); malformed[L"fallback"] = Json(L"unknown");
+        REQUIRE(call(SETUP_SAVE, malformed) != 0 && commit == 0);
         REQUIRE(GetFileAttributesW(paths.defaultDirectory.c_str()) == INVALID_FILE_ATTRIBUTES);
         auto legacyRequest = Options(options);
         legacyRequest.object.erase(L"cloudCodex");
+        legacyRequest.object.erase(L"fallback");
         REQUIRE(call(SETUP_SAVE, legacyRequest) == 0 && commit == 1);
         REQUIRE(reply.At(L"options").At(L"cloudCodex").Bool());
+        REQUIRE(reply.At(L"options").At(L"fallback").String() == L"app-id");
         REQUIRE(reply.At(L"commit").String() == L"saved");
         REQUIRE(reply.At(L"tasks").array.size() == 1 && reply.At(L"tasks").array[0].String() == L"restart");
         auto env = automation::ReadBytes(paths.codexEnvFile);
@@ -237,6 +241,7 @@ int wmain(int argc, wchar_t** argv) {
                 auto selected = options;
                 selected.codexEnv = writeEnv;
                 selected.cloudCodex = cloud;
+                selected.fallback = cloud ? launch::Fallback::Stop : launch::Fallback::Direct;
                 Put(paths.codexEnvFile, sentinel);
                 REQUIRE(call(SETUP_SAVE, Options(selected)) == 0 && commit == 1);
                 REQUIRE(reply.At(L"tasks").array.empty() == !writeEnv);
@@ -248,6 +253,7 @@ int wmain(int argc, wchar_t** argv) {
                 const auto state = automation::ParseJson({reinterpret_cast<const char*>(buffer.data), buffer.length});
                 setup_bridge_free(&buffer);
                 REQUIRE(state.At(L"options").At(L"cloudCodex").Bool() == cloud);
+                REQUIRE(state.At(L"options").At(L"fallback").String() == launch::Name(selected.fallback));
                 REQUIRE(state.At(L"options").At(L"codexEnv").Bool() == writeEnv);
                 REQUIRE(state.At(L"options").At(L"extra").String() == options.extra);
             }

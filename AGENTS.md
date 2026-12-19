@@ -4,7 +4,8 @@
 - 查找仓库目录和关键源码入口，见[项目地图](docs/developer-guide.md#项目地图)。
 - 这是 Windows x64 原生 C++ ChatGPT 启动器，不是 OpenAI 官方产品。
 - `src/ChatGPTProxyLauncher.cpp` 是正式源码；`README.md` 说明使用方法，英语和日语对应 `README.en.md`、`README.ja.md`。
-- 默认图形配置工具入口为 `frontend/src-tauri/src/main.rs`。`frontend/src-tauri/src/jobs.rs` 管理原生任务排队和关闭许可。旧原生界面为 `src/ChatGPTLauncherSetup.cpp`，部署文件操作在 `src/SetupCore.cpp`。构建时内嵌同次生成的启动器。
+- `src/LaunchFallback.h` 定义别名不可用时的选择。`src/PackagedChat.h` 核对执行别名及按应用 ID 激活的进程。实机只读检查见 [Skydive 与程序包身份](docs/launcher-review.md#skydive-与程序包身份)。
+- 默认图形配置工具入口为 `frontend/src-tauri/src/main.rs`。`frontend/src-tauri/src/jobs.rs` 管理原生任务排队和关闭许可。旧原生界面为 `src/ChatGPTLauncherSetup.cpp`，部署文件操作在 `src/SetupCore.cpp`。构建时内嵌同次生成的启动器和通知程序。
 - 新 UI 位于 `frontend/src/`。正式入口 `main.tsx` 和模拟入口 `prototype.tsx` 共用 `features/setup/SetupPage.tsx`。共用控件在 `components/`，真实接口在 `platform/setup-service.ts`，模拟接口在 `platform/mock.ts`。Rust 外壳在 `frontend/src-tauri/`，C ABI 连接层为 `src/SetupBridge.*`。`src/SetupUiServices.*` 供新旧界面共用偏好、原生选择器和保存后处理。阶段约定与验证见 `docs/ui-refactor.md`。
 - `components/ScrollBox.tsx` 统一正文和弹层滚动。`useAppearanceTransition.ts` 处理语言和主题过渡，`textReflow.ts` 处理窗口缩放时的文字换行和控件换行。正式页与原型共用 `platform/desktop.ts` 管理窗口就绪、外观和关闭。权限仅授予主窗口。
 - `components/NoticeToasts.tsx` 显示临时提示；`ErrorDetails.tsx` 和 `features/setup/errors.ts` 解释原生错误码。检测来源、校验和保存错误码由 C ABI 原样传递，不能从文案猜测原因或提交状态。
@@ -21,7 +22,7 @@
 - `src/SetupNative.h` 提供原生兼容入口，同一 EXE 用 `--compatibility` 在 WebView2 初始化前分流。`src/SetupUiCapabilities.json` 内嵌为资源 102，供 PowerShell 只读识别双界面构建；旧版无此资源，不探测运行库或传入新参数。下载选择与安装替身测试见 `tests/webview-download-tests.ps1`。
 - 用户可见名称为 `ChatGPT Launcher`。新旧快捷方式名在 `SetupCore.h`，读取、迁移和回滚在 `SetupCore.cpp`；EXE 文件名、配置根目录和协议标记保持兼容。测试须显式传入隔离的新旧路径。
 - `src/SetupArguments.cpp` 只处理启动参数的生成、解析和校验；`src/CodexEnv.cpp` 只合并 `.env` 字节。文件读写、所有权检查与回滚统一留在 `src/SetupCore.cpp`。
-- 根目录运行 `cmd /c build.cmd` 生成 `outputs/` 中配套的配置器和启动器。完整构建需要 C++ 工具、Windows SDK、Node.js、Rust MSVC 和 `frontend` 的锁定依赖。静态分析及测试还会用到 Clippy 和 rustfmt。`build.cmd native` 生成 `work/ui-native/` 中的旧 GUI，`build.cmd launcher` 单独构建正式启动器。两个原生入口只需 C++ 工具和 Windows SDK。三个入口共用构建锁，持锁后调用 `tools/build-native.cmd`。内层脚本回调 `build.cmd` 会等待自己持有的锁。并发回归入口为 `tests/build-lock-tests.ps1`。
+- 根目录运行 `cmd /c build.cmd` 生成 `outputs/` 中配套的配置器、启动器和通知程序。完整构建需要 C++ 工具、Windows SDK、Node.js、Rust MSVC 和 `frontend` 的锁定依赖。静态分析及测试还会用到 Clippy 和 rustfmt。`build.cmd native` 生成 `work/ui-native/` 中的旧 GUI，`build.cmd launcher` 构建正式启动器和通知程序。两个原生入口只需 C++ 工具和 Windows SDK。三个入口共用构建锁，持锁后调用 `tools/build-native.cmd`。内层脚本回调 `build.cmd` 会等待自己持有的锁。并发回归入口为 `tests/build-lock-tests.ps1`。
 - `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。
 - `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言，`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 检查用户文档同步，也检查开发者文档的本地链接、章节锚点及 PowerShell/JSON 示例语法；新增文档同步 `tools/release-sources.ps1` 源码清单。
@@ -30,13 +31,18 @@
 - 静态分析：根目录运行 `cmd /c tests\analyze.cmd`。性能方案与复测方法见 `docs/performance-review.md`；`work\proxy-tests.exe --benchmark` 只解析合成配置，不读取本机代理。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个上传附件；正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步两个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个上传附件；正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。
-- `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和限时提示。
+- `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和失败通知策略。
+- `src/NoticeClient.h` 仅在失败时校验同目录的通知程序。`src/LauncherNotice.cpp` 处理 Windows 通知和点击激活。`src/NoticeWindow.cpp`、`src/NoticeWindow.xaml` 显示详情。`tools/build-notice.cmd` 在启动器之前构建。`tests/notice-tests.cpp` 隔离校验通知和点击回调。
+- `tools/verify-launcher.ps1` 对照可信配置器的内嵌资源，离线核对启动器和通知程序。隔离负例见 `tests/delivery-tests.ps1`。
+- `src/NoticeLog.h` 处理用户主动开启的失败记录。默认关闭。`tests/notice-tests.cpp` 用隔离目录和注册表替身验证日志。`tests/notice-perf.cpp` 测摘要和详情的耗时与分配。
+- `src/NoticeErrors.h` 定义错误码规则。说明见[错误码表](docs/notice-errors.md)。`tests/notice-catalog.h` 用规则和中文文案生成表格。`src/NoticeScroll.h` 管理通知滑块的位置和长度过渡。
+- `tests/build-notice-sample.cmd` 构建独立的通知模拟器。入口在 `tests/notice-sample.cpp`。正式版与模拟版用 `src/NoticeView.h` 生成错误信息，共用 Windows XAML 窗口和 Ethen-UI 风格模板。模拟器不含系统通知发送代码。
 - 开发入口见 `docs/developer-guide.md`，完整命令见 `docs/automation-usage.md`，接口见 `docs/automation-design.md`、`docs/companion-protocol-v1.md`；Schema、示例位于 `docs/schemas/`、`docs/examples/`。`tests/contract-tests.cpp` 检查常量与 Schema、示例一致性；隔离行为测试在 `tests/automation-tests.cpp`、`tests/chain-tests.cpp`、`tests/headless-download-tests.ps1`、`tests/protocol-example-tests.ps1`。性能复测为 `work\chain-tests.exe "%CD%\work" --benchmark`；换成 `--benchmark-context` 可测上下文准备的分配和耗时。
 - `src/CodexClose.cpp` 在 `.env` 保存成功后请求整个 ChatGPT 桌面应用退出，并检查附属后台进程。`src/TrayQuit.h` 优先核验托盘菜单并调用 Exit；不可用时才尝试主窗口的 Ctrl+Q。`tests/codex-close-tests.cpp` 替换进程、窗口、键盘输入、焦点和等待调用，不关闭真实应用。
 
