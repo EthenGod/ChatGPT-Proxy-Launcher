@@ -210,6 +210,9 @@ button svg { flex-shrink: 0; }
 .disclosure-panel[data-starting-style], .disclosure-panel[data-ending-style] { height: 0; opacity: 0; }
 .disclosure-panel[data-ending-style] { transition-duration: var(--motion-exit); transition-timing-function: ease-in; }
 .advanced-card { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.fallback-field .menu-trigger { justify-content: space-between; text-align: start; }
+.fallback-field .field-heading, .fallback-hint { color: var(--gray-11); font-size: 12px; line-height: 18px; }
+.fallback-hint { overflow-wrap: anywhere; }
 .programs-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; container: companions / inline-size; }
 .programs-heading { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .programs-label, .program-actions, .program-title, .program-identity { display: flex; align-items: center; }

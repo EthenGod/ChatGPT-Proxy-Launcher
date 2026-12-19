@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <atomic>
 #include "Localization.h"
-#ifdef CHATGPT_LAUNCHER_ONLY
+#ifdef CHATGPT_NOTICE_ONLY
+#include "../work/NoticeLocalizationData.h"
+#elif defined(CHATGPT_LAUNCHER_ONLY)
 #include "../work/LauncherLocalizationData.h"
 #else
 #include "../work/LocalizationData.h"

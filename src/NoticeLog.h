@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "AutomationIO.h"
+#include "NativeMemory.h"
+#include "NoticeView.h"
+#include <shlobj.h>
+#include <cstdio>
+#include <string_view>
+
+namespace notice::journal {
+// Only a validated, finite set of fields leaves the process. Never serialize the
+// original payload, user-provided names, arbitrary codes, paths or command lines.
+inline constexpr wchar_t Preference[]=L"NoticeFailureLog";
+inline constexpr DWORD Budget=128*1024;
+inline constexpr char Prefix[]="{\"format\":\"ChatGPTLauncherNotice/1\",\"generation\":";
+inline constexpr size_t HeaderSize=sizeof(Prefix)-1+10+3;
+inline constexpr size_t MaxRecord=16384;
+
+// All labels are fixed identifiers. The only variable data are numbers.
+// "accepted" means Show returned successfully, not that a banner was observed.
+enum class Event { Manual, Accepted, RegistrationFailed, Disabled, SendFailed,
+                   ActivationFailed, DetailsFailed, SummaryFailed, InvalidPayload, InitializationFailed };
+inline constexpr const char* Events[]={"record","toast-accepted","registration-failed","disabled","send-failed",
+    "activation-failed","details-failed","summary-failed","invalid-payload","initialization-failed"};
+static_assert(std::size(Events)==static_cast<unsigned>(Event::InitializationFailed)+1);
+struct Delivery {
+    Event event=Event::Manual;
+    DWORD error=0;
+    bool Sent() const noexcept { return event==Event::Accepted; }
+    bool Diagnostic() const noexcept { return event>=Event::ActivationFailed; }
+};
+
+inline bool Enabled() noexcept {
+    DWORD value=0, bytes=sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes)==ERROR_SUCCESS && value==1;
+}
+inline bool Configure(bool enabled) noexcept {
+    const DWORD value=enabled ? 1 : 0;
+    return RegSetKeyValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS;
+}
+inline std::string Line(const Report& report,Delivery delivery={}) {
+    constexpr const char* stages[]={"find","start","activation","chain","result","options"};
+    const auto stage=static_cast<unsigned>(report.stage);
+    const auto event=static_cast<unsigned>(delivery.event);
+    if (event>=std::size(Events) || stage>=std::size(stages) || report.items.size()>Limit/10 ||
+        report.items.size()>report.total) return {};
+    SYSTEMTIME time{};
+    GetSystemTime(&time);
+    char buf[320];
+    const auto length=sprintf_s(buf,
+        "{\"v\":2,\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"stage\":\"%s\",\"error\":%u,"
+        "\"event\":\"%s\",\"eventError\":%lu,\"resultError\":%u,\"total\":%u,\"omitted\":%u,\"items\":[",
+        time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,
+        delivery.Diagnostic() ? "notice" : stages[stage],report.error,Events[event],delivery.error,
+        report.resultError,report.total,report.total-static_cast<unsigned>(report.items.size()));
+    if (length<=0) return {};
+    std::string line;
+    line.reserve(length+report.items.size()*112+4);
+    line+=buf;
+    bool first=true;
+    for (const auto& item : report.items) {
+        const auto& rule=MatchFailure(item);
+        // Serialize the matched constant, never the text supplied by an extension.
+        const auto number=NumericSuffix(item.code,L"create-process-");
+        const auto exit=NumericSuffix(item.code,L"exit-code-");
+        if (sprintf_s(buf,"%s{\"reason\":\"%s\",\"code\":\"%ls\",\"attempts\":%u,\"elapsedMs\":%u",
+            first ? "" : ",",rule.topic,rule.code.data(),item.attempts,item.elapsed)<=0) return {};
+        line+=buf;
+        if (number || exit) {
+            if (sprintf_s(buf,",\"%s\":%u",number ? "win32" : "exitCode",number ? *number : *exit)<=0) return {};
+            line+=buf;
+        }
+        line+='}';
+        first=false;
+    }
+    line+="]}\r\n";
+    return line;
+}
+
+struct Slot {
+    automation::Handle file;
+    DWORD size=0, generation=0;
+    bool Open(const std::wstring& path) {
+        // Both writers take the same two slots in the same order. No lock file,
+        // background thread, cleanup pass or unbounded wait on a busy writer.
+        for (int retry=0;;++retry) {
+            file.Reset(CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,
+                OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+            if (file) break;
+            if (GetLastError()!=ERROR_SHARING_VIOLATION || retry>=4) return false;
+            Sleep(1);
+        }
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (GetFileType(file.value)!=FILE_TYPE_DISK || !GetFileInformationByHandle(file.value,&info) ||
+            info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY) ||
+            info.nNumberOfLinks!=1 || info.nFileSizeHigh || info.nFileSizeLow>Budget) return false;
+        size=info.nFileSizeLow;
+        if (!size) return true;
+        char header[HeaderSize];
+        DWORD read=0;
+        if (!ReadFile(file.value,header,sizeof(header),&read,nullptr) || read!=sizeof(header) ||
+            memcmp(header,Prefix,sizeof(Prefix)-1) || memcmp(header+HeaderSize-3,"}\r\n",3)) return false;
+        uint64_t value=0;
+        for (size_t i=sizeof(Prefix)-1;i<HeaderSize-3;++i) {
+            if (header[i]<'0' || header[i]>'9') return false;
+            value=value*10+header[i]-'0';
+        }
+        if (value<1000000000 || value>MAXDWORD) return false;
+        generation=static_cast<DWORD>(value);
+        return true;
+    }
+    bool Seek(DWORD at) const {
+        LARGE_INTEGER pos{}; pos.QuadPart=at;
+        return SetFilePointerEx(file.value,pos,nullptr,FILE_BEGIN)!=FALSE;
+    }
+    bool CheckTail(bool& complete) const {
+        if (!size || !Seek(size-1)) return false;
+        DWORD read=0; char c=0;
+        if (!ReadFile(file.value,&c,1,&read,nullptr) || read!=1) return false;
+        complete=c=='\n';
+        return true;
+    }
+    bool Write(std::string_view bytes,DWORD at) const {
+        if (bytes.empty() || at>Budget || bytes.size()>Budget-at || !Seek(at)) return false;
+        DWORD written=0;
+        if (WriteFile(file.value,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) &&
+            written==bytes.size()) return true;
+        if (Seek(at)) SetEndOfFile(file.value);
+        return false;
+    }
+};
+inline bool Append(const std::wstring& local,const Report& report,Delivery delivery={}) noexcept try {
+    const auto line=Line(report,delivery);
+    if (line.empty() || line.size()>MaxRecord || local.size()<3 || local[1]!=L':' || local[2]!=L'\\') return false;
+    const auto dir=local+L"\\ChatGPTLauncher.Notice";
+    if (!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
+    automation::Handle folder(CreateFileW(dir.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!folder || !GetFileInformationByHandle(folder.value,&info) ||
+        !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) return false;
+    Slot a,b;
+    if (!a.Open(dir+L"\\failures-0.jsonl") || !b.Open(dir+L"\\failures-1.jsonl")) return false;
+    auto& current=a.generation>b.generation ? a : b;
+    if (current.size) {
+        // Read failure is not evidence of a torn tail. Never rotate on an I/O error.
+        bool complete=false;
+        if (!current.CheckTail(complete)) return false;
+        if (complete && current.size+line.size()<=Budget) return current.Write(line,current.size);
+    }
+    if (current.generation==MAXDWORD) return false;
+    auto& other=a.generation>b.generation ? b : a;
+    // Rotate only a recognized slot. A torn final line seals the old generation.
+    char header[HeaderSize+1];
+    const DWORD next=current.generation ? current.generation+1 : 1000000000;
+    if (sprintf_s(header,"%s%lu}\r\n",Prefix,next)!=static_cast<int>(HeaderSize)) return false;
+    if (other.size && (!other.Seek(0) || !SetEndOfFile(other.file.value))) return false;
+    return other.Write(header,0) && other.Write(line,static_cast<DWORD>(HeaderSize));
+} catch (...) { return false; }
+
+inline bool Record(const Report& report,Delivery delivery={}) noexcept try {
+    PWSTR raw=nullptr;
+    const auto hr=SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&raw);
+    native::TaskPtr<wchar_t> local(raw);
+    return SUCCEEDED(hr) && local && Append(local.get(),report,delivery);
+} catch (...) { return false; }
+
+// The toast has already been sent. Optional logging must not turn a successful
+// notification into an error, even if materializing the items runs out of memory.
+inline bool RecordPayload(std::wstring_view payload,Delivery delivery={}) noexcept try {
+    Report report;
+    return Decode(payload,report) && Record(report,delivery);
+} catch (...) { return false; }
+inline void Diagnostic(Event event,DWORD error) noexcept {
+    if (Enabled()) Record(Report{},{event,error});
+}
+} // namespace notice::journal

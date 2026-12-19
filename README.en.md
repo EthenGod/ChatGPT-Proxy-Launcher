@@ -57,7 +57,23 @@ The setup tool follows the Windows display language by default. It supports 简�
 6. **Close the setup tool.** Once it shows **Saved**, click **Done**. There is no need to deploy again. With method 1, PowerShell removes the temporary downloads and shows a Star prompt. Press any key to open this project's page and exit, or wait 10 seconds for it to do so automatically. To exit without opening the page, close the PowerShell window. Download, verification, or cleanup failures leave the window open with an error.
 7. **Try starting ChatGPT.** Saving does not open ChatGPT. If you created a desktop shortcut, double-click **ChatGPT Launcher** on your desktop. If ChatGPT is already running, fully quit it first. If you only enabled sign-in startup, it will try to open ChatGPT the next time you sign in.
 
-**If Skydive reports that the process has no package identity**, save your work, quit ChatGPT completely and reopen it from the updated ChatGPT Launcher shortcut. The launcher uses the Windows registration for ChatGPT. If it cannot verify the `chatgpt-desktop.exe` execution alias, it activates ChatGPT by application ID. This fallback forwards proxy arguments but cannot set custom process environment variables for cloud Codex.
+**If Skydive reports that the process has no package identity**, save your work, quit ChatGPT completely and reopen it from the updated shortcut. The launcher first uses the registered `chatgpt-desktop.exe` alias.
+
+Choose a fallback under **Advanced settings → If the Windows app alias is unavailable**. Saving applies the choice to the desktop and sign-in shortcuts. It has no effect when the alias works.
+
+- **Use the app ID (default)** keeps package identity and proxy arguments. Windows chooses the working directory. The launcher cannot set the cloud Codex proxy separately. It skips companion programs if Windows reuses an instance or a new process cannot be confirmed.
+- **Run ChatGPT.exe directly** keeps the previous cloud Codex proxy and working directory behavior. Skydive may not open.
+- **Stop launching** skips other launch methods and companion programs.
+
+If Windows denies permission to start the process, the launcher returns an error without retrying.
+
+**If launch fails**, click the Windows notification to see the cause, suggested steps and error code. You can copy the details. Companion failures are grouped into one notification. If Windows reports notifications disabled or sending fails, the helper tries to open the details directly. Do not disturb may send the notification straight to Notification Center.
+
+Saving in the updated setup tool places `ChatGPTLauncherNotice.exe` beside the launcher. The helper registers a click handler for the current user when it first sends a notification. It stays closed on success. The standalone launcher still starts ChatGPT without the helper. Save once with the setup tool to enable visual error reports.
+
+To diagnose repeated failures, open PowerShell in the helper folder and run `.\ChatGPTLauncherNotice.exe --log-on`. Run `.\ChatGPTLauncherNotice.exe --log-off` to stop. Logging is off by default. The helper saves failure summaries and notification outcomes in `%LOCALAPPDATA%\ChatGPTLauncher.Notice` (up to 256 KiB). It excludes app names, paths, arguments and proxy details. Turning logging off keeps existing files.
+
+Check Notification Center for missing banners. Use the original setup to [verify both files](docs/launcher-review.md#如何核对文件). The [error reference](docs/notice-errors.md) lists causes and fixes in Chinese.
 
 Older shortcuts may still be named **ChatGPT Proxy Launcher**. Saving with the updated setup tool migrates the shortcuts it manages to the new name.
 
@@ -133,9 +149,9 @@ Then run these commands from the project root. Building only the standalone laun
 
 | Command | Purpose |
 | --- | --- |
-| `cmd /c build.cmd` | Builds both EXEs in `outputs/`. |
+| `cmd /c build.cmd` | Builds the launcher, notification helper and setup tool in `outputs/`. |
 | `cmd /c build.cmd native` | Builds the old GUI in `work/ui-native/` without replacing the default setup tool. |
-| `cmd /c build.cmd launcher` | Builds only the standalone launcher in `outputs/`. |
+| `cmd /c build.cmd launcher` | Builds the launcher and matching notification helper in `outputs/`. |
 | `cmd /c tests\test-build.cmd` | Rebuilds and runs isolated tests without starting ChatGPT or changing real startup entries. |
 | `cmd /c tests\analyze.cmd` | Runs C++ static analysis, TypeScript, Rust formatting checks, and Clippy. |
 | `cmd /c release.cmd` | Builds, tests, and creates local upload files in `Releases/v<version>/`. Does not upload to GitHub. |

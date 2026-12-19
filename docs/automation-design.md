@@ -172,7 +172,9 @@ GUI 和后台共用现有文件提交核心，没有复制两套部署规则。
 | [CompanionManifest](../src/CompanionManifest.cpp) | 清单校验、路径解析、版本及依赖检查 |
 | [CompanionProtocol](../src/CompanionProtocol.cpp) | 纯回执解析；完整校验后才返回，不操作进程 |
 | [CompanionRunner](../src/CompanionRunner.cpp) | 有限时长的调度、启动确认、重试和结果汇总 |
-| [LauncherAutomation](../src/LauncherAutomation.cpp) | 发现查询、显式链式入口及限时失败提示 |
+| [LauncherAutomation](../src/LauncherAutomation.cpp) | 发现查询、显式链式入口及失败通知策略 |
+| [LauncherNotice](../src/LauncherNotice.cpp) | 独立发送 Windows 通知，点击后打开错误详情 |
+| [NoticeLog](../src/NoticeLog.h) | 用户开启后记录有限的失败摘要，见[失败记录](launcher-review.md#失败记录) |
 
 JSON 解析器统一检查大小、重复键、编码、深度和整数精度。Schema 用于开发期检查；路径、所有权和字段关系仍由原生代码校验。
 

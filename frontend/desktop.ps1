@@ -55,7 +55,8 @@ try {
         $launcherPath = Join-Path $projectRoot $(if ($testLauncher) { 'work\ui-test-native\ChatGPTProxyLauncher.exe' } else { 'outputs\ChatGPTProxyLauncher.exe' })
         if ($testLauncher) { & $env:ComSpec /d /c tools\build-native.cmd test-launcher; Check-Exit 'Test launcher build' }
         elseif (!$ReuseNativeBuild) { & $env:ComSpec /d /c tools\build-native.cmd; Check-Exit 'Native build' }
-        foreach ($file in @($launcherPath, 'work\LocalizationData.h')) {
+        $noticePath = Join-Path (Split-Path $launcherPath) 'ChatGPTLauncherNotice.exe'
+        foreach ($file in @($launcherPath, $noticePath, 'work\LocalizationData.h')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Native build output missing: $file" }
         }
     }
@@ -100,6 +101,7 @@ try {
                 assetsDirectory=('work/ui-assets/' + $buildId)
                 setupSha256=(Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash
                 launcherSha256=(Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash
+                noticeSha256=(Get-FileHash -LiteralPath $noticePath -Algorithm SHA256).Hash
                 payloadBytes=(Get-Item -LiteralPath $launcherPath).Length
             }
             $metadataPath = if ($Command -eq 'build') { Join-Path $projectRoot 'work\ui-build.json' } else { $directory + '-build.json' }

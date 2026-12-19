@@ -2,7 +2,6 @@
 #include "SetupBridge.h"
 #include "SetupCommandLine.h"
 #include "SetupNative.h"
-#include "SetupResources.h"
 #include "Localization.h"
 #include "AppVersion.h"
 #include "SetupUiServices.h"
@@ -64,6 +63,7 @@ Json Options(const setup::Options& o) {
     j[L"startup"] = Json(o.startup); j[L"silent"] = Json(o.silent);
     j[L"proxy"] = Json(o.proxy); j[L"desktop"] = Json(o.desktop); j[L"codexEnv"] = Json(o.codexEnv);
     j[L"cloudCodex"] = Json(o.cloudCodex);
+    j[L"fallback"] = Json(launch::Name(o.fallback));
     j[L"protocol"] = Json(o.protocol); j[L"host"] = Json(o.host); j[L"port"] = Json(o.port);
     j[L"bypass"] = Json(o.bypass); j[L"extra"] = Json(o.extra); j[L"directory"] = Json(o.directory);
     return j;
@@ -228,11 +228,13 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     return response;
 }
 setup::Options ParseOptions(const Json& value) {
-    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory"});
+    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory"});
     setup::Options result;
     result.startup = value.At(L"startup").Bool(); result.silent = value.At(L"silent").Bool();
     result.desktop = value.At(L"desktop").Bool(); result.proxy = value.At(L"proxy").Bool(); result.codexEnv = value.At(L"codexEnv").Bool();
     if (value.Has(L"cloudCodex")) result.cloudCodex = value.At(L"cloudCodex").Bool();
+    if (value.Has(L"fallback") && !launch::Parse(value.At(L"fallback").String(), result.fallback))
+        throw automation::Invalid("invalid-launch-fallback");
     result.protocol = value.At(L"protocol").String(); result.host = value.At(L"host").String(); result.port = value.At(L"port").String();
     result.bypass = value.At(L"bypass").String(); result.extra = value.At(L"extra").String(); result.directory = value.At(L"directory").String();
     return result;
@@ -295,9 +297,7 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"options"] = Options(loaded.options);
         state[L"defaultDirectory"] = Json(paths.defaultDirectory);
         state[L"preferences"] = Preferences(isolated);
-        const HMODULE module = GetModuleHandleW(nullptr);
-        const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LAUNCHER), RT_RCDATA);
-        state[L"payloadBytes"] = Json::Number(resource ? SizeofResource(module, resource) : 0);
+        state[L"payloadBytes"] = Json::Number(setup::EmbeddedPayload(GetModuleHandleW(nullptr)).size);
         Deliver(state, *output);
         return ERROR_SUCCESS;
     } catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
@@ -355,16 +355,14 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             setup::Loaded previous;
             Require(setup::Load(paths, previous));
             const HMODULE module = GetModuleHandleW(nullptr);
-            const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LAUNCHER), RT_RCDATA);
-            const auto loadedResource = resource ? LoadResource(module, resource) : nullptr;
-            const auto payload = loadedResource ? LockResource(loadedResource) : nullptr;
-            if (!payload) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
+            const auto payload = setup::EmbeddedPayload(module);
+            if (!payload.data) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
             // Normalize before writes; the UI receives the exact deployed value.
             std::wstring normalized;
             Require(setup::NormalizeDirectory(options.directory, normalized));
             options.directory.swap(normalized);
             std::wstring target;
-            const auto result = setup::Apply(paths, options, {static_cast<const BYTE*>(payload), SizeofResource(module, resource)}, target, isolated);
+            const auto result = setup::Apply(paths, options, payload, target, isolated);
             const auto outcome = DescribeCommit(result.commit);
             *commit = outcome.code; // No allocation between Apply and publishing its outcome.
             auto tasks = Json::Array();

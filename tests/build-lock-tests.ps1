@@ -23,7 +23,7 @@ foreach ($file in 'build.cmd','frontend\desktop.ps1') {
 }
 Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $fixture 'probe.ps1')
 # The public scripts run normally. Stand-ins check the lock instead of compiling.
-foreach ($file in 'work\ui-toolchain\bin\cargo.exe','outputs\ChatGPTProxyLauncher.exe','work\LocalizationData.h','work\ui-target\release\ChatGPTLauncherSetup.exe') {
+foreach ($file in 'work\ui-toolchain\bin\cargo.exe','outputs\ChatGPTProxyLauncher.exe','outputs\ChatGPTLauncherNotice.exe','work\LocalizationData.h','work\ui-target\release\ChatGPTLauncherSetup.exe') {
     [IO.File]::WriteAllText((Join-Path $fixture $file), 'fixture')
 }
 $probeCommand = '@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0..\probe.ps1" -Probe'

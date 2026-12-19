@@ -5,9 +5,9 @@
 #include "AppVersion.h"
 #include "DeploymentDiscovery.h"
 #include "NativeMemory.h"
-#include <shlobj.h>
+#include "NoticeClient.h"
 #include <shellapi.h>
-#include <commctrl.h>
+#include <optional>
 
 namespace chain {
 namespace {
@@ -66,31 +66,31 @@ int ReadDefaultProxy(Invocation& invocation, PCWSTR cursor) {
     return 0;
 }
 
-int ReadDisabledProxy(Invocation& invocation, PCWSTR cursor) {
-    while (*cursor == L' ' || *cursor == L'\t') ++cursor;
-    invocation.forwarded = cursor;
-    if (MayStartWith(cursor, L"--launcher-")) {
-        std::wstring key;
-        if (Token(cursor, key) && (key == L"--launcher-check" || key == L"--launcher-info" ||
-            key == L"--launcher-chain" || key == cloudproxy::OffSwitch)) return 20;
-    }
-    return 0;
-}
-
 int ReadForwarded(Invocation& invocation, PCWSTR cursor) {
     while (*cursor == L' ' || *cursor == L'\t') ++cursor;
-    invocation.forwarded = cursor;
-    if (MayStartWith(cursor, cloudproxy::OffSwitch)) {
-        std::wstring token;
-        if (Token(cursor, token) && token == cloudproxy::OffSwitch) return ReadDisabledProxy(invocation, cursor);
+    bool disabled = false, fallbackSeen = false;
+    while (MayStartWith(cursor, L"--launcher-")) {
+        PCWSTR next = cursor;
+        std::wstring key;
+        if (!Token(next, key)) break;
+        if (key == cloudproxy::OffSwitch) {
+            if (disabled) return 20;
+            disabled = true;
+        } else if (launch::IsOption(key)) {
+            if (fallbackSeen || key.size() <= launch::Prefix.size()
+                || !launch::Parse(std::wstring_view(key).substr(launch::Prefix.size()), invocation.fallback)) return 20;
+            fallbackSeen = true;
+        } else {
+            if ((disabled || fallbackSeen) && (key == L"--launcher-check" || key == L"--launcher-info" || key == L"--launcher-chain")) return 20;
+            break;
+        }
+        cursor = next;
+        while (*cursor == L' ' || *cursor == L'\t') ++cursor;
     }
-    return ReadDefaultProxy(invocation, invocation.forwarded);
+    invocation.forwarded = cursor;
+    return disabled ? 0 : ReadDefaultProxy(invocation, cursor);
 }
 
-HRESULT CALLBACK NotifyCallback(HWND window, UINT notification, WPARAM elapsed, LPARAM, LONG_PTR) {
-    if (notification == TDN_TIMER && elapsed >= automation::contract::NotificationMs) SendMessageW(window, TDM_CLICK_BUTTON, IDCLOSE, 0);
-    return S_OK;
-}
 }
 Json DeploymentInfo(const std::wstring& root) {
     return automation::ReadDeploymentInfo(root, Join(root, automation::contract::SettingsLink));
@@ -98,6 +98,7 @@ Json DeploymentInfo(const std::wstring& root) {
 int Invocation::Parse(PCWSTR raw) noexcept {
     forwarded = raw;
     cloudProxy.clear();
+    fallback = launch::Fallback::AppId;
     try {
         // Ordinary launch retains the complete original tail and does not initialize JSON or COM.
         PCWSTR cursor = raw;
@@ -106,7 +107,7 @@ int Invocation::Parse(PCWSTR raw) noexcept {
         if (!MayStartWith(cursor, L"--launcher-")) return ReadDefaultProxy(*this, cursor);
         std::wstring token;
         if (!Token(cursor, token)) return 0;
-        if (token == cloudproxy::OffSwitch) return ReadDisabledProxy(*this, cursor);
+        if (token == cloudproxy::OffSwitch || launch::IsOption(token)) return ReadForwarded(*this, raw);
         if (token == L"--launcher-check") {
             mode = Mode::Check;
             return ReadForwarded(*this, cursor);
@@ -139,33 +140,47 @@ int Invocation::Info() noexcept {
         return 0;
     } catch (...) { return 50; }
 }
-int Invocation::Finish(DWORD nativeError, const Json& report) noexcept {
+int Invocation::Finish(DWORD nativeError, Json* report) noexcept {
     try {
-        Json result = nativeError ? Json::Object() : report;
+        // The caller owns the report. Enrich it in place, retaining entries on a failed write.
+        std::optional<Json> local;
+        if (!report) report=&local.emplace(Json::Object());
+        auto& result=*report;
         if (nativeError) { result[L"entries"] = Json::Array(); result[L"chainStatus"] = Json(L"not-started"); result[L"exitCode"] = Json::Number(50); }
         result[L"schemaVersion"] = Json::Number(automation::contract::ChainProtocol); result[L"operation"] = Json(L"chain-run");
-        auto chat = Json::Object(); chat[L"processCreated"] = Json(nativeError == 0); chat[L"nativeError"] = Json::Number(nativeError); result[L"chatgpt"] = chat;
+        auto chat = Json::Object(); chat[L"processCreated"] = Json(nativeError == 0); chat[L"nativeError"] = Json::Number(nativeError); result[L"chatgpt"] = std::move(chat);
         output.Write(result); return static_cast<int>(result.At(L"exitCode").Integer(0, 255));
-    } catch (...) { return 70; }
+    } catch (const automation::IoError& error) { writeError = error.code; }
+      catch (const std::bad_alloc&) { writeError = ERROR_NOT_ENOUGH_MEMORY; }
+      catch (...) { writeError = ERROR_GEN_FAILURE; }
+    return 70;
 }
-void NotifyFailures(const Json& report) noexcept {
+namespace {
+void Dispatch(notice::Stage stage, DWORD code, const Json* report, DWORD resultError) noexcept {
     try {
-        l10n::Initialize();
         USEROBJECTFLAGS flags{}; DWORD needed = 0;
-        if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), &needed) || !(flags.dwFlags & WSF_VISIBLE)) return;
-        std::wstring text; unsigned shown = 0;
-        for (const auto& item : report.At(L"entries").array) {
-            const auto status = item.At(L"status").String();
-            if (automation::contract::ItemSucceeded(status)) continue;
-            if (shown++ == 4) { text += l10n::Text("chain.more"); break; }
-            text += item.At(L"id").String(160) + L": ";
-            text += status == L"timeout-running" ? l10n::Text("chain.timeout") : status == L"skipped-dependency" ? l10n::Text("chain.dependency") : status == L"skipped-budget" ? l10n::Text("chain.budget") : l10n::Text("chain.failed");
-            text += L"\n";
+        if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), &needed)
+            || !(flags.dwFlags & WSF_VISIBLE)) return;
+        if (!notice::StartNotice(notice::Encode(stage,code,report,resultError))) {
+            // A missing or untrusted helper cannot display or record its own failure.
+            const HANDLE stream=GetStdHandle(STD_ERROR_HANDLE);
+            DWORD written=0;
+            if (stream && stream!=INVALID_HANDLE_VALUE) {
+                l10n::Initialize();
+                const auto text=automation::Utf8(l10n::Text("common.noticemissing"))+"\r\n";
+                WriteFile(stream,text.data(),static_cast<DWORD>(text.size()),&written,nullptr);
+            }
         }
-        TASKDIALOGCONFIG config{sizeof(config)}; config.dwFlags = TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-        config.dwCommonButtons = TDCBF_CLOSE_BUTTON; config.pszWindowTitle = l10n::Text("common.launcher"); config.pszMainInstruction = l10n::Text("chain.title");
-        config.pszContent = text.c_str(); config.pszFooter = l10n::Text("chain.autoclose"); config.pfCallback = NotifyCallback;
-        TaskDialogIndirect(&config, nullptr, nullptr, nullptr);
-    } catch (...) {}
+    } catch (...) {} // Failure to show feedback cannot change the launch or result contract.
+}
+}
+void NotifyLaunch(const RunOptions& options,notice::Stage stage,DWORD code,const Json* report,DWORD resultError) noexcept {
+    if ((!code && !report) || options.feedback == 0) return;
+    if (options.feedback < 0) {
+        try {
+            if (!ReadPolicy(options.root.empty() ? RootDirectory() : options.root).notify) return;
+        } catch (...) {} // The policy may itself be the failure.
+    }
+    Dispatch(stage,code,report,resultError);
 }
 }

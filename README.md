@@ -55,7 +55,23 @@
 6. **关闭配置器。** 回到配置器，看到 **已保存** 后点 **完成**，不用再部署一次。用方式一的用户，PowerShell 会先清理临时下载文件，再显示 Star 提示。按任意键会立即打开本项目主页并退出；不操作则在 10 秒后自动打开并退出。只想退出、不打开网页时，直接关闭 PowerShell 窗口。若下载、校验或清理失败，会保留窗口显示错误。
 7. **试着启动。** 保存设置不会立即打开 ChatGPT。如果创建了桌面图标，回到桌面双击 **ChatGPT Launcher**。如果 ChatGPT 已在运行，先完整退出它，再双击图标。如果只开启了登录自启，下次登录 Windows 时会自动尝试启动。
 
-**Skydive 提示“该进程没有程序包标识符”时**，请先保存工作，完整退出旧的 ChatGPT 进程，再从更新后的 ChatGPT Launcher 快捷方式启动。启动器通过 Windows 注册的应用入口打开 ChatGPT。若找不到可验证的 `chatgpt-desktop.exe` 执行别名，启动器会按应用 ID 启动。此时仍会传递代理参数，但无法为云端 Codex 单独设置进程环境变量。
+**Skydive 提示“该进程没有程序包标识符”时**，先保存工作，完全退出 ChatGPT，再通过更新后的快捷方式启动。启动器会先使用 Windows 注册的 `chatgpt-desktop.exe` 别名。
+
+在 **高级设置 → Windows 启动别名不可用时** 选择备用方式。保存后，桌面和登录自启快捷方式都会应用这个选择。别名正常时不受影响。
+
+- **按应用 ID 启动（默认）** 保留应用包身份和普通代理参数。Windows 选择工作目录，启动器无法单独设置云端 Codex 代理。若 Windows 复用已有进程或无法确认新进程，就跳过附加程序。
+- **直接启动 ChatGPT.exe** 沿用旧版方式，保留云端 Codex 代理和工作目录。Skydive 可能无法打开。
+- **停止启动** 不再尝试其他入口，也不打开附加程序。
+
+如果 Windows 拒绝创建进程，启动器直接返回错误。
+
+**启动失败时**，默认会收到一条 Windows 通知。点开可查看原因、处理建议和错误代码，也可以复制详情。附加程序的问题会合成一条通知。系统明确禁用通知或发送失败时，程序会尝试直接打开详情。勿扰模式可能只将通知放进通知中心。
+
+新版配置器保存时会把 `ChatGPTLauncherNotice.exe` 放在启动器旁。首次发送通知时，它会为当前用户注册点击入口。成功启动时它不会运行。单独下载启动器仍能启动 ChatGPT，但没有图形报错。需要通知时，请用配置器保存一次。
+
+需要排查反复失败时，在通知程序所在目录打开 PowerShell，运行 `.\ChatGPTLauncherNotice.exe --log-on`。用 `.\ChatGPTLauncherNotice.exe --log-off` 停止记录。默认关闭。开启后会记录收到的失败摘要和通知处理结果，保存在 `%LOCALAPPDATA%\ChatGPTLauncher.Notice`，最多 256 KiB。不保存程序名、路径、启动参数或代理信息。停止记录后保留已有文件。
+
+收不到通知时，先打开通知中心。找不到时，请用原配置器[核对两个程序](docs/launcher-review.md#如何核对文件)。查原因和解决办法，见[错误码表](docs/notice-errors.md)。
 
 旧版图标可能仍叫 **ChatGPT Proxy Launcher**。用新版配置器保存后，本工具管理的快捷方式会改用新名称。
 
@@ -131,9 +147,9 @@ cd ..
 
 | 命令 | 用途 |
 | --- | --- |
-| `cmd /c build.cmd` | 构建启动器和图形部署工具，产物在 `outputs/`。 |
+| `cmd /c build.cmd` | 构建启动器、通知程序和图形配置器，产物在 `outputs/`。 |
 | `cmd /c build.cmd native` | 单独构建旧 GUI，配置器在 `work/ui-native/`，不替换默认配置器。 |
-| `cmd /c build.cmd launcher` | 仅构建独立启动器，产物在 `outputs/`。 |
+| `cmd /c build.cmd launcher` | 构建启动器和配套通知程序，产物在 `outputs/`。 |
 | `cmd /c tests\test-build.cmd` | 重新构建并运行隔离测试，不启动 ChatGPT，不修改真实自启项。 |
 | `cmd /c tests\analyze.cmd` | 运行 C++ 静态分析、TypeScript、Rust 格式与 Clippy 检查。 |
 | `cmd /c release.cmd` | 构建、测试并生成本地发布附件，存入 `Releases/v版本号/`。不会上传到 GitHub。 |

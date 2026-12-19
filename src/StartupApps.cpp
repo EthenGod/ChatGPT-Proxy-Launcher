@@ -40,7 +40,7 @@ struct HostCache {
 DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start, HostCache& hosts) {
     if (kind == Kind::Exe) return start(target, args, cwd, show);
     const auto& host = hosts.Get(kind);
-    if (host.empty()) return ERROR_FILE_NOT_FOUND;
+    if (host.empty()) return ERROR_MOD_NOT_FOUND;
     std::wstring parent;
     if (!cwd) {
         const auto split = wcsrchr(target, L'\\') - target;
@@ -70,17 +70,26 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
     wchar_t flag[2];
     if (GetEnvironmentVariableW(Guard, flag, 2)) return;
     const DWORD attrs = GetFileAttributesW(folder.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return;
+    auto unreadable=[&] { if (observe) observe(L"StartupApps",ERROR_READ_FAULT); };
+    if (attrs==INVALID_FILE_ATTRIBUTES) {
+        const auto error=GetLastError();
+        if (error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND) unreadable();
+        return;
+    }
+    if (!(attrs&FILE_ATTRIBUTE_DIRECTORY) || (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) { unreadable(); return; }
     WIN32_FIND_DATAW file{};
     Search search{FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &file, FindExSearchNameMatch, nullptr, 0)};
-    if (search.h == INVALID_HANDLE_VALUE) return;
+    if (search.h==INVALID_HANDLE_VALUE) {
+        if (GetLastError()!=ERROR_FILE_NOT_FOUND) unreadable();
+        return;
+    }
     Apartment com;
     ChildGuard guard;
     HostCache hosts;
     // Allocate shortcut buffers once, and only when there is a shortcut to read.
     std::vector<wchar_t> buffers;
     do {
-        if (GetTickCount64() >= deadline) { if (observe) observe(L"budget", ERROR_TIMEOUT); break; }
+        if (GetTickCount64() >= deadline) { if (observe) observe(L"budget", ERROR_TIMEOUT); return; }
         if (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         auto kind = FileKind(file.cFileName);
         if (kind == Kind::Unknown) continue;
@@ -89,17 +98,18 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
         int show = -1;
         const bool fromShortcut = kind == Kind::Link;
         if (fromShortcut) {
-            if (!com.Ready()) continue;
+            auto broken=[&] { if (observe) observe(path.c_str(),ERROR_BAD_FORMAT); };
+            if (!com.Ready()) { broken(); continue; }
             ComPtr<IShellLinkW> shortcut; ComPtr<IPersistFile> persist;
             if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shortcut)))
                 || FAILED(shortcut->QueryInterface(IID_PPV_ARGS(&persist)))
-                || FAILED(persist->Load(path.c_str(), STGM_READ))) continue;
+                || FAILED(persist->Load(path.c_str(), STGM_READ))) { broken(); continue; }
             constexpr int capacity = 32768;
             if (buffers.empty()) buffers.resize(3 * capacity);
             auto target = buffers.data(), tail = target + capacity, cwd = tail + capacity;
             *target = *tail = *cwd = 0;
             if (FAILED(shortcut->GetPath(target, capacity, nullptr, 0))
-                || FAILED(shortcut->GetArguments(tail, capacity)) || FAILED(shortcut->GetWorkingDirectory(cwd, capacity))) continue;
+                || FAILED(shortcut->GetArguments(tail, capacity)) || FAILED(shortcut->GetWorkingDirectory(cwd, capacity)) || !*target) { broken(); continue; }
             if (FAILED(shortcut->GetShowCmd(&show))) show = -1;
             exe = target; args = tail; directory = *cwd ? cwd : nullptr; kind = FileKind(target);
         }
@@ -108,13 +118,21 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
         // CreateProcess validates EXEs, but for scripts it only validates the interpreter.
         if (fromShortcut && kind != Kind::Exe) {
             const DWORD targetAttrs = GetFileAttributesW(exe);
-            if (targetAttrs == INVALID_FILE_ATTRIBUTES || (targetAttrs & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (targetAttrs == INVALID_FILE_ATTRIBUTES || (targetAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                const auto reason=targetAttrs==INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_FILE_NOT_FOUND;
+                if (observe) observe(path.c_str(),reason);
+                continue;
+            }
         }
         // Descendants must not run the companion list again, including renamed copies of this launcher.
-        if (!guard.set && !(guard.set = SetEnvironmentVariableW(Guard, L"1") != FALSE)) return;
+        if (!guard.set && !(guard.set = SetEnvironmentVariableW(Guard, L"1") != FALSE)) {
+            if (observe) observe(path.c_str(),GetLastError());
+            return;
+        }
         const DWORD error = StartTarget(kind, exe, args, directory, show, start, hosts);
         if (observe) observe(path.c_str(), error); // A broken entry does not block the next one.
     } while (FindNextFileW(search.h, &file));
+    if (GetLastError()!=ERROR_NO_MORE_FILES) unreadable();
 }
 }
 void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observe observe, ULONGLONG deadline, Allow allow) {

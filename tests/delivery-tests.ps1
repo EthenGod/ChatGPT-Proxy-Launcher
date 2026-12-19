@@ -14,12 +14,37 @@ $assets=Join-Path $projectRoot $metadata.assetsDirectory
 Require ([IO.File]::Exists((Join-Path $assets 'index.html')) -and ![IO.File]::Exists((Join-Path $assets 'prototype.html'))) 'Production assets must contain only the operational entry'
 $setup=Join-Path $projectRoot 'outputs/ChatGPTLauncherSetup.exe'
 $launcher=Join-Path $projectRoot 'outputs/ChatGPTProxyLauncher.exe'
+$notice=Join-Path $projectRoot 'outputs/ChatGPTLauncherNotice.exe'
+Require ((Hash $notice) -eq $metadata.noticeSha256) 'Notice executable differs from the same build'
 Require ((Hash $setup) -eq $metadata.setupSha256 -and (Hash $launcher) -eq $metadata.launcherSha256) 'Outputs no longer match the same build'
+function Test-LauncherReference([string]$Reference, [string]$Directory, [int]$Status, [string[]]$Expected) {
+    $check = Join-Path $projectRoot 'tools/verify-launcher.ps1'
+    $lines = @(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $check -Setup $Reference -Directory $Directory)
+    Require ($LASTEXITCODE -eq $Status) "Unexpected verifier status $LASTEXITCODE"
+    foreach ($prefix in $Expected) {
+        Require (@($lines | Where-Object { $_.StartsWith($prefix) }).Count -eq 1) "Missing verification result $prefix"
+    }
+}
+Test-LauncherReference $setup (Split-Path $notice) 0 @('OK  ChatGPTProxyLauncher.exe','OK  ChatGPTLauncherNotice.exe')
+$scratch = Join-Path $projectRoot ('work\verify pair '+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($scratch)
+$copy = Join-Path $scratch 'ChatGPTProxyLauncher.exe'
+$bytes = [IO.File]::ReadAllBytes($launcher)
+$bytes[$bytes.Length-1] = $bytes[$bytes.Length-1] -bxor 1
+[IO.File]::WriteAllBytes($copy,$bytes)
+Test-LauncherReference $setup $scratch 1 @('MISMATCH  ChatGPTProxyLauncher.exe','MISSING  ChatGPTLauncherNotice.exe')
+$copyNotice = Join-Path $scratch 'ChatGPTLauncherNotice.exe'
+[IO.File]::WriteAllBytes($copyNotice,[byte[]]@(0))
+$held = [IO.File]::Open($copy,'Open','Read','None')
+try { Test-LauncherReference $setup $scratch 1 @('UNREADABLE  ChatGPTProxyLauncher.exe','MISMATCH  ChatGPTLauncherNotice.exe') }
+finally { $held.Dispose() }
+Test-LauncherReference $notice $scratch 2 @('REFERENCE')
+Write-Host 'PASS offline file verification: matching, tampered, missing, locked, truncated and invalid reference'
 $setupVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion
 Require ($setupVersion -eq [Diagnostics.FileVersionInfo]::GetVersionInfo($launcher).FileVersion) 'EXE versions differ'
 $packageVersion=(Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/package.json') -Raw | ConvertFrom-Json).version
 Require ($setupVersion -ceq $packageVersion) 'Release label differs from package version'
-foreach ($pair in @(@($setup,'Setup'),@($launcher,'Launcher'))) {
+foreach ($pair in @(@($setup,'Setup'),@($launcher,'Launcher'),@($notice,'Notice'))) {
     $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($pair[0])
     $fixed='{0}.{1}.{2}.{3}' -f $info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart
     $manifest=[xml][IO.File]::ReadAllText((Join-Path $projectRoot ('src/'+$pair[1]+'.manifest')))
@@ -57,7 +82,7 @@ function Read-Imports([string]$Path) {
         $entry+=20
     }
 }
-foreach($exe in @($setup,$launcher)) {
+foreach($exe in @($setup,$launcher,$notice)) {
     $imports=@(Read-Imports $exe)
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable
     # VC++ libraries and a separate WebView loader, not the OS-provided UCRT.

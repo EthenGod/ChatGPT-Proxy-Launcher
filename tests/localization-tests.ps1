@@ -49,11 +49,16 @@ $frenchTable = [regex]::Match($header, '(?s)const wchar_t\* Text3\[\] = \{(.*?)\
 if (!$frenchTable.Contains($fallbackText)) { throw 'Native Chinese fallback missing' }
 $launcher = [IO.File]::ReadAllText((Join-Path $fixture 'work\LauncherLocalizationData.h'))
 $launcherKeys = @([regex]::Matches($launcher, '(?m)^    "([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
-$expectedKeys = @($chinese.strings.PSObject.Properties.Name | Where-Object { $_ -like 'common.*' -or $_ -like 'chain.*' })
+$expectedKeys = @($chinese.strings.PSObject.Properties.Name | Where-Object { $_ -like 'common.*' })
 if (Compare-Object $expectedKeys $launcherKeys) { throw 'Unexpected launcher catalog keys' }
 $launcherFrench = [regex]::Match($launcher, '(?s)const wchar_t\* Text3\[\] = \{(.*?)\};').Groups[1].Value
-if (!$launcherFrench.Contains('L"Fermer"') -or !$launcherFrench.Contains($chinese.strings.'chain.timeout')) {
+if (!$launcherFrench.Contains('L"Fermer"') -or !$launcherFrench.Contains($chinese.strings.'common.launcher')) {
     throw 'Launcher community translation or Chinese fallback missing'
+}
+
+$notice = [IO.File]::ReadAllText((Join-Path $fixture 'work\NoticeLocalizationData.h'))
+if (!$notice.Contains($chinese.strings.'notice.timeout') -or !$notice.Contains('L"Fermer"') -or $notice.Contains('setup.option.startup') -or $header.Contains('"notice.timeout"')) {
+    throw 'Notice catalog must be independent and preserve the Chinese fallback'
 }
 
 # Execute just the generated data and pure language helpers; never download, launch or change user settings.

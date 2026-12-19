@@ -40,7 +40,7 @@
 
 复制 [deploy-minimal-v1.json](examples/deploy-minimal-v1.json)。不要每次启动扩展都部署；安装器也不能用自己附带的旧配置器覆盖更高版本。
 
-首次部署时会写入启动器、管理快捷方式和发现信息；默认不启用代理、不建桌面和登录自启快捷方式。已有配置时保留设置。注册目录与程序文件互相独立。
+首次部署时会写入启动器、配套通知程序、管理快捷方式和发现信息。默认不启用代理、不建桌面和登录自启快捷方式。已有配置时保留设置。注册目录与程序文件互相独立。
 
 1. 向用户说明要安装什么、部署到哪里。授权发生在你的安装流程中，后台接口不会再弹确认框。
 2. 用此请求运行 `plan`，检查最终目录和 `data.changes`。计划只检查，不保证稍后的磁盘和权限状态。
@@ -162,6 +162,9 @@ Send-CglReply -Context $context -Status ready
 | 要改的部分 | 从哪里读起 |
 | --- | --- |
 | 启动 ChatGPT | [ChatGPTProxyLauncher.cpp](../src/ChatGPTProxyLauncher.cpp) 查找应用、处理启动参数并创建进程。普通附加程序由 [StartupApps.cpp](../src/StartupApps.cpp) 读取，注册扩展的调度见[后台接口模块表](automation-design.md#5-模块)。 |
+| 失败通知 | [NoticeClient.h](../src/NoticeClient.h) 校验并启动独立程序。[LauncherNotice.cpp](../src/LauncherNotice.cpp) 处理通知和点击。[NoticeWindow.cpp](../src/NoticeWindow.cpp) 与 [NoticeWindow.xaml](../src/NoticeWindow.xaml) 显示详情。 |
+| 通知错误与记录 | [错误码表](notice-errors.md) 按来源查原因和处理方法。[NoticeErrors.h](../src/NoticeErrors.h) 定义匹配规则。[NoticeLog.h](../src/NoticeLog.h) 处理可选的本地记录。 |
+| 通知滚动条 | [NoticeScroll.h](../src/NoticeScroll.h) 计算滑块位置与长度。[通知测试](../tests/notice-tests.cpp) 覆盖中途反向、连续缩放和关闭动画。 |
 | 修改设置页 | [main.tsx](../frontend/src/main.tsx) 接入原生服务，[prototype.tsx](../frontend/src/prototype.tsx) 接入内存模拟服务。两者渲染同一个 [SetupPage.tsx](../frontend/src/features/setup/SetupPage.tsx)。 |
 | 修改配置器的原生行为 | [main.rs](../frontend/src-tauri/src/main.rs) 分流后台命令、兼容界面和默认窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/src-tauri/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
 | 修改部署和保存 | [SetupCommandLine.cpp](../src/SetupCommandLine.cpp) 解析后台请求。后台和图形界面共用 [SetupCore.cpp](../src/SetupCore.cpp) 的预检、写入和回滚逻辑。 |

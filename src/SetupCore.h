@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <string>
 #include <vector>
+#include "LaunchFallback.h"
 
 namespace setup {
 inline constexpr wchar_t LauncherName[] = L"ChatGPTProxyLauncher.exe";
@@ -20,6 +21,7 @@ struct Options {
     bool startup = false, silent = false, proxy = false, desktop = false;
     bool codexEnv = true;
     bool cloudCodex = true;
+    launch::Fallback fallback = launch::Fallback::AppId;
     std::wstring protocol = L"http", host = L"127.0.0.1", port;
     std::wstring bypass, extra, directory;
 };
@@ -44,7 +46,13 @@ struct Loaded {
     bool deployed = false, hasSettings = false;
     bool validArguments = true;
 };
-struct Payload { const BYTE* data; size_t size; };
+struct Payload {
+    const BYTE* data;
+    size_t size;
+    const BYTE* noticeData = nullptr;
+    size_t noticeSize = 0;
+};
+Payload EmbeddedPayload(HMODULE module) noexcept;
 std::wstring ErrorText(DWORD error);
 std::wstring Join(const std::wstring& directory, const std::wstring& file);
 

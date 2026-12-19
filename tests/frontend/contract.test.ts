@@ -10,12 +10,14 @@ describe('native snapshot contract', () => {
     expect(state.options.extra).toBe('"" "中文 参数" "quote\\"end"')
     expect(state.options.silent).toBe(true)
     expect(state.options.cloudCodex).toBe(false)
+    expect(state.options.fallback).toBe('app-id')
   })
   it('rejects partial, unsupported and resource-less snapshots', () => {
     expect(() => parseSnapshot({ ...fixture, schemaVersion: 2 })).toThrow()
     expect(() => parseSnapshot({ ...fixture, payloadBytes: 0 })).toThrow()
     expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, codexEnv: undefined } })).toThrow()
     expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, cloudCodex: 'false' } })).toThrow()
+    expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, fallback: 'invalid' } })).toThrow()
     expect(() => parseSnapshot({ ...fixture, preferences: {} })).toThrow()
   })
   it('enables the cloud fix for snapshots saved before the field existed', () => {

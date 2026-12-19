@@ -39,6 +39,7 @@ const helpTitles = {
   'ui.help.proxy': 'setup.dialog.proxy',
   'help.codex': 'setup.help.codex',
   'help.cloudcodex': 'setup.help.cloudcodex',
+  'help.fallback': 'setup.help.fallback',
   'setup.hint.directory': 'ui.help.directory',
   'ui.help.programs': 'ui.help.programs.title',
 } as const satisfies Partial<Record<MessageKey, MessageKey>>
@@ -510,6 +511,14 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                   suffix={<Hint label={t('setup.action.browse')}><Button className="input-action" aria-label={t('setup.action.browse')} disabled={locked} onClick={() => void chooseDirectory()}><FolderOpen size={16} /></Button></Hint>} />
                 <TextField label={t('ui.bypass')} value={options.bypass} onChange={event => update('bypass', event.target.value)} disabled={locked} error={fieldError('bypass')} placeholder="localhost;*.example.com" spellCheck={false} />
                 <TextField label={t('ui.extra')} value={options.extra} onChange={event => update('extra', event.target.value)} disabled={locked} error={fieldError('extra')} spellCheck={false} />
+                <div className="fallback-field field">
+                  <div className="field-heading"><span ref={observeTextReflow}>{t('setup.label.fallback')}</span>{helpButton('help.fallback')}</div>
+                  <ChoiceMenu label={t('setup.label.fallback')} disabled={locked} value={options.fallback}
+                    items={[{ value: 'app-id', label: t('setup.fallback.appid') }, { value: 'direct', label: t('setup.fallback.direct') }, { value: 'stop', label: t('setup.fallback.stop') }]}
+                    onChange={value => { if (value === 'app-id' || value === 'direct' || value === 'stop') update('fallback', value) }} />
+                  <span className="fallback-hint" ref={observeTextReflow} aria-live="polite">{t(options.fallback === 'direct'
+                    ? 'setup.fallback.directhint' : options.fallback === 'stop' ? 'setup.fallback.stophint' : 'setup.fallback.appidhint')}</span>
+                </div>
                 <CompanionPrograms service={service} active={advanced} revision={programRevision} locked={locked}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
                   onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />

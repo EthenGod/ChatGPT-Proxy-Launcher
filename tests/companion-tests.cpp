@@ -9,10 +9,11 @@
 void RepairTaskbarShortcut(PCWSTR) noexcept {}
 // This suite imports the launcher's process builder, not its automation entry points.
 std::wstring chain::RootDirectory() { return {}; }
-automation::Json chain::Run(const RunOptions&, PCWSTR, companions::Start) { return {}; }
+void chain::NotifyLaunch(const RunOptions&, notice::Stage, DWORD,const automation::Json*,DWORD) noexcept {}
+automation::Json chain::Run(RunOptions&, PCWSTR, companions::Start) { return {}; }
 int chain::Invocation::Parse(PCWSTR raw) noexcept { forwarded = raw; return 0; }
 int chain::Invocation::Info() noexcept { return 20; }
-int chain::Invocation::Finish(DWORD, const automation::Json&) noexcept { return 70; }
+int chain::Invocation::Finish(DWORD, automation::Json*) noexcept { return 70; }
 #define REQUIRE(c) do { if (!(c)) { printf("FAIL companion line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 static unsigned attempts = 0, started = 0;
 static DWORD CountStart(PCWSTR exe, PCWSTR args, PCWSTR cwd, int show) {
@@ -211,6 +212,7 @@ static int Suite(PCWSTR work, PCWSTR self, bool liveWsh) {
     REQUIRE(Touch(setup::Join(folder, L"readme.txt").c_str()));
     REQUIRE(Touch(setup::Join(folder, L"bad.exe").c_str()));
     REQUIRE(Touch(setup::Join(folder, L"ChatGPTProxyLauncher.exe").c_str()));
+    REQUIRE(Touch(setup::Join(folder, L"ChatGPTLauncherNotice.exe").c_str()));
     REQUIRE(!setup::AddCompanionProgram(paths, setup::Join(folder, L"readme.txt")));
     REQUIRE(SetEnvironmentVariableW(companions::Guard, L"1"));
     companions::Dispatch(folder, self, CountStart);

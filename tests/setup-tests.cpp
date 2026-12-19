@@ -418,6 +418,22 @@ static int ParameterTests() {
     REQUIRE(originalTokens == restoredTokens);
     const std::wstring legacyArgs = args;
     REQUIRE(parsed.cloudCodex);
+    for (const auto fallback : {launch::Fallback::AppId, launch::Fallback::Direct, launch::Fallback::Stop}) {
+        for (const bool cloud : {false,true}) {
+            Options saved = options;
+            saved.fallback = fallback; saved.cloudCodex = cloud;
+            REQUIRE(BuildArguments(saved, args) && ParseArguments(args, parsed));
+            REQUIRE(parsed.fallback == fallback && parsed.cloudCodex == cloud && parsed.extra == options.extra);
+            std::wstring again;
+            REQUIRE(BuildArguments(parsed, again) && again == args);
+        }
+    }
+    REQUIRE(ParseArguments(legacyArgs, parsed) && parsed.fallback == launch::Fallback::AppId);
+    Options reserved;
+    reserved.extra = L"\"--launcher-fallback=direct\"";
+    REQUIRE(!BuildArguments(reserved, args));
+    reserved.extra = L"-- --launcher-fallback=stop";
+    REQUIRE(BuildArguments(reserved, args) && ParseArguments(args, parsed) && parsed.extra == reserved.extra);
     options.cloudCodex = false;
     REQUIRE(BuildArguments(options, args) && args == L"--launcher-no-cloud-proxy " + legacyArgs);
     REQUIRE(ParseArguments(args, parsed) && !parsed.cloudCodex && parsed.extra == options.extra);
@@ -529,14 +545,13 @@ static int PayloadMemoryTests(const std::wstring& root, setup::Payload launcher)
     REQUIRE(ReadFileBytes(path, restored) && restored.exists);
     image.back() ^= 0xff;
     REQUIRE(restored.data == image);
-    // Corruption immediately after the replacement must be caught by the disk readback.
+    // Readback must detect the foreign write. The old version is no longer safe to restore over it.
     image.back() ^= 0xff;
     fileToChange = changeAfterTarget = path.c_str();
     const auto corrupt = Apply(paths, options, payload, target);
     fileToChange = changeAfterTarget = nullptr;
-    REQUIRE(!corrupt && corrupt.code == ERROR_CRC && corrupt.commit == CommitState::RolledBack);
-    image.back() ^= 0xff;
-    REQUIRE(ReadFileBytes(path, restored) && restored.exists && restored.data == image);
+    REQUIRE(!corrupt && corrupt.code == ERROR_CRC && corrupt.commit == CommitState::Incomplete);
+    REQUIRE(target.empty() && automation::ReadBytes(path) == "foreign");
     return 0;
 }
 
@@ -692,10 +707,75 @@ static int IntegrationTests(PCWSTR rootArg, PCWSTR launcherArg, PCWSTR setupArg)
     const BYTE* data = static_cast<const BYTE*>(LockResource(loadedResource));
     REQUIRE(data && SizeofResource(module, resource) == payloadBytes.data.size());
     REQUIRE(memcmp(data, payloadBytes.data.data(), payloadBytes.data.size()) == 0);
+    const auto embedded = EmbeddedPayload(module);
+    REQUIRE(embedded.noticeData && embedded.noticeSize && embedded.size == payloadBytes.data.size());
+    const std::vector<BYTE> helper(embedded.noticeData,embedded.noticeData+embedded.noticeSize);
     FreeLibrary(module);
     const Payload payload{ payloadBytes.data.data(), payloadBytes.data.size() };
     const std::wstring root = Join(rootArg, L"setup-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     REQUIRE(EnsureDirectory(root));
+    {
+        const auto dir = Join(root,L"notice pair");
+        REQUIRE(EnsureDirectory(dir));
+        Paths paths{dir,Join(dir,L"start.lnk"),Join(dir,L"settings.lnk"),{},{}};
+        Options options; options.directory = dir; options.startup = options.desktop = false;
+        const auto exe = Join(dir,LauncherName), extra = Join(dir,notice::Program);
+        const Payload pair{payload.data,payload.size,helper.data(),helper.size()};
+        REQUIRE(Preflight(paths,options,pair));
+        std::wstring target;
+        moveCalls = 0; failMoveAt = 3;
+        auto failed = Apply(paths,options,pair,target,true);
+        failMoveAt = 0;
+        REQUIRE(!failed && failed.commit == CommitState::RolledBack && target.empty());
+        Snapshot state;
+        REQUIRE(ReadFileBytes(exe,state) && !state.exists);
+        REQUIRE(ReadFileBytes(extra,state) && !state.exists);
+        auto wrong = helper; wrong.back() ^= 1;
+        REQUIRE(!Apply(paths,options,{payload.data,payload.size,wrong.data(),wrong.size()},target,true));
+        REQUIRE(ReadFileBytes(exe,state) && !state.exists);
+        REQUIRE(ReadFileBytes(extra,state) && !state.exists);
+        REQUIRE(Apply(paths,options,pair,target,true));
+        REQUIRE(ReadFileBytes(extra,state) && state.exists && state.data == helper);
+        REQUIRE(notice::MatchesInstalled(exe,helper.data(),helper.size()));
+        REQUIRE(Apply(paths,options,pair,target,true));
+        REQUIRE(WriteAtomic(extra,wrong));
+        REQUIRE(!Preflight(paths,options,pair) && !Apply(paths,options,pair,target,true));
+        REQUIRE(ReadFileBytes(extra,state) && state.exists && state.data == wrong);
+        puts("PASS paired notice installation, digest, rollback and foreign file preservation");
+    }
+    for (const bool upgrade : {false, true}) {
+        const auto folder = Join(root, upgrade ? L"upgrade-race" : L"install-race");
+        REQUIRE(EnsureDirectory(folder));
+        Paths paths{folder,Join(folder,L"startup.lnk"),Join(folder,L"settings.lnk"),{},{}};
+        Options options;
+        options.directory = folder;
+        const auto exe = Join(folder, LauncherName), extra = Join(folder, notice::Program);
+        const Payload pair{payload.data,payload.size,helper.data(),helper.size()};
+        std::wstring destination;
+        if (upgrade) {
+            REQUIRE(Apply(paths,options,pair,destination,true));
+            auto previous = payloadBytes.data;
+            previous.push_back(1);
+            REQUIRE(WriteAtomic(exe,previous));
+        }
+        const auto& changed = upgrade ? exe : extra;
+        rejectedDestination = paths.settingsLink.c_str();
+        beforeRejection = [&] { ReplaceFixture(changed.c_str()); };
+        const auto failure = Apply(paths,options,pair,destination,true);
+        beforeRejection = {};
+        REQUIRE(!rejectedDestination && !failure && failure.commit == CommitState::Incomplete);
+        REQUIRE(destination.empty() && automation::ReadBytes(changed) == "foreign");
+        if (!upgrade) REQUIRE(!Exists(exe));
+    }
+    {
+        const auto path = Join(root, L"late-update.exe");
+        const std::vector<BYTE> original{1, 2, 3}, other{1, 2, 4};
+        REQUIRE(WriteAtomic(path,other,false));
+        const auto result = WriteAtomicBytes(path,payload.data,payload.size,true,Bytes(original));
+        Snapshot after;
+        REQUIRE(!result && result.code == ERROR_RETRY && ReadFileBytes(path,after) && after.data == other);
+    }
+    puts("PASS late replacement and rollback preserve concurrent edits to both new and upgraded programs");
     REQUIRE(EnvTransactionTests(root, payload) == 0);
     REQUIRE(PayloadMemoryTests(root, payload) == 0);
     REQUIRE(DesktopNotificationTests(root, payload) == 0);
