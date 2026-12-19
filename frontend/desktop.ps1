@@ -83,6 +83,13 @@ try {
             if ($Command -eq 'prototype') { $arguments += @('--features', 'ui-prototype') }
             if ($Command -eq 'sample') { $arguments += @('--features', 'program-sample') }
             $arguments += @('--', '--locked')
+            if ($Command -eq 'build') {
+                # strip leaves Rust panic locations intact. Merge with the static CRT flags.
+                $cargoConfig = Join-Path $projectRoot ('work\ui-assets\' + $buildId + '.cargo.toml')
+                $remap = ConvertTo-Json -InputObject "--remap-path-prefix=$projectRoot=." -Compress
+                [IO.File]::WriteAllText($cargoConfig, "target.x86_64-pc-windows-msvc.rustflags = [$remap]")
+                $arguments += @('--config', $cargoConfig)
+            }
             & npm.cmd @arguments; Check-Exit 'Tauri build'
             $directory = Join-Path $projectRoot $(switch ($Command) {
                 'prototype' { 'work\ui-prototype' }
