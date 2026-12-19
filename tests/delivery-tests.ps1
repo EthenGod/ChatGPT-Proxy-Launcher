@@ -50,6 +50,22 @@ foreach ($pair in @(@($setup,'Setup'),@($launcher,'Launcher'),@($notice,'Notice'
     $manifest=[xml][IO.File]::ReadAllText((Join-Path $projectRoot ('src/'+$pair[1]+'.manifest')))
     Require ($fixed -ceq $manifest.assembly.assemblyIdentity.version -and $info.ProductVersion -ceq $packageVersion) 'Fixed or product version mismatch'
 }
+function Assert-NoBuildPath([byte[]]$Bytes) {
+    # Rust locations are UTF-8. Win32 resources may contain UTF-16 at either byte offset.
+    foreach ($mode in @('utf8','even','odd')) {
+        $text = if ($mode -eq 'utf8') { [Text.Encoding]::UTF8.GetString($Bytes) }
+        else {
+            $start = [int]($mode -eq 'odd')
+            [Text.Encoding]::Unicode.GetString($Bytes,$start,$Bytes.Length-$start)
+        }
+        $text = $text.Replace('/','\')
+        foreach ($root in @($projectRoot, $env:USERPROFILE)) {
+            if (!$root) { continue }
+            $prefix = $root.Replace('/','\').TrimEnd('\') + '\'
+            Require ($text.IndexOf($prefix,[StringComparison]::OrdinalIgnoreCase) -lt 0) 'Production EXE contains a local build path'
+        }
+    }
+}
 $binaryText=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($setup))
 foreach($marker in @('CHATGPT_SETUP_TEST_ROOT','CHATGPT_SETUP_TEST_SAVE_DELAY_MS','test harness requires an explicit root')) {
     Require (!$binaryText.Contains($marker)) "Production EXE contains test code: $marker"
@@ -57,6 +73,7 @@ foreach($marker in @('CHATGPT_SETUP_TEST_ROOT','CHATGPT_SETUP_TEST_SAVE_DELAY_MS
 
 function Read-Imports([string]$Path) {
     $bytes=[IO.File]::ReadAllBytes($Path)
+    Assert-NoBuildPath $bytes
     $pe=[BitConverter]::ToInt32($bytes,0x3c)
     Require ([BitConverter]::ToUInt32($bytes,$pe) -eq 0x4550 -and [BitConverter]::ToUInt16($bytes,$pe+4) -eq 0x8664) 'Expected a Windows x64 PE'
     $optional=$pe+24
