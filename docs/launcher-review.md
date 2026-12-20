@@ -21,6 +21,52 @@
 - 隔离测试覆盖错误入口、未知格式、数据截断、参数、失败策略、进程复用和附加程序调用次数。运行完整测试后，可在实际用户账号下执行 `work\launcher-tests.exe --check-installed-alias`。此命令只读核对本机别名，不启动程序，不输出路径。返回 0 表示别名匹配，1 表示查找应用包失败，2 表示别名不可用。
 - 完整验收时，先保存工作并完全退出旧进程。用更新后的快捷方式启动。确认主进程的 `GetPackageFamilyName` 返回 `OpenAI.Codex_2p2nqsd0c76g0`，再从侧边栏打开 Skydive，并复查云端 Codex。只读检查无法证明新进程已获得包身份。
 
+## 代理路径与验证
+
+[用户对照表](proxy-coverage.md)记录每项功能的覆盖范围。这里记录判断依据和复测方法。适用版本与对照表相同。以下方案不改变已发布程序。
+
+### 从哪个环节判断
+
+| 环节 | 代码与边界 |
+| --- | --- |
+| ChatGPT 主进程 | [SetupArguments.cpp](../src/SetupArguments.cpp) 生成 `--proxy-server` 和可选的 `--proxy-bypass-list`。[Electron](https://www.electronjs.org/docs/latest/api/command-line-switches) 的参数覆盖系统设置，只适用于使用相应网络栈的请求。[Chromium](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md) 的 SOCKS5 代理覆盖 TCP 型网址请求。 |
+| 云端对话 | [LauncherAutomation.cpp](../src/LauncherAutomation.cpp) 去掉启动器选项后检查首个转发参数。[CloudProxy.h](../src/CloudProxy.h) 排除无效地址、重复设置和冲突选项。[ChatGPTProxyLauncher.cpp](../src/ChatGPTProxyLauncher.cpp) 仅为本次新建的 ChatGPT 构造环境。[Node.js 代理支持](https://nodejs.org/learn/http/enterprise-network-configuration) 还取决于调用方使用的客户端。 |
+| Codex 运行时 | [CodexEnv.cpp](../src/CodexEnv.cpp) 管理 `all_proxy`、`ALL_PROXY`、`HTTP_PROXY` 和 `HTTPS_PROXY`。[系统代理支持](https://learn.chatgpt.com/docs/enterprise/managed-configuration) 取决于客户端版本及 `features.respect_system_proxy` 等设置。登录或云配置请求的系统代理回退不代表插件或所有命令都能联网。 |
+| Skydive | Windows 注册入口与负责联网的 `Skydive.exe` 是两个环节。当前桌面包的原生启动接口没有给本启动器提供独立代理参数。备用的普通子进程路径也自行构造环境。主窗口持有参数不能证明原生进程采用它们。 |
+| Meetings 原生程序 | 核对当前插件的 `scripts/native_runtime_manager.py` 和 `scripts/native_runtime.py`。插件为 Windows 子进程单独建立允许列表，未透传代理变量。给主程序补齐大小写不同的变量仍无法穿过这一步。 |
+| Meetings 辅助进程 | 观察到的调用链包含 Codex、Node、Python 和原生程序。插件清单没有明确请求代理变量。`scripts/meetings_api_client_transport.py` 的 HTTPS 连接池使用 [Python 的代理发现](https://docs.python.org/3/library/urllib.request.html#urllib.request.getproxies)。未命中绕过规则时，该路径只接受 `http://` 代理端点，通过 CONNECT 访问 HTTPS 目标。只给 `ALL_PROXY`、使用 `https://` 或 `socks5://` 端点都不能代替该路径需要的 HTTP 代理。 |
+| 附加程序和通知 | [StartupApps.cpp](../src/StartupApps.cpp)、[CompanionRunner.cpp](../src/CompanionRunner.cpp) 和 [NoticeClient.h](../src/NoticeClient.h) 从启动器侧创建进程。它们不会自动获得只传给 ChatGPT 的变量。 |
+
+### 不开 TUN 时如何选
+
+当前启动器退出后不会继续转发流量。桌面端随时可以创建新进程。已经直连的流量不会自动进入 Clash。[Mihomo 入站](https://wiki.metacubex.one/en/config/inbound/)决定哪些流量进内核，[进程规则](https://wiki.metacubex.one/en/config/rules/)只对已进入内核的连接选出口。单独加 `PROCESS-NAME` 规则无法截获这些直连。
+
+| 方案 | 条件和代价 | 可承诺的范围 |
+| --- | --- | --- |
+| 保留当前启动方式 | 启动器用完即退，沿用现有代理客户端 | 能使用启动参数或环境变量的请求。独立程序仍可能直连。 |
+| 已有按应用转发能力的网络工具 | 让现有工具识别程序及其子进程，把外连交给代理。不增加启动器后台任务。 | 对被识别的连接生效。是否覆盖 UDP、IPv6 和 DNS 需单测。 |
+| 额外的按程序转发工具 | 例如 [ProxiFyre](https://github.com/wiresock/proxifyre) 需要 Windows Packet Filter 驱动和运行中的转发引擎。可在使用应用期间运行引擎。 | 支持按应用转发 TCP 和 UDP 到 SOCKS5。会多一个运行中的组件。当前项目没有安装或集成它。 |
+| 在已有网关上按设备转发 | 需要能管理网关，由网关处理外连。本机可保持原设置。 | 网关通常无法识别 Windows 进程，可能同时影响其他应用。 |
+| 自建 Windows 过滤和转发层 | [WFP 连接重定向](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection) 需要驱动参与，还要有能识别原目标并转发的组件。 | 单纯改目的端口不会生成 HTTP CONNECT 或 SOCKS5 握手。驱动签名、部署、更新和故障恢复均超出当前轻量启动器的职责。 |
+
+**如果已有合适的转发引擎**，先用以下范围做隔离实验。这里只描述候选规则，尚未在本机安装驱动验证。
+
+1. 在引擎启动后再打开 ChatGPT。使用代理软件实际提供的本机 SOCKS5 或[混合端口](https://wiki.metacubex.one/en/config/inbound/port/)。保持回环通信直连，排除代理内核、转发引擎和本地控制通道，避免循环。
+2. 核对当前安装路径后匹配 `ChatGPT.exe`、`codex.exe`、`Skydive.exe`、`ChatGPT Meetings.exe`。不能只匹配短暂运行的启动器。包更新后重新核对路径。
+3. 若支持[子进程规则](https://github.com/wiresock/proxifyre/blob/main/docs/configuration.md)，只纳入符合用途的后代。Meetings 的 Python 辅助进程可以先于原生程序启动，匹配原生程序的子进程无法覆盖它。只按 `python.exe`、`node.exe` 或 `cmd.exe` 全局匹配会影响无关程序。整棵 Codex 进程树也可能包含用户命令。
+4. 同时核对 IPv4、IPv6、TCP、UDP 和 DNS。Windows 的共享 DNS 服务可能代应用查询。ProxiFyre 默认让常规 DNS 直连，全局 DNS 规则可能影响其他应用。其项目还列出了 IPv6 分片等例外。
+5. 若要求断开代理时也不允许直连，需要另行验证拦截策略。分别测试转发程序退出、代理不可达、程序升级、进程归属识别失败和网络切换。只能证明常规请求走代理时，不承诺所有流量都受控。
+
+### 复测与维护
+
+- 记录启动器、桌面包、插件版本以及启动方式。先分别检查代理内核和 Windows 路由。界面保存的开关与内核运行状态可能不同。
+- 对照三种条件。第一组只开启动器代理。第二组在隔离的 Windows 环境里只用系统代理，排除遗留的 `.env` 和进程环境变量。第三组保留第一组设置并开启 TUN。不要自动切换用户的网络。
+- 每组从新请求开始。依次检查主页面、文件、持续的 WebSocket、已有云端对话、Skydive、Meetings 和实际通话。组件停止重试时，先保存工作再重新打开。对比相同组件与同一目标。
+- 用进程号和创建时间核对进程树，防止误认复用的进程号。按时间、协议、源地址和源端口匹配代理记录。确认入口、目标、出口和双向字节。隧道路由、代理端口、连接状态单独使用都可能误判。
+- HTTPS 探测只验证握手和响应。401、403 或 404 可以说明已收到 HTTP 回复，不能证明业务成功。代理返回 `DIRECT`、没有返回数据和应用认证失败要分开记录。
+- SOCKS5 的 [UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7) 成功仅代表代理接受了关联。用标准 [STUN](https://developers.cloudflare.com/realtime/turn/) 请求核对事务号和回包，再单测真实媒体。普通 DNS 的 UDP 探测也可能受单独规则影响。不要据此把某个节点或所有 UDP 判为永久不可用。
+- 复测时更新[中文](proxy-coverage.md)、[英文](proxy-coverage.en.md)和[日文](proxy-coverage.ja.md)明细。只保留可复用结论，区分实测、实现支持和未验证。不要提交个人配置、请求正文、进程完整参数或抓包文件。
+
 ## 失败记录
 
 目标是让用户排查反复发生的错误。启动器仍然只把失败摘要交给通知程序，创建进程后立即退出。启动器不读日志开关，不打开日志文件。没有新增常驻进程或后台线程。

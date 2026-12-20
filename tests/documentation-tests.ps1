@@ -5,7 +5,7 @@ if (!$ProjectRoot) { $ProjectRoot = Split-Path $PSScriptRoot }
 $ProjectRoot = [IO.Path]::GetFullPath($ProjectRoot)
 $suffixes = @('', '.en', '.ja')
 $localeTags = @('zh-CN', 'en-US', 'ja-JP')
-$groups = @('README', 'docs/translating', 'docs/taskbar-repair', 'docs/release-upload', 'assets/README')
+$groups = @('README', 'docs/translating', 'docs/taskbar-repair', 'docs/proxy-coverage', 'docs/release-upload', 'assets/README')
 $releaseTag = 'v' + (ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $ProjectRoot 'frontend/package.json')))).version
 $sources = @(& (Join-Path $ProjectRoot 'tools/release-sources.ps1') -ProjectRoot $ProjectRoot)
 $rootPrefix = $ProjectRoot.TrimEnd('\') + '\'
@@ -60,6 +60,17 @@ foreach ($group in $groups) {
             if ($keys -cnotcontains 'notice') { throw "Missing notification key prefix: $name" }
             if ($suffix -eq '') { $baseKeys = $keys -join ',' }
             elseif (($keys -join ',') -cne $baseKeys) { throw "Translated key prefixes differ: $name" }
+        }
+        if ($group -eq 'docs/proxy-coverage') {
+            # Keep the three comparison columns, program names, endpoints and tested versions in sync.
+            $rows = [regex]::Matches($text, '(?m)^\|(?:[^|\r\n]+\|){4}\r?$').Count
+            $terms = @([regex]::Matches($text, '`[^`\r\n]+`|\b\d+(?:\.\d+){2,3}\b') |
+                ForEach-Object Value | Sort-Object)
+            if ($rows -lt 3 -or $terms.Count -eq 0) { throw "Missing proxy comparison: $name" }
+            if ($suffix -eq '') { $baseRows = $rows; $baseTerms = $terms -join ',' }
+            elseif ($rows -ne $baseRows -or ($terms -join ',') -cne $baseTerms) {
+                throw "Translated proxy coverage differs: $name"
+            }
         }
         if ($group -eq 'README') {
             $tag = $localeTags[[Array]::IndexOf($suffixes, $suffix)]
