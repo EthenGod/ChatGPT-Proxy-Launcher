@@ -86,6 +86,27 @@ ProxiFyre 拿到的是程序发起连接时使用的地址。其 [SOCKS5 请求]
 - **开销**　[过滤器](https://github.com/wiresock/proxifyre/blob/v2.11.0/netlib/src/ndisapi/queued_multi_interface_packet_filter.h#L659-L668)启动时预分配 16 组缓冲区，每组 512 个。按[每帧 1514 字节](https://github.com/wiresock/ndisapi/blob/fc03ee7b42775cf3b109edd71d291fde0577c8ae/include/Common.h#L93-L97)算，单是帧数据容量约 11.8 MiB。还需工作线程、进程表和连接缓冲。这是源码估算。实际 CPU、工作集、延迟和对无关流量的影响需要在相同负载下与现有代理和 TUN 比较。
 - **部署与回退**　[安装器](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/installer.md)涉及 Windows Packet Filter、服务和两条程序级入站防火墙规则。上游自有安装包未签名。安装前应核对来源和校验值。升级后检查服务是否重新启动。卸载仍会保留驱动、配置和日志。不要自动删除其他应用也在使用的驱动。
 
+### 按程序代理的替代方案
+
+优先验证现成工具能否把原始域名交给代理。保留 ChatGPT 主窗口和云端 Codex 的现有代理路径。只为 Skydive 和 Meetings 的独立请求增加转发。以下工具未安装到实机。
+
+| 方案 | 适用条件 | 仍需核对 |
+| --- | --- | --- |
+| [ProxyBridge Windows 4.4.0](https://github.com/InterceptSuite/ProxyBridge/releases/tag/v4.4.0_Windows) | 需要按应用选择 TCP 和 UDP，允许使用 WinDivert。开启 [Let proxy resolve DNS](https://proxybridge.interceptsuite.com/docs/windows-proxy-servers/) 后，可以把已识别的域名交给 SOCKS5。 | 只查到 IP 时仍会提交 IP。普通版使用后台服务，[命令行版](https://proxybridge.interceptsuite.com/docs/windows-cli/)需要管理员权限并保持运行。外部 UDP 回包仍取决于出口。 |
+| [Proxifier](https://www.proxifier.com/docs/win-v4/dns.html) | 优先解决 HTTPS，可限定要通过代理解析的域名。 | 远端解析使用本机占位 IP，按实际 IP 匹配的规则会受影响。[Windows 产品说明](https://www.proxifier.com/features.html)列出的是 TCP 连接。 |
+| [NetDetour](https://www.netdetour.com/) | 需要代理端解析和按应用设置规则。 | [不支持 UDP 代理](https://www.netdetour.com/support/kb/is-udp-proxying-planned/)。禁止 UDP 只有在应用能回退到 TCP 时才有用。 |
+
+**ProxyBridge 的限制**　Windows 版从普通 DNS 应答学习域名。[IPv4 缓存](https://github.com/InterceptSuite/ProxyBridge/blob/v4.4.0_Windows/Windows/src/pb_dns.c#L13-L69)按 IP 查找。[转发代码](https://github.com/InterceptSuite/ProxyBridge/blob/v4.4.0_Windows/Windows/src/pb_relay.c#L288-L304)在缓存未命中时改用 IP。隔离编译缓存函数，用合成地址验证了空缓存、正常命中、同 IP 两个域名和过期四种情况。共用 IP 时只保留后写入的名称。缓存没有看到原始查询、应用使用加密 DNS 或多个域名共用地址时，不能保证还原正确目标。
+
+复测前述三个公开目标。两轮分别交给 SOCKS5 域名时，TLS 校验通过 2/3、3/3。使用本机 IPv4 时两轮均为 0/3。第二轮改用独立解析得到的 IPv4 时通过 3/3。域名路径仍有一次握手中断。真实应用需分别在代理先启动、应用先启动、系统 DNS 已有缓存时测试。
+
+### ProxiFyre 定制边界
+
+1. **先核对进程。** 当前 Meetings 插件内有三份同名程序，包含两个路径不同的 x64 文件。核对实际运行路径、架构和版本，更新后重新发现。不要靠文件名或全局匹配 Python、Node。隔离调用 [2.11.0 的匹配函数](https://github.com/wiresock/proxifyre/blob/v2.11.0/netlib/src/proxy/app_match_pattern.h#L347-L364)时，裸文件名也匹配了追加文件扩展名的样例。用限定目录和版本段的完整路径模式可排除该样例。
+2. **只做独立组件。** 保留上游驱动接口、原生转发核心、权限隔离和停机清理。先复用现有引擎与配置文件。只在确认托管层有明显开销后，才评估用独立的原生服务替换托管外壳。移除图形界面不会消除驱动、转发线程和缓存开销。分发前单独核对[上游许可](https://github.com/wiresock/proxifyre/blob/v2.11.0/LICENSE)和驱动条款。
+3. **先做小范围验证。** 初期仅验证所选程序的 HTTPS。保留证书校验，先核对代理能否识别目标。不要自动修改共享 DNS、代理内核或 hosts。不能把启动后的附加程序当作前置代理，第一批请求可能已经发出。
+4. **优化有条件。** [缓冲池对照](performance-review.md#按需分配代理缓冲区)支持继续测试按需增长和空闲回收。真实驱动的吞吐、延迟、丢包和无关程序开销仍未测量。仅在现成方案不满足要求、且实测收益明确后再维护独立分支。
+
 ### 固定域名转发
 
 目标是让不读代理设置的客户端也能访问已知的 HTTPS 目标。复用已有 Mihomo 的 [tunnel 监听器](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)，无需虚拟网卡或新的常驻进程。它按端口转发原始 TCP 数据。客户端仍用原域名发送 TLS 握手并校验证书。无需安装证书。
