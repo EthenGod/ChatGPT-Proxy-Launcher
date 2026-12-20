@@ -44,6 +44,10 @@ Testing covered Windows x64, launcher 1.3.0, desktop package 26.1215.5372.0 and 
 - In a simulation of Meetings Python requests, setting `HTTPS_PROXY` to an `http://` proxy address enabled access to HTTPS sites. With only `ALL_PROXY` set, connections went directly to the destination. The current plugin filters these variables when starting the native app.
 - With TUN and the Windows proxy off, a test client reached the ChatGPT website through either an explicit HTTP or SOCKS5 proxy. SOCKS5 accepted UDP forwarding, but the STUN and DNS probes received no replies. The cause is unknown.
 
+## What if forwarding by application still fails?
+
+Tools such as ProxiFyre can pass a locally resolved IP address to the proxy. In a test, handing the proxy a domain name produced a response, but using the locally resolved IP failed. Even if a rule matches, check name resolution and return traffic. ProxiFyre DNS forwarding affects other programs. See the [test results and limitations in Chinese](launcher-review.md#proxifyre-按程序转发评估). The launcher does not install or enable this tool.
+
 ## What can be forwarded without a driver?
 
 If you already use Mihomo, it can listen on a separate local address for each destination and reach the original domain through a proxy. This [fixed port forwarding](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/) requires no TUN, Windows proxy or additional background program. The launcher does not configure it automatically.

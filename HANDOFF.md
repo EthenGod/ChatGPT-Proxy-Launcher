@@ -211,6 +211,7 @@
 - 按应用 ID 启动时，Windows 返回处理激活请求的进程 ID。用同一个只读句柄核对创建时间和应用 ID。只有确认本次新建主进程才派发附加程序。已激活但无法确认新建时，普通启动返回成功，显式链式调用返回 50 和 `processCreated=false`。不要因链式调用失败而再次启动 ChatGPT。
 - Skydive 能打开后还要单独检查联网。桌面端可另起 `Skydive.exe`。Meetings 的 Windows 启动逻辑会过滤传给原生程序的代理变量，Python 辅助程序另选代理。排查时按进程和端口核对新连接。切换 TUN 后旧窗口可能已停止重试。HTTPS、UDP 和实际通话分开验证。更新插件或启动方式时同步[代理覆盖明细](docs/proxy-coverage.md)，方法见[代理路径与验证](docs/launcher-review.md#代理路径与验证)。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
+- [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 
 ## 启动失败通知
 

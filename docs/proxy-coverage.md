@@ -44,6 +44,10 @@
 - 模拟 Meetings 的 Python 请求时，把 `HTTPS_PROXY` 设为 `http://` 开头的代理地址可以访问 HTTPS 网站。只设 `ALL_PROXY` 时仍然直连。当前插件启动原生程序时会过滤这些变量。
 - 在关闭 TUN 和系统代理时，测试程序指定 HTTP 或 SOCKS5 代理都能访问 ChatGPT 网站。SOCKS5 接受了 UDP 转发请求，但测试的 STUN 和 DNS 报文都没有收到回包。原因尚未定位。
 
+## 按程序转发后仍然连不上
+
+ProxiFyre 等工具可能把本机解析出来的 IP 交给代理。测试时，把域名交给代理能收到响应，改用本机解析的 IP 后却连接失败。代理软件显示命中规则时，还要检查域名解析和回包。ProxiFyre 的 DNS 转发会影响其他程序，建议先看[测试结果和使用限制](launcher-review.md#proxifyre-按程序转发评估)。启动器没有安装或启用该工具。
+
 ## 不安装驱动，能转发哪些请求
 
 已有 Mihomo 时，可以让它在本机为每个目标分别监听一个地址，再通过代理访问原域名。这种[固定端口转发](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)不需要 TUN、系统代理或额外常驻程序。启动器不会自动配置它。

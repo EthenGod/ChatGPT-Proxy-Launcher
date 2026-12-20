@@ -58,6 +58,34 @@
 4. 同时核对 IPv4、IPv6、TCP、UDP 和 DNS。Windows 的共享 DNS 服务可能代应用查询。ProxiFyre 默认让常规 DNS 直连，全局 DNS 规则可能影响其他应用。其项目还列出了 IPv6 分片等例外。
 5. 若要求断开代理时也不允许直连，需要另行验证拦截策略。分别测试转发程序退出、代理不可达、程序升级、进程归属识别失败和网络切换。只能证明常规请求走代理时，不承诺所有流量都受控。
 
+### ProxiFyre 按程序转发评估
+
+**结论**　可做独立的 HTTPS 兼容性试验。暂不把驱动或服务并入启动器，也不承诺会议媒体可用。依据为 [ProxiFyre 2.11.0](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0) 的源码和 Mihomo 1.19.35 的隔离对照。未安装 ProxiFyre，未验证驱动能否匹配真实应用。
+
+#### 为什么要同时测域名和 IP
+
+ProxiFyre 拿到的是程序发起连接时使用的地址。其 [SOCKS5 请求](https://github.com/wiresock/proxifyre/blob/v2.11.0/netlib/src/proxy/socks5_tcp_proxy_socket.h#L1061-L1078)填写 IPv4 或 IPv6 地址。若本机解析到不可用的地址，进程规则命中了也可能连不上。只用远端解析的 SOCKS5 测试会漏掉这类问题。
+
+关闭 TUN 和系统代理。用同一个测试客户端向 `chatgpt.com`、`ab.chatgpt.com` 和 `codex-cloud-backend.chatgpt.com` 发出不带凭据的 HTTPS HEAD 请求。保留原域名、TLS 证书校验和代理出口。按本地端口核对代理记录。
+
+| 对照条件 | 通过 TLS 校验的目标 |
+| --- | --- |
+| 把域名交给 SOCKS5 | 3/3 |
+| 把本机解析出的 IPv4 交给 SOCKS5 | 0/3，已进入代理，握手失败 |
+| 改用经代理查询的公共 DNS 返回的 IPv4 | 3/3 |
+| 本机 IPv4 先经隔离的 Mihomo 转发，关闭域名识别 | 0/3 |
+| 只开启 TLS 域名识别并用识别结果连接目标 | 两轮均为 3/3 |
+
+成功组依次收到 200、403 和 401。只说明能收到服务响应。解析结果不同有多种原因，不能据此判断 DNS 被篡改。Mihomo 的[域名识别](https://wiki.metacubex.one/en/config/sniff/)使用 `parse-pure-ip` 和 `override-destination`，测试仅限 TCP 443 的 TLS 握手。没有解密正文。应用在解析阶段就失败、握手中无法识别目标域名或使用其他协议时，这项办法不保证有效。共享内核开启该选项还可能改变其他应用的目标或分流。
+
+#### 集成前需要解决的问题
+
+- **范围**　先匹配经过核对的 Skydive 和 Meetings 原生程序路径。保留主窗口和云端 Codex 已有的代理路径。排除代理内核和转发程序，避免循环。单独核对辅助进程。启用子进程继承会增加进程跟踪，服务重启后还可能丢失已经退出的祖先进程。见[规则、进程继承和例外](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/configuration.md#child-processes)。
+- **DNS 和 UDP**　[DNS 转发](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/configuration.md#dns-routing)默认直连。启用后会转发捕获到的所有普通 53 端口查询，无法只限定两个应用。本机 UDP 回环校验通过。代理接受关联后，STUN 和 DNS 测试均记录到上传，没有有效回包。应先核对出口，避免直接开启全机 DNS 转发。IPv6 和真实通话另测。
+- **直连风险**　没有匹配规则时仍可能直连。上游有[短生命周期 UDP 套接字绕过规则的报告](https://github.com/wiresock/proxifyre/issues/193)。实测时要区分代理不可达、引擎停止、程序升级和进程识别失败。需要禁止直连时，必须另外验证阻断策略。
+- **开销**　[过滤器](https://github.com/wiresock/proxifyre/blob/v2.11.0/netlib/src/ndisapi/queued_multi_interface_packet_filter.h#L659-L668)启动时预分配 16 组缓冲区，每组 512 个。按[每帧 1514 字节](https://github.com/wiresock/ndisapi/blob/fc03ee7b42775cf3b109edd71d291fde0577c8ae/include/Common.h#L93-L97)算，单是帧数据容量约 11.8 MiB。还需工作线程、进程表和连接缓冲。这是源码估算。实际 CPU、工作集、延迟和对无关流量的影响需要在相同负载下与现有代理和 TUN 比较。
+- **部署与回退**　[安装器](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/installer.md)涉及 Windows Packet Filter、服务和两条程序级入站防火墙规则。上游自有安装包未签名。安装前应核对来源和校验值。升级后检查服务是否重新启动。卸载仍会保留驱动、配置和日志。不要自动删除其他应用也在使用的驱动。
+
 ### 固定域名转发
 
 目标是让不读代理设置的客户端也能访问已知的 HTTPS 目标。复用已有 Mihomo 的 [tunnel 监听器](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)，无需虚拟网卡或新的常驻进程。它按端口转发原始 TCP 数据。客户端仍用原域名发送 TLS 握手并校验证书。无需安装证书。
