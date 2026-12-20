@@ -41,7 +41,8 @@ Testing covered Windows x64, launcher 1.3.0, desktop package 26.1215.5372.0 and 
 ### What the tests showed
 
 - The main window and Codex received data through the proxy, including connections to `ws.chatgpt.com`, `files.openai.com` and `codex-cloud-backend.chatgpt.com`. Skydive timed out connecting directly to `chatgpt.com` and `ab.chatgpt.com`. Both destinations responded after Skydive reopened with TUN on.
-- In a simulation of Meetings Python requests, setting `HTTPS_PROXY` to an `http://` proxy address enabled access to HTTPS sites. With only `ALL_PROXY` set, connections went directly to the destination. The current plugin filters these variables when starting the native app.
+- In an isolated test, the Meetings Python connection pool reached the public ChatGPT website through the proxy when `HTTPS_PROXY` pointed to an `http://` address. With only `ALL_PROXY` set, it connected directly. The plugin filters these variables when starting the native app.
+- In a separate test with per-app forwarding, Skydive loaded. Meetings showed the calendar connection status but could not create notes. The launcher does not include this forwarding feature. See the [test details in Chinese](launcher-review.md#不开-tun-的分项验证).
 - With TUN and the Windows proxy off, a test client reached the ChatGPT website through either an explicit HTTP or SOCKS5 proxy. SOCKS5 accepted UDP forwarding, but the STUN and DNS probes received no replies. The cause is unknown.
 
 ## What if forwarding by application still fails?

@@ -41,7 +41,8 @@
 ### 这次测到了什么
 
 - 主窗口和 Codex 有经代理返回数据的连接，包括 `ws.chatgpt.com`、`files.openai.com` 和 `codex-cloud-backend.chatgpt.com`。Skydive 直连 `chatgpt.com` 和 `ab.chatgpt.com` 时超时。开启 TUN 后重开 Skydive，两个目标都收到了返回。
-- 模拟 Meetings 的 Python 请求时，把 `HTTPS_PROXY` 设为 `http://` 开头的代理地址可以访问 HTTPS 网站。只设 `ALL_PROXY` 时仍然直连。当前插件启动原生程序时会过滤这些变量。
+- 在隔离测试中，给 Meetings 的 Python 连接池传入以 `http://` 开头的 `HTTPS_PROXY` 后，能经代理访问 ChatGPT 公开网页。只设 `ALL_PROXY` 时仍然直连。插件启动原生程序时会过滤这些变量。
+- 单独测试按程序转发后，Skydive 能加载。Meetings 能显示日历连接状态，但仍无法新建笔记。启动器没有内置这项转发。详见[分项验证](launcher-review.md#不开-tun-的分项验证)。
 - 在关闭 TUN 和系统代理时，测试程序指定 HTTP 或 SOCKS5 代理都能访问 ChatGPT 网站。SOCKS5 接受了 UDP 转发请求，但测试的 STUN 和 DNS 报文都没有收到回包。原因尚未定位。
 
 ## 按程序转发后仍然连不上

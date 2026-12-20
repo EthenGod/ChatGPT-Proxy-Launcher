@@ -37,6 +37,37 @@
 | Meetings 辅助进程 | 观察到的调用链包含 Codex、Node、Python 和原生程序。插件清单没有明确请求代理变量。`scripts/meetings_api_client_transport.py` 的 HTTPS 连接池使用 [Python 的代理发现](https://docs.python.org/3/library/urllib.request.html#urllib.request.getproxies)。未命中绕过规则时，该路径只接受 `http://` 代理端点，通过 CONNECT 访问 HTTPS 目标。只给 `ALL_PROXY`、使用 `https://` 或 `socks5://` 端点都不能代替该路径需要的 HTTP 代理。 |
 | 附加程序和通知 | [StartupApps.cpp](../src/StartupApps.cpp)、[CompanionRunner.cpp](../src/CompanionRunner.cpp) 和 [NoticeClient.h](../src/NoticeClient.h) 从启动器侧创建进程。它们不会自动获得只传给 ChatGPT 的变量。 |
 
+### 不开 TUN 的分项验证
+
+目标是找出只传启动参数和环境变量就能解决的部分。以下对照关闭了 TUN 和系统代理。没有修改桌面包、在用插件或登录设置。测试程序按需退出。
+
+**本地 stdio MCP**　用 Codex CLI 0.179.0-alpha.5.1 的 `app-server` 和独立的空 `CODEX_HOME` 启动测试服务器。通过初始化和工具列表触发请求。每组使用不同的回环目标端口，记录代理实际收到的请求。对照 [Codex MCP 配置](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 的 `env_vars`。远程 HTTP MCP 不在此试验内。
+
+| 子进程 | 显式传入的变量 | 回环代理收到的请求 |
+| --- | --- | --- |
+| Python urllib | 不传，或只传 `ALL_PROXY` | 两组均无 |
+| Python urllib | 只传 `HTTP_PROXY` 或只传 `HTTPS_PROXY` | 分别收到 HTTP 请求和 HTTPS 的 CONNECT |
+| Python urllib | 同时传上面两项 | 两种请求都收到 |
+| Node 24.22.1 fetch | 只传 `HTTPS_PROXY` | 无 |
+| Node 24.22.1 fetch | 再传 `NODE_USE_ENV_PROXY=1` | 收到 CONNECT |
+| Python 和 Node | 分别加匹配目标的 `NO_PROXY` | 两组均绕过代理 |
+
+另开隔离 MCP，分别用 Python、Node 和 Meetings 原版 `_PooledHTTPSOpener._new_connection` 访问 `https://chatgpt.com/`。只发匿名 HEAD。三组均返回 200，均按本地源端口核对了代理出口和双向流量。没有加载会议记录。只有自己控制的服务才适合按需显式传入变量。不要把含凭据的地址写进清单。
+
+**Meetings 原生程序**　正式插件的安装注册和运行中副本校验通过。原版 `windows_companion_environment` 过滤了表中五个变量。把它生成的环境交给 curl 子进程时，回环模拟站点直接收到 TLS 握手。仅在测试环境补入 `HTTPS_PROXY` 后，回环代理收到 CONNECT。这个对照只验证了环境传递。curl 也能使用 `ALL_PROXY`，不能据此推断 Meetings 的客户端行为。
+
+空的 Codex 主目录没有独立的已验证运行副本。指向原插件时，原路径又不属于这个空目录的插件缓存。注册函数可能按本地源码处理并提前返回。先验证缓存归属，再检查注册和活动版本。为避免复用在用实例，未在此条件下另启原生程序。它是否采用手动传入的代理仍待独立环境验证。
+
+**实时通信**　用 Electron 47.0.0-nightly.20261112 做隔离对照。它与桌面包的 Chromium 同属 159.0.8154 分支，桌面包另有定制。只创建数据通道，不申请音视频权限。
+
+- 默认、传入 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 和单独关闭 QUIC 三组，读取的策略均为 `default`，均产生 UDP 候选地址。通过 [WebContents API](https://www.electronjs.org/docs/latest/api/web-contents/#contentssetwebrtciphandlingpolicypolicy) 设置策略后，读回值改变，未产生本地 UDP 候选地址。启动器不能替桌面应用调用这个内部接口。
+- 配置回环 HTTP 代理后，模拟的 TURN TLS 目标触发了到 443 端口的 CONNECT。代理仅记录请求并拒绝连接。没有验证 TURN 分配或媒体。回环 STUN 接收器在各组都没有收到包，不用该指标判断 UDP 是否被禁用。
+- 另用本地 HTTPS 目标强制尝试 QUIC。默认组收到 UDP 包。传 `--disable-quic` 后只收到 TCP 连接尝试。这个开关不能替代 WebRTC 策略。[ChatGPT Voice 的网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)提到 TCP 443 回退。实际语音、共享和 Skydive RTC 仍需独立验证。
+
+**Skydive**　从正常入口重新打开后，用有限查询权限核对进程包系列名。采样到两个目标的 TCP 443 直连处于 `SYN_SENT`，没有匹配的代理请求。界面停在连接中并提示无法加载已保存的任务。包身份正确也可能发生这种情况。当前 `launchSkydive` 调用只提供别名、管道标识和预期映像。没有替换原生激活链，也没有单独给子进程传变量。无法据此判断它在显式收到变量后会如何处理。
+
+**对照已有的独立转发试验**　复用已运行的 WinDivert，按进程核验后把指定 HTTPS 域名交给 SOCKS5。Skydive 收到回包，窗口可用。Meetings 原生程序有回包时，列表进程仍可能直连。单独覆盖已核验的辅助进程后能显示日历状态，但笔记可用性检查仍失败。插件的 `meetings_rpc.py` 在本地调度器拒收请求时也会返回 `-32000 Server busy`。这条错误不能单独定位网络故障。此试验需要临时管理员转发进程，未并入启动器。
+
 ### 不开 TUN 时如何选
 
 当前启动器退出后不会继续转发流量。桌面端随时可以创建新进程。已经直连的流量不会自动进入 Clash。[Mihomo 入站](https://wiki.metacubex.one/en/config/inbound/)决定哪些流量进内核，[进程规则](https://wiki.metacubex.one/en/config/rules/)只对已进入内核的连接选出口。单独加 `PROCESS-NAME` 规则无法截获这些直连。
@@ -50,7 +81,7 @@
 | 在已有网关上按设备转发 | 需要能管理网关，由网关处理外连。本机可保持原设置。 | 网关通常无法识别 Windows 进程，可能同时影响其他应用。 |
 | 自建 Windows 过滤和转发层 | [WFP 连接重定向](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection) 需要驱动参与，还要有能识别原目标并转发的组件。 | 单纯改目的端口不会生成 HTTP CONNECT 或 SOCKS5 握手。驱动签名、部署、更新和故障恢复均超出当前轻量启动器的职责。 |
 
-**如果已有合适的转发引擎**，先用以下范围做隔离实验。这里只描述候选规则，尚未在本机安装驱动验证。
+**如果已有合适的转发引擎**，先用以下范围做隔离实验。独立试验只覆盖指定的 HTTPS 连接，未验证以下所有规则。
 
 1. 在引擎启动后再打开 ChatGPT。使用代理软件实际提供的本机 SOCKS5 或[混合端口](https://wiki.metacubex.one/en/config/inbound/port/)。保持回环通信直连，排除代理内核、转发引擎和本地控制通道，避免循环。
 2. 核对当前安装路径后匹配 `ChatGPT.exe`、`codex.exe`、`Skydive.exe`、`ChatGPT Meetings.exe`。不能只匹配短暂运行的启动器。包更新后重新核对路径。

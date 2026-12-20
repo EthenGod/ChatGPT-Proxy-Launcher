@@ -209,7 +209,8 @@
 - ChatGPT 主应用和 Skydive 可以共用同一个 EXE。只看路径无法区分入口。主应用用 `!App`。别名不可用时默认 `stop`，不换入口也不派发附加程序。`app-id` 通过 Windows 激活，不能指定工作目录或单独传入云端 Codex 代理环境。`direct` 直接运行包内 EXE。1.3.0 默认按应用 ID 激活，一般没有写参数。旧快捷方式缺少备用参数时随新版默认值改变。非默认设置以 `--launcher-fallback=…` 保存在管理快捷方式中，和云端代理开关一起在解析 ChatGPT 参数前取走。
 - 在实际用户账号下运行 `work\launcher-tests.exe --check-installed-alias`，只读检查主应用别名。`--launcher-check` 只检查路径和参数。两者都不能证明现有进程有包身份。完整验收见 [Skydive 与程序包身份](docs/launcher-review.md#skydive-与程序包身份)。
 - 按应用 ID 启动时，Windows 返回处理激活请求的进程 ID。用同一个只读句柄核对创建时间和应用 ID。只有确认本次新建主进程才派发附加程序。已激活但无法确认新建时，普通启动返回成功，显式链式调用返回 50 和 `processCreated=false`。不要因链式调用失败而再次启动 ChatGPT。
-- Skydive 能打开后还要单独检查联网。桌面端可另起 `Skydive.exe`。Meetings 的 Windows 启动逻辑会过滤传给原生程序的代理变量，Python 辅助程序另选代理。排查时按进程和端口核对新连接。切换 TUN 后旧窗口可能已停止重试。HTTPS、UDP 和实际通话分开验证。更新插件或启动方式时同步[代理覆盖明细](docs/proxy-coverage.md)，方法见[代理路径与验证](docs/launcher-review.md#代理路径与验证)。
+- Skydive 能打开后还要单独检查联网。普通进程路径可能为空。用有限查询权限核对包系列名，再按进程和端口核对新连接。切换 TUN 后旧窗口可能已停止重试。HTTPS、UDP 和实际通话分开验证。更新插件或启动方式时同步[代理覆盖明细](docs/proxy-coverage.md)。
+- Meetings 的 Python 连接池与原生程序各自选代理。测 stdio MCP 要核对实际 CONNECT。换用空 `CODEX_HOME` 后先确认插件缓存归属。注册检查对缓存外路径可能提前返回，不能算通过了正式校验。详见[不开 TUN 的分项验证](docs/launcher-review.md#不开-tun-的分项验证)。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 - [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 - [替代工具评估](docs/launcher-review.md#按程序代理的替代方案)要覆盖冷缓存和共享 IP。Meetings 插件存在同名多路径程序，按实际运行路径核对。[缓冲池试验](docs/performance-review.md#按需分配代理缓冲区)需分开看私有提交量和工作集，连续突发期间不要反复缩容。
