@@ -2,6 +2,7 @@
 #include "CodexEnv.h"
 #include "Localization.h"
 #include <algorithm>
+#include <string_view>
 
 namespace setup {
 namespace {
@@ -12,7 +13,9 @@ Result Fail(DWORD code, const std::wstring& what) {
 
 Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, std::vector<BYTE>& output) {
     // Preserve unrelated bytes, comments, BOM and line endings. Never parse or expose secrets.
-    if (source.size() > 1024 * 1024 || std::find(source.begin(), source.end(), 0) != source.end()
+    constexpr size_t maxBytes = 1024 * 1024;
+    if (source.size() > maxBytes) return Fail(ERROR_FILE_TOO_LARGE, l10n::Text("error.env.encoding"));
+    if (std::find(source.begin(), source.end(), 0) != source.end()
         || (!source.empty() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
             reinterpret_cast<const char*>(source.data()), static_cast<int>(source.size()), nullptr, 0)))
         return Fail(ERROR_INVALID_DATA, l10n::Text("error.env.encoding"));
@@ -29,11 +32,13 @@ Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, st
     std::string url(static_cast<size_t>(count), '\0');
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, address.c_str(), -1, &url[0], count, nullptr, nullptr);
     url.pop_back();
-    const char* keys[] = {"all_proxy", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"};
+    constexpr std::string_view keys[] = {"all_proxy", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"};
     bool found[4]{};
-    const std::string input(source.begin(), source.end());
+    const std::string_view input(source.empty() ? "" : reinterpret_cast<const char*>(source.data()), source.size());
     const size_t bom = input.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
-    std::string result = input.substr(0, bom);
+    std::string result;
+    result.reserve(input.size());
+    result += input.substr(0, bom);
     const std::string newline = input.find('\n') != std::string::npos && input.find("\r\n") == std::string::npos ? "\n" : "\r\n";
     char quote = 0;
     for (size_t start = bom; start < input.size();) {
@@ -41,8 +46,8 @@ Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, st
         const size_t next = eol == std::string::npos ? input.size() : eol + 1;
         size_t end = eol == std::string::npos ? input.size() : eol;
         if (end > start && input[end - 1] == '\r') --end;
-        const std::string line = input.substr(start, end - start);
-        const std::string ending = input.substr(end, next - end);
+        const auto line = input.substr(start, end - start);
+        const auto ending = input.substr(end, next - end);
         size_t keyStart = line.find_first_not_of(" \t");
         if (keyStart != std::string::npos && line.compare(keyStart, 6, "export") == 0
             && keyStart + 6 < line.size() && (line[keyStart + 6] == ' ' || line[keyStart + 6] == '\t'))
@@ -51,11 +56,11 @@ Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, st
         int match = -1, exact = -1;
         if (!quote && keyStart != std::string::npos && line[keyStart] != '#' && equals != std::string::npos) {
             const size_t last = line.find_last_not_of(" \t", equals - 1);
-            const std::string key = last == std::string::npos ? "" : line.substr(keyStart, last + 1 - keyStart);
+            const auto key = last == std::string::npos ? std::string_view{} : line.substr(keyStart, last + 1 - keyStart);
             for (int i = 0; i < 4; ++i) {
                 // Windows environment names ignore case. Update existing aliases too,
                 // while still ensuring all four requested spellings are present.
-                if (_stricmp(key.c_str(), keys[i]) == 0) match = i;
+                if (key.size() == keys[i].size() && _strnicmp(key.data(), keys[i].data(), key.size()) == 0) match = i;
                 if (key == keys[i]) exact = i;
             }
         }
@@ -80,21 +85,27 @@ Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, st
         }
         if (match >= 0) {
             if (quote) return Fail(ERROR_INVALID_DATA, l10n::Text("error.env.multiline"));
-            result += line.substr(0, equals + 1) + url;
+            result += line.substr(0, equals + 1);
+            result += url;
             if (commentStart != std::string::npos) {
                 if (line[commentStart] == '#') result += ' ';
                 result += line.substr(commentStart);
             }
             result += ending;
             if (exact >= 0) found[exact] = true;
-        } else result += line + ending;
+        } else result += input.substr(start, next - start);
+        if (result.size() > maxBytes) return Fail(ERROR_FILE_TOO_LARGE, l10n::Text("error.env.encoding"));
         start = next;
     }
     if (quote) return Fail(ERROR_INVALID_DATA, l10n::Text("error.env.quote"));
     for (int i = 0; i < 4; ++i) if (!found[i]) {
         if (result.size() > bom && result.back() != '\n') result += newline;
-        result += std::string(keys[i]) + "=" + url + newline;
+        result += keys[i];
+        result += '=';
+        result += url;
+        result += newline;
     }
+    if (result.size() > maxBytes) return Fail(ERROR_FILE_TOO_LARGE, l10n::Text("error.env.encoding"));
     output.assign(result.begin(), result.end());
     return {};
 }
