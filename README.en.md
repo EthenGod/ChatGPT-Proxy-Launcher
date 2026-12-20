@@ -59,6 +59,8 @@ The setup tool follows the Windows display language by default. It supports 简�
 
 **If Skydive reports that the process has no package identity**, save your work, quit ChatGPT completely and reopen it from the updated shortcut. The launcher first uses the registered `chatgpt-desktop.exe` alias.
 
+**If Skydive or Meetings opens but cannot connect**, it may bypass the main app's proxy. If you need a proxy, check that your network tool also routes these programs. See [launcher, Windows proxy and TUN coverage](docs/proxy-coverage.en.md).
+
 Choose a fallback under **Advanced settings → If the Windows app alias is unavailable**. Saving applies the choice to the desktop and sign-in shortcuts. It has no effect when the alias works.
 
 - **Use the app ID (default)** keeps package identity and proxy arguments. Windows chooses the working directory. The launcher cannot set the cloud Codex proxy separately. It skips companion programs if Windows reuses an instance or a new process cannot be confirmed.

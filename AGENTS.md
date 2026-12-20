@@ -34,6 +34,7 @@
 - 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个上传附件；正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
+- 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。
