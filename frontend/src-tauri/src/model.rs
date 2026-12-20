@@ -18,9 +18,9 @@ pub enum Action {
 #[serde(rename_all = "kebab-case")]
 pub enum LaunchFallback {
     #[default]
+    Stop,
     AppId,
     Direct,
-    Stop,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

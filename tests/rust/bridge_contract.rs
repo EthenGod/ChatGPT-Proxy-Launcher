@@ -218,13 +218,20 @@ fn native_snapshot_preserves_options_and_defaults_the_cloud_fix_on() {
     assert!(!snapshot.options.cloud_codex);
     assert!(matches!(
         snapshot.options.fallback,
-        model::LaunchFallback::AppId
+        model::LaunchFallback::Stop
     ));
     assert_eq!(
         snapshot.options.extra,
         "\"\" \"中文 参数\" \"quote\\\"end\""
     );
     let mut invalid: serde_json::Value = serde_json::from_str(text).unwrap();
+    let mut explicit = invalid.clone();
+    explicit["options"]["fallback"] = serde_json::json!("app-id");
+    let saved = serde_json::from_value::<model::Snapshot>(explicit).unwrap();
+    assert!(matches!(
+        saved.options.fallback,
+        model::LaunchFallback::AppId
+    ));
     let mut legacy = invalid.clone();
     legacy["options"]
         .as_object_mut()

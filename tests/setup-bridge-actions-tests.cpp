@@ -229,7 +229,7 @@ int wmain(int argc, wchar_t** argv) {
         legacyRequest.object.erase(L"fallback");
         REQUIRE(call(SETUP_SAVE, legacyRequest) == 0 && commit == 1);
         REQUIRE(reply.At(L"options").At(L"cloudCodex").Bool());
-        REQUIRE(reply.At(L"options").At(L"fallback").String() == L"app-id");
+        REQUIRE(reply.At(L"options").At(L"fallback").String() == L"stop");
         REQUIRE(reply.At(L"commit").String() == L"saved");
         REQUIRE(reply.At(L"tasks").array.size() == 1 && reply.At(L"tasks").array[0].String() == L"restart");
         auto env = automation::ReadBytes(paths.codexEnvFile);
@@ -241,7 +241,7 @@ int wmain(int argc, wchar_t** argv) {
                 auto selected = options;
                 selected.codexEnv = writeEnv;
                 selected.cloudCodex = cloud;
-                selected.fallback = cloud ? launch::Fallback::Stop : launch::Fallback::Direct;
+                selected.fallback = cloud ? launch::Fallback::AppId : launch::Fallback::Direct;
                 Put(paths.codexEnvFile, sentinel);
                 REQUIRE(call(SETUP_SAVE, Options(selected)) == 0 && commit == 1);
                 REQUIRE(reply.At(L"tasks").array.empty() == !writeEnv);

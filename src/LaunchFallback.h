@@ -3,7 +3,8 @@
 #include <string_view>
 
 namespace launch {
-enum class Fallback { AppId, Direct, Stop };
+enum class Fallback { Stop, AppId, Direct };
+inline constexpr Fallback DefaultFallback = Fallback::Stop;
 inline constexpr std::wstring_view Prefix = L"--launcher-fallback=";
 inline constexpr const wchar_t* Name(Fallback mode) noexcept {
     return mode == Fallback::Direct ? L"direct" : mode == Fallback::Stop ? L"stop" : L"app-id";

@@ -381,28 +381,29 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     REQUIRE(environmentRecipient == TestAlias && environmentReads == 1);
 
     aliasPresent = false;
-    auto chain = L"--launcher-chain --result \"" + outputDir + L"\\activate.json\" -- --launcher-no-cloud-proxy " + arguments;
+    auto appId = L"--launcher-fallback=app-id " + arguments;
+    auto chain = L"--launcher-chain --result \"" + outputDir + L"\\activate.json\" -- --launcher-no-cloud-proxy " + appId;
     REQUIRE(wWinMain(nullptr, nullptr, chain.data(), 0) == 0);
     REQUIRE(activationId == L"OpenAI.Codex_2p2nqsd0c76g0!App" && activationArguments == arguments);
     REQUIRE(activationCalls == 1 && createCalls == 1 && companionCalls == 2 && environmentReads == 1);
     REQUIRE(!launchNotices);
     activationStatus = ERROR_ACCESS_DENIED;
-    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_ACCESS_DENIED);
+    REQUIRE(wWinMain(nullptr, nullptr, appId.data(), 0) == ERROR_ACCESS_DENIED);
     REQUIRE(launchNotices == 1 && lastStage == notice::Stage::Start);
     REQUIRE(activationCalls == 2 && createCalls == 1 && companionCalls == 2);
     activationStatus = 0;
     aliasPresent = true;
     createSuccess = false;
     creationError = ERROR_FILE_NOT_FOUND;
-    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
+    REQUIRE(wWinMain(nullptr, nullptr, appId.data(), 0) == 0);
     REQUIRE(activationCalls == 3 && createCalls == 2 && companionCalls == 3);
     creationError = ERROR_ACCESS_DENIED;
-    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_ACCESS_DENIED);
+    REQUIRE(wWinMain(nullptr, nullptr, appId.data(), 0) == ERROR_ACCESS_DENIED);
     REQUIRE(activationCalls == 3 && createCalls == 3 && companionCalls == 3);
     createSuccess = true;
     auto direct = L"--launcher-fallback=direct " + arguments;
     auto stop = L"--launcher-fallback=stop " + arguments;
-    for (auto command : {direct, stop}) {
+    for (auto command : {appId, direct, stop}) {
         REQUIRE(wWinMain(nullptr, nullptr, command.data(), 0) == 0);
         REQUIRE(application == TestAlias && forwarded == std::wstring(L"\"") + RealChat + L"\" " + arguments);
     }
@@ -411,7 +412,17 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     REQUIRE(wWinMain(nullptr, nullptr, direct.data(), 0) == 0);
     REQUIRE(application == RealChat && environmentRecipient == RealChat && customEnvironmentCalls == 1);
     REQUIRE(forwarded == std::wstring(L"\"") + RealChat + L"\" " + arguments && workingDirectory == L"C:\\Launcher Test\\Package\\app");
+    const auto noticesBeforeStop = launchNotices;
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_NOT_FOUND);
+    REQUIRE(launchNotices == noticesBeforeStop + 1 && lastStage == notice::Stage::Start);
     REQUIRE(wWinMain(nullptr, nullptr, stop.data(), 0) == ERROR_NOT_FOUND);
+    const auto stoppedPath = outputDir + L"\\alias-unavailable.json";
+    auto stoppedChain = L"--launcher-chain --result \"" + stoppedPath + L"\" -- " + arguments;
+    REQUIRE(wWinMain(nullptr, nullptr, stoppedChain.data(), 0) == 50);
+    const auto stopped = automation::ParseJson(automation::ReadBytes(stoppedPath));
+    REQUIRE(!stopped.At(L"chatgpt").At(L"processCreated").Bool());
+    REQUIRE(stopped.At(L"chatgpt").At(L"nativeError").Integer(0, MAXDWORD) == ERROR_NOT_FOUND);
+    REQUIRE(stopped.At(L"chainStatus").String() == L"not-started" && stopped.At(L"entries").array.empty());
     REQUIRE(createCalls == 1 && companionCalls == 1 && !activationCalls);
     for (auto command : {L"--launcher-fallback=direct --launcher-no-cloud-proxy " + arguments, L"--launcher-no-cloud-proxy " + direct}) {
         REQUIRE(wWinMain(nullptr, nullptr, command.data(), 0) == 0);
@@ -437,10 +448,10 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     for (const DWORD code : {ERROR_ALREADY_EXISTS, ERROR_INVALID_DATA, ERROR_ACCESS_DENIED}) {
         activationStatus = code;
         const auto previousNoticeCount = launchNotices;
-        REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
+        REQUIRE(wWinMain(nullptr, nullptr, appId.data(), 0) == 0);
         REQUIRE(launchNotices == previousNoticeCount);
         const auto path = outputDir + L"\\activation-" + std::to_wstring(code) + L".json";
-        auto request = L"--launcher-chain --result \"" + path + L"\" -- " + arguments;
+        auto request = L"--launcher-chain --result \"" + path + L"\" -- " + appId;
         REQUIRE(wWinMain(nullptr, nullptr, request.data(), 0) == 50);
         REQUIRE(launchNotices == previousNoticeCount + 1 && lastStage == notice::Stage::Activation);
         const auto report = automation::ParseJson(automation::ReadBytes(path));
@@ -454,7 +465,7 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     REQUIRE(wWinMain(nullptr, nullptr, direct.data(), 0) == ERROR_ACCESS_DENIED);
     REQUIRE(createCalls == 4 && companionCalls == 3 && activationCalls == 6);
     creationError = ERROR_FILE_NOT_FOUND;
-    REQUIRE(wWinMain(nullptr, nullptr, stop.data(), 0) == ERROR_FILE_NOT_FOUND);
+    REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == ERROR_FILE_NOT_FOUND);
     REQUIRE(createCalls == 5 && companionCalls == 3 && activationCalls == 6);
     creationError = ERROR_ACCESS_DENIED; createSuccess = true;
     return 0;

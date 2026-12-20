@@ -21,7 +21,7 @@ struct Options {
     bool startup = false, silent = false, proxy = false, desktop = false;
     bool codexEnv = true;
     bool cloudCodex = true;
-    launch::Fallback fallback = launch::Fallback::AppId;
+    launch::Fallback fallback = launch::DefaultFallback;
     std::wstring protocol = L"http", host = L"127.0.0.1", port;
     std::wstring bypass, extra, directory;
 };
