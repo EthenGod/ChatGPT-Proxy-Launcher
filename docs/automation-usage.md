@@ -191,7 +191,7 @@ $listed = Invoke-CglLocal @('companion', 'list')
 
 ## 本地 MCP 代理
 
-当前源码构建的 Windows 配置器支持以下两种用法。已发布的 1.3.0 没有这些入口。
+从 1.3.1 起，Windows 配置器提供图形界面和命令行两种入口。
 
 图形界面中，展开 **代理**，分别选择 **为本地 MCP 使用代理** 和 **Meetings 代理（仅 Python）**，然后保存。Meetings 包含主程序和 Python 辅助程序。此处只控制 Python 辅助程序的代理，主程序和录音的联网方式不变。
 
@@ -201,7 +201,7 @@ $listed = Invoke-CglLocal @('companion', 'list')
 
 以下命令可直接管理代理变量，不经过图形界面。
 
-先确认 Codex 已有可用的代理环境，只给可信的本地服务开启。配置器只写变量名。服务启动后能读到对应的实际值，包括代理地址中可能存在的凭据。Meetings 的 Python 请求需要 `HTTPS_PROXY` 指向 `http://` 代理。单独设置 `ALL_PROXY` 不够。
+先确认 Codex 已有可用的代理环境，只给可信的本地服务开启。配置器只写变量名。服务启动后能读到对应的实际值，包括代理地址中可能存在的凭据。Meetings 的 Python 请求需要 `HTTPS_PROXY` 指向 `http://` 代理。单独设置 `ALL_PROXY` 不够。若使用自定义 `CODEX_HOME`，请单独确认该环境的代理变量。配置器的“应用于 Codex 环境变量”始终写入 `%USERPROFILE%\.codex\.env`。
 
 ```powershell
 $setup = (Resolve-Path '.\outputs\ChatGPTLauncherSetup.exe').Path

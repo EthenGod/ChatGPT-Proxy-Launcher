@@ -391,6 +391,17 @@ static int EnvTests() {
     const std::string bareCr = "HTTP_PROXY=old\rKEEP=value\r";
     REQUIRE(!MergeCodexEnv({bareCr.begin(), bareCr.end()}, options, merged));
     REQUIRE(!MergeCodexEnv(std::vector<BYTE>(1024 * 1024 + 1, 'a'), options, merged));
+    // Filling missing keys and expanding existing ones must not create an
+    // oversized file that a subsequent save can no longer read.
+    const auto limit = 1024u * 1024u;
+    std::string exact = "#" + std::string(limit - beforeFailure.size() - 3, 'x') + "\r\n";
+    REQUIRE(MergeCodexEnv({exact.begin(), exact.end()}, options, again) && again.size() == limit);
+    REQUIRE(MergeCodexEnv(again, options, merged) && merged == again);
+    exact.insert(1, 1, 'x');
+    REQUIRE(MergeCodexEnv({exact.begin(), exact.end()}, options, merged).code == ERROR_FILE_TOO_LARGE);
+    const std::string grow = "#" + std::string(limit - 18, 'x') + "\r\nHTTP_PROXY=x\r\n";
+    REQUIRE(MergeCodexEnv({grow.begin(), grow.end()}, options, merged).code == ERROR_FILE_TOO_LARGE);
+    REQUIRE(merged == again);
     options.host = L"bad${VALUE}";
     REQUIRE(!MergeCodexEnv({}, options, merged));
     puts("PASS Codex env generation, UTF-8/BOM, multiline preservation, duplicate keys, idempotence and protocol selection");

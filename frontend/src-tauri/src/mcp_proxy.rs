@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use toml_edit::{value, Array, DocumentMut, Item, Table};
+use toml_edit::{value, Array, Document, Item, Table};
 
 const LIMIT: usize = 1024 * 1024;
 const MARK: &str = "# ChatGPT Launcher MCP v1 ";
@@ -200,9 +200,10 @@ fn meetings(home: &Path) -> Result<Table> {
     Ok(table)
 }
 
-fn extend_server(item: &mut Item) -> Result<bool> {
-    let Some(server) = item.as_table_like_mut() else {
-        return Ok(false);
+fn missing_vars(item: &Item) -> Result<[bool; PROXY.len()]> {
+    let skip = [false; PROXY.len()];
+    let Some(server) = item.as_table_like() else {
+        return Ok(skip);
     };
     if !server
         .get("command")
@@ -212,7 +213,7 @@ fn extend_server(item: &mut Item) -> Result<bool> {
         || server.contains_key("environment_id")
         || server.get("enabled").and_then(Item::as_bool) == Some(false)
     {
-        return Ok(false);
+        return Ok(skip);
     }
     if let Some(env) = server.get("env") {
         if env
@@ -221,27 +222,22 @@ fn extend_server(item: &mut Item) -> Result<bool> {
             .iter()
             .any(|(key, _)| PROXY.iter().any(|k| key.eq_ignore_ascii_case(k)))
         {
-            return Ok(false); // An explicitly configured per-server proxy takes precedence.
+            return Ok(skip); // An explicitly configured per-server proxy takes precedence.
         }
     }
-    if !server.contains_key("env_vars") {
-        server.insert("env_vars", value(Array::new()));
-    }
-    let vars = server
-        .get_mut("env_vars")
-        .and_then(Item::as_array_mut)
-        .ok_or(INVALID)?;
-    let before = vars.len();
-    for key in PROXY {
-        if !vars.iter().any(|v| {
-            v.as_str()
+    let mut missing = [true; PROXY.len()];
+    if let Some(vars) = server.get("env_vars") {
+        for v in vars.as_array().ok_or(INVALID)? {
+            let name = v
+                .as_str()
                 .or_else(|| v.as_inline_table()?.get("name")?.as_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(key))
-        }) {
-            vars.push(key);
+                .ok_or(INVALID)?;
+            if let Some(i) = PROXY.iter().position(|key| name.eq_ignore_ascii_case(key)) {
+                missing[i] = false;
+            }
         }
     }
-    Ok(vars.len() != before)
+    Ok(missing)
 }
 
 enum Target {
@@ -251,21 +247,23 @@ enum Target {
     Gui { local: bool, meetings: bool },
 }
 
-fn parse(bytes: &[u8]) -> Result<DocumentMut> {
-    std::str::from_utf8(bytes)
+fn parse(bytes: &[u8]) -> Result<Document<&str>> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|_| INVALID)?
-        .trim_start_matches('\u{feff}')
-        .parse::<DocumentMut>()
-        .map_err(|_| INVALID)
+        .trim_start_matches('\u{feff}');
+    Document::parse(text).map_err(|_| INVALID)
 }
 
 fn merge(home: &Path, input: &[u8], managed: Option<&[u8]>, target: Target) -> Result<Vec<u8>> {
     let utf = std::str::from_utf8(input).map_err(|_| INVALID)?;
     let text = utf.strip_prefix('\u{feff}').unwrap_or(utf);
     let crlf = text.contains("\r\n");
-    let normal = text.replace("\r\n", "\n");
-    let mut doc = normal.parse::<DocumentMut>().map_err(|_| INVALID)?;
-    let before = doc.to_string();
+    let normal = if crlf {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    let doc = Document::parse(normal.as_ref()).map_err(|_| INVALID)?;
     // An unrelated toggle must not refresh a versioned command or depend on
     // plugin availability. Only carry forward an entry absent from the backup
     // and covered by the verified managed-file digest.
@@ -278,7 +276,13 @@ fn merge(home: &Path, input: &[u8], managed: Option<&[u8]>, target: Target) -> R
             managed
                 .map(parse)
                 .transpose()?
-                .and_then(|mut d| d.get_mut("mcp_servers")?.as_table_mut()?.remove(MEETINGS))
+                .filter(|d| d.get("mcp_servers").and_then(|s| s.get(MEETINGS)).is_some())
+                .and_then(|d| {
+                    d.into_mut()
+                        .get_mut("mcp_servers")?
+                        .as_table_like_mut()?
+                        .remove(MEETINGS)
+                })
         } else {
             None
         };
@@ -302,43 +306,66 @@ fn merge(home: &Path, input: &[u8], managed: Option<&[u8]>, target: Target) -> R
             }
         }
     }
-    if (existing.is_some() || install) && !doc.contains_key("mcp_servers") {
-        doc["mcp_servers"] = Item::Table(Table::new());
-    }
-    let require_local = matches!(target, Target::Gui { local: true, .. });
-    let Some(servers) = doc.get_mut("mcp_servers") else {
-        if require_local {
-            return Err(NO_LOCAL);
-        }
-        return Ok(input.to_vec());
-    };
-    let servers = servers.as_table_mut().ok_or(INVALID)?;
-    let mut changed = false;
-    if !matches!(target, Target::Gui { local: false, .. }) {
-        for (name, server) in servers.iter_mut() {
-            if name.get() != MEETINGS {
-                changed |= extend_server(server)?;
+    // Keep a read-only parse until a change is necessary. A check of a fully
+    // configured file should never need to render or reparse the document.
+    let mut additions = Vec::new();
+    if let Some(servers) = doc.get("mcp_servers") {
+        let servers = servers.as_table_like().ok_or(INVALID)?;
+        if !matches!(target, Target::Gui { local: false, .. }) {
+            for (name, server) in servers.iter().filter(|(name, _)| *name != MEETINGS) {
+                let missing = missing_vars(server)?;
+                if missing.contains(&true) {
+                    additions.push((name.to_owned(), missing));
+                }
             }
         }
     }
-    if require_local && !changed {
-        return Err(NO_LOCAL);
+    if additions.is_empty() {
+        if matches!(target, Target::Gui { local: true, .. }) {
+            return Err(NO_LOCAL);
+        }
+        if existing.is_none() && !install {
+            return Ok(input.to_vec());
+        }
     }
-    if let Some(entry) = existing {
-        servers[MEETINGS] = entry;
-    } else if install {
-        servers[MEETINGS] = Item::Table(meetings(home)?);
-    }
-    let out = doc.to_string();
-    if out == before {
-        return Ok(input.to_vec());
-    }
-    if before.trim_end_matches('\n') != normal.trim_end_matches('\n') {
+    let mut doc = doc.into_mut();
+    if doc.to_string().trim_end_matches('\n') != normal.trim_end_matches('\n') {
         return Err(INVALID);
     }
-    out.parse::<DocumentMut>().map_err(|_| INVALID)?;
+    if !doc.contains_key("mcp_servers") {
+        doc["mcp_servers"] = Item::Table(Table::new());
+    }
+    let servers = doc["mcp_servers"].as_table_like_mut().ok_or(INVALID)?;
+    for (name, missing) in additions {
+        let server = servers
+            .get_mut(&name)
+            .and_then(Item::as_table_like_mut)
+            .ok_or(INVALID)?;
+        if !server.contains_key("env_vars") {
+            server.insert("env_vars", value(Array::new()));
+        }
+        let vars = server
+            .get_mut("env_vars")
+            .and_then(Item::as_array_mut)
+            .ok_or(INVALID)?;
+        for (key, add) in PROXY.into_iter().zip(missing) {
+            if add {
+                vars.push(key);
+            }
+        }
+    }
+    if let Some(entry) = existing {
+        servers.insert(MEETINGS, entry);
+    } else if install {
+        servers.insert(MEETINGS, Item::Table(meetings(home)?));
+    }
+    let out = doc.to_string();
+    Document::parse(&out).map_err(|_| INVALID)?;
     let out = if crlf { out.replace('\n', "\r\n") } else { out };
-    Ok(format!("{}{}", &utf[..utf.len() - text.len()], out).into_bytes())
+    if utf.len() == text.len() {
+        return Ok(out.into_bytes());
+    }
+    Ok(format!("\u{feff}{out}").into_bytes())
 }
 
 struct Plan {
@@ -350,8 +377,8 @@ struct Baseline<'a> {
     id: Option<String>,
 }
 fn baseline<'a>(home: &Path, current: &'a [u8]) -> Result<Baseline<'a>> {
-    let header = std::str::from_utf8(current)
-        .map_err(|_| INVALID)?
+    let text = std::str::from_utf8(current).map_err(|_| INVALID)?;
+    let header = text
         .trim_start_matches('\u{feff}')
         .lines()
         .next()
@@ -379,7 +406,7 @@ fn baseline<'a>(home: &Path, current: &'a [u8]) -> Result<Baseline<'a>> {
             id: Some(id.to_owned()),
         })
     } else {
-        if current.windows(MARK.len()).any(|w| w == MARK.as_bytes()) {
+        if text.contains(MARK) {
             return Err(CHANGED);
         }
         Ok(Baseline {
@@ -402,18 +429,20 @@ fn settings(base: &Baseline<'_>, current: &[u8]) -> Result<McpSettings> {
         let old = original.get("mcp_servers");
         let servers = doc
             .get("mcp_servers")
-            .and_then(Item::as_table)
+            .and_then(Item::as_table_like)
             .ok_or(CHANGED)?;
-        for (name, server) in servers {
-            let prior = old.and_then(|table| table.get(name));
-            if name == MEETINGS {
-                view.meetings = prior.is_none();
-            } else if server.get("env_vars").map(Item::to_string)
-                != prior.and_then(|p| p.get("env_vars")).map(Item::to_string)
-            {
-                view.local = true;
-            }
-        }
+        view.meetings =
+            servers.contains_key(MEETINGS) && old.and_then(|t| t.get(MEETINGS)).is_none();
+        // The only local edit we make is appending variables. Both files have
+        // verified digests, so compare counts without serializing each array.
+        let count = |s: &Item| {
+            s.get("env_vars")
+                .and_then(Item::as_array)
+                .map_or(0, Array::len)
+        };
+        view.local = servers.iter().any(|(name, server)| {
+            name != MEETINGS && count(server) > old.and_then(|t| t.get(name)).map_or(0, count)
+        });
     }
     Ok(view)
 }
@@ -442,18 +471,22 @@ fn plan(home: &Path, current: &[u8], target: Target) -> Result<Plan> {
         });
     }
     let mut data = merge(home, &original, id.as_ref().map(|_| current), target)?;
+    if data.as_slice() == original.as_ref() {
+        return Ok(Plan {
+            data,
+            backup_id: String::new(),
+        });
+    }
     let save = id.is_none();
     let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-    if data.as_slice() != original.as_ref() {
-        let body = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
-        let newline = if body.windows(2).any(|w| w == b"\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let mark = format!("{MARK}{id} {} {}{newline}", digest(&original), digest(body));
-        data = [&data[..data.len() - body.len()], mark.as_bytes(), body].concat();
-    }
+    let body = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+    let newline = if body.windows(2).any(|w| w == b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mark = format!("{MARK}{id} {} {}{newline}", digest(&original), digest(body));
+    data = [&data[..data.len() - body.len()], mark.as_bytes(), body].concat();
     if data.len() > LIMIT {
         return Err(INVALID);
     }

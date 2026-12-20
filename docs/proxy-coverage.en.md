@@ -51,7 +51,7 @@ Tools such as ProxiFyre can pass a locally resolved IP address to the proxy. In 
 
 ## Passing proxy settings to local MCP servers
 
-The setup tool built from current source can pass proxy variables to local MCP servers. The published 1.3.0 release does not include this command. You can opt in to Meetings Python requests separately. An isolated test reached a public page through the proxy with both a local Node server and the original Python connection pool. Signed-in meeting lists and native features still need separate checks.
+Starting with 1.3.1, the setup tool can pass proxy variables to local MCP servers. You can opt in to Meetings Python requests separately. An isolated test reached a public page through the proxy with both a local Node server and the original Python connection pool. Signed-in meeting lists and native features still need separate checks.
 
 Enabling Meetings gives a user entry precedence over the plugin and may affect the sidebar. Check the path after plugin updates. See [setup and restore instructions in Chinese](automation-usage.md#本地-mcp-代理).
 

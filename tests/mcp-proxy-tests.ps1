@@ -99,6 +99,16 @@ Write-ProxyFixture ($original + "`r`n[plugins.'chatgpt-meetings@openai-curated-r
 Invoke-ProxyCheck 23 @('enable','--meetings')
 Write-ProxyFixture $original
 Invoke-ProxyCheck 10 @('check','--meetings')
+$inline = "mcp_servers = { sample = { command = 'node' } }"
+Write-ProxyFixture $inline
+Invoke-ProxyCheck 0 @('enable','--meetings')
+$inlineActive = Read-ProxyFixture
+Assert-ProxyTest ($inlineActive.Contains('chatgpt-meetings') -and $inlineActive.Contains('NODE_USE_ENV_PROXY')) 'missing inline proxy settings'
+Invoke-ProxyCheck 0 @('check')
+Invoke-ProxyCheck 0 @('check','--meetings')
+Invoke-ProxyCheck 0 @('restore')
+Assert-ProxyTest ((Read-ProxyFixture) -ceq $inline) 'inline config changed after restore'
+Write-ProxyFixture $original
 Invoke-ProxyCheck 0 @('enable','--meetings')
 $active = Read-ProxyFixture
 Assert-ProxyTest ($active.Contains('[mcp_servers.chatgpt-meetings]') -and $active.Contains('"CODEX_HOME", "HTTPS_PROXY", "NO_PROXY"')) 'incorrect Meetings declaration'

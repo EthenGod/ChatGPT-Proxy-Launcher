@@ -32,6 +32,38 @@ fn set(home: &Path, local: bool, meetings: bool) {
 }
 
 #[test]
+fn inline_root_preserves_custom_servers_and_round_trips_bom_and_crlf() {
+    let original = b"\xef\xbb\xbf# Keep\r\nmcp_servers = { demo = { command = 'node', env_vars = ['https_proxy'] }, own = { command = 'python', env = { No_Proxy = '*' } } }\r\n";
+    let home = fixture(original);
+    let path = home.join("config.toml");
+    set(&home, true, false);
+    let current = read(&path).unwrap();
+    assert!(current.starts_with(b"\xef\xbb\xbf# ChatGPT Launcher MCP v1 "));
+    assert!(current.ends_with(b"\r\n"));
+    let doc = parse(&current).unwrap();
+    let servers = &doc["mcp_servers"];
+    assert_eq!(
+        servers["demo"]["env_vars"].as_array().unwrap().len(),
+        PROXY.len()
+    );
+    assert!(servers["own"].get("env_vars").is_none());
+    assert_eq!(plan(&home, &current, Target::Local).unwrap().data, current);
+    set(&home, false, false);
+    assert_eq!(read(&path).unwrap(), original);
+}
+
+#[test]
+fn unchanged_checks_never_allocate_a_backup_id_or_rewrite_the_input() {
+    let input = b"[mcp_servers.demo]\ncommand = 'node'\nenv_vars = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_USE_ENV_PROXY']";
+    let home = fixture(input);
+    let task = plan(&home, input, Target::Local).unwrap();
+    assert!(task.backup_id.is_empty());
+    assert_eq!(task.data, input);
+    let invalid = b"[mcp_servers.demo]\ncommand = 'node'\nenv_vars = [42]";
+    assert!(matches!(plan(&home, invalid, Target::Local), Err(INVALID)));
+}
+
+#[test]
 fn switching_only_local_keeps_the_managed_meetings_entry_without_reloading_the_plugin() {
     let home = fixture(LOCAL);
     // Simulate a formerly valid managed entry after an update moved the plugin.
