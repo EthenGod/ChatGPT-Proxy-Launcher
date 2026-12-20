@@ -8,7 +8,7 @@
 | --- | --- |
 | Use a proxy for chat, files and cloud Codex | Follow [Quick start](../README.en.md#quick-start). For HTTP or HTTPS proxies, leave the cloud conversation fix on. Quit ChatGPT completely and reopen it from the launcher. |
 | Skydive opens but keeps loading, or Meetings times out | Route these applications separately. In testing, their HTTPS requests received responses after TUN was enabled and the components were reopened. |
-| Leave TUN and the Windows proxy off | If you already have a per-application forwarding tool, you can route the separate programs to the same SOCKS5 proxy. The launcher and a listening proxy port alone cannot guarantee coverage of every outbound connection. |
+| Leave TUN and the Windows proxy off | An existing per-application forwarding tool can route the separate programs to a SOCKS5 proxy. If you use Mihomo, see the fixed destination option below. |
 | Use voice or real-time media | Test UDP and a call separately. Text loading, an available proxy port or advertised UDP support cannot establish that media works. |
 
 ## Coverage by component
@@ -41,8 +41,16 @@ Testing covered Windows x64, launcher 1.3.0, desktop package 26.1215.5372.0 and 
 ### What the tests showed
 
 - The main window and Codex received data through the proxy, including connections to `ws.chatgpt.com`, `files.openai.com` and `codex-cloud-backend.chatgpt.com`. Skydive timed out connecting directly to `chatgpt.com` and `ab.chatgpt.com`. Both destinations responded after Skydive reopened with TUN on.
-- The Meetings Python connection pool looks up the proxy for HTTPS destinations. Code review and simulation showed that this path requires an `http://` proxy endpoint. It can reach HTTPS websites through that endpoint. The native program has its own list of allowed environment variables.
+- In a simulation of Meetings Python requests, setting `HTTPS_PROXY` to an `http://` proxy address enabled access to HTTPS sites. With only `ALL_PROXY` set, connections went directly to the destination. The current plugin filters these variables when starting the native app.
 - With TUN and the Windows proxy off, a test client reached the ChatGPT website through either an explicit HTTP or SOCKS5 proxy. SOCKS5 accepted UDP forwarding, but the STUN and DNS probes received no replies. The cause is unknown.
+
+## What can be forwarded without a driver?
+
+If you already use Mihomo, it can listen on a separate local address for each destination and reach the original domain through a proxy. This [fixed port forwarding](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/) requires no TUN, Windows proxy or additional background program. The launcher does not configure it automatically.
+
+In two isolated tests, direct connections to `chatgpt.com` and `ab.chatgpt.com` timed out or were reset. Changing only how the test client resolved these names to point at the local listeners allowed TLS checks to pass in both runs. The responses were HTTP 200 and 403 respectively. The latter request was denied. Loading Skydive content and using Meetings this way remain untested.
+
+**Both apps must use the mapped addresses.** Editing the Windows `hosts` file affects other programs that use the same mappings. Leaving them in place when the proxy stops can break connectivity. Direct IP connections, other resolvers, new domains and real-time media may bypass this route. See the [configuration example and rollback steps in Chinese](launcher-review.md#固定域名转发).
 
 ## What the settings do
 

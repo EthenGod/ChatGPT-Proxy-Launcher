@@ -210,6 +210,7 @@
 - 在实际用户账号下运行 `work\launcher-tests.exe --check-installed-alias`，只读检查主应用别名。`--launcher-check` 只检查路径和参数。两者都不能证明现有进程有包身份。完整验收见 [Skydive 与程序包身份](docs/launcher-review.md#skydive-与程序包身份)。
 - 按应用 ID 启动时，Windows 返回处理激活请求的进程 ID。用同一个只读句柄核对创建时间和应用 ID。只有确认本次新建主进程才派发附加程序。已激活但无法确认新建时，普通启动返回成功，显式链式调用返回 50 和 `processCreated=false`。不要因链式调用失败而再次启动 ChatGPT。
 - Skydive 能打开后还要单独检查联网。桌面端可另起 `Skydive.exe`。Meetings 的 Windows 启动逻辑会过滤传给原生程序的代理变量，Python 辅助程序另选代理。排查时按进程和端口核对新连接。切换 TUN 后旧窗口可能已停止重试。HTTPS、UDP 和实际通话分开验证。更新插件或启动方式时同步[代理覆盖明细](docs/proxy-coverage.md)，方法见[代理路径与验证](docs/launcher-review.md#代理路径与验证)。
+- 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 
 ## 启动失败通知
 

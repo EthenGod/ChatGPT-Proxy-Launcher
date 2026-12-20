@@ -44,6 +44,7 @@
 | 方案 | 条件和代价 | 可承诺的范围 |
 | --- | --- | --- |
 | 保留当前启动方式 | 启动器用完即退，沿用现有代理客户端 | 能使用启动参数或环境变量的请求。独立程序仍可能直连。 |
+| [固定域名转发](#固定域名转发) | 复用已运行的 Mihomo。还需要客户端把指定域名解析到本机。 | 可转发已知目标的 TCP 连接。共享解析会影响其他程序，无法按进程限定。 |
 | 已有按应用转发能力的网络工具 | 让现有工具识别程序及其子进程，把外连交给代理。不增加启动器后台任务。 | 对被识别的连接生效。是否覆盖 UDP、IPv6 和 DNS 需单测。 |
 | 额外的按程序转发工具 | 例如 [ProxiFyre](https://github.com/wiresock/proxifyre) 需要 Windows Packet Filter 驱动和运行中的转发引擎。可在使用应用期间运行引擎。 | 支持按应用转发 TCP 和 UDP 到 SOCKS5。会多一个运行中的组件。当前项目没有安装或集成它。 |
 | 在已有网关上按设备转发 | 需要能管理网关，由网关处理外连。本机可保持原设置。 | 网关通常无法识别 Windows 进程，可能同时影响其他应用。 |
@@ -56,6 +57,42 @@
 3. 若支持[子进程规则](https://github.com/wiresock/proxifyre/blob/main/docs/configuration.md)，只纳入符合用途的后代。Meetings 的 Python 辅助进程可以先于原生程序启动，匹配原生程序的子进程无法覆盖它。只按 `python.exe`、`node.exe` 或 `cmd.exe` 全局匹配会影响无关程序。整棵 Codex 进程树也可能包含用户命令。
 4. 同时核对 IPv4、IPv6、TCP、UDP 和 DNS。Windows 的共享 DNS 服务可能代应用查询。ProxiFyre 默认让常规 DNS 直连，全局 DNS 规则可能影响其他应用。其项目还列出了 IPv6 分片等例外。
 5. 若要求断开代理时也不允许直连，需要另行验证拦截策略。分别测试转发程序退出、代理不可达、程序升级、进程归属识别失败和网络切换。只能证明常规请求走代理时，不承诺所有流量都受控。
+
+### 固定域名转发
+
+目标是让不读代理设置的客户端也能访问已知的 HTTPS 目标。复用已有 Mihomo 的 [tunnel 监听器](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)，无需虚拟网卡或新的常驻进程。它按端口转发原始 TCP 数据。客户端仍用原域名发送 TLS 握手并校验证书。无需安装证书。
+
+以下是配置片段。每个域名分配一个空闲的回环地址，保留目标端口。将 `per-domain` 替换为[现有的代理节点或组](https://wiki.metacubex.one/en/config/inbound/listeners/)，确认实际出口不走 `DIRECT`。不要把出口指回同一内核的混合端口。合并时保留原有监听器。
+
+```json
+{
+  "listeners": [
+    {
+      "name": "chat-https", "type": "tunnel", "network": ["tcp"],
+      "listen": "127.77.10.2", "port": 443,
+      "target": "chatgpt.com:443", "proxy": "per-domain"
+    },
+    {
+      "name": "ab-https", "type": "tunnel", "network": ["tcp"],
+      "listen": "127.77.10.3", "port": 443,
+      "target": "ab.chatgpt.com:443", "proxy": "per-domain"
+    }
+  ]
+}
+```
+
+**隔离验证**使用 Mihomo 1.19.35 的临时实例。测试出口经 SOCKS5 接到另一个已运行的代理内核。原有配置、系统代理、TUN 和系统解析保持不变。测试结束后临时实例退出。
+
+1. 测试客户端不带代理变量和参数。两轮对照中，保持系统解析时，直连 `chatgpt.com` 和 `ab.chatgpt.com` 均失败。两个域名都遇到过超时和连接重置。
+2. 只在测试客户端内分别将这两个域名解析到上述地址。对同一路径发出不带凭据的 HTTPS HEAD 请求。两轮证书校验均通过，两个域名分别收到 200、403。另测 `codex-cloud-backend.chatgpt.com` 收到 401。按端口核对，三个目标均进入代理并使用了代理出口。
+3. 这些响应仅验证传输路径。未让真实 Skydive 或 Meetings 使用该映射。403 仍是拒绝请求，401 仍需认证。不能据此判断实际页面、会议服务或通话可用。
+
+**接入与回退**需另行验证。启动器不自动改写解析或代理配置。
+
+- 先核对监听地址和端口。仅绑定本机回环地址。没有指向监听器的解析时，单加配置不会改变应用的直连。可以先在隔离环境中验证客户端是否采用映射、是否允许回环连接。
+- [Windows 的 hosts 映射](https://learn.microsoft.com/en-us/windows-server/networking/dns/queries-lookups)通常需要管理员权限，会影响同机其他使用该解析的程序。若采用此方案，先备份，避免覆盖已有条目。代理出口必须能解析到真正的目标。检查 [Mihomo 的 DNS 配置](https://wiki.metacubex.one/en/config/dns/)和上游解析，避免代理再次读到本机映射。单改 `use-system-hosts` 不能证明上游解析正确。
+- 停用前先撤销本次添加的解析映射，确认新请求不再命中本地地址，再停监听。代理异常退出时也要能恢复解析。只恢复代理配置会让其他程序继续连接失效的端口。
+- 这两条规则只覆盖命中映射的 TCP 443。绕过映射的独立 DNS、IPv6 地址、直接指定的 IP、其他域名或端口需要单独核对。UDP、QUIC 和动态协商的媒体地址不在这两条规则内。
 
 ### 复测与维护
 
