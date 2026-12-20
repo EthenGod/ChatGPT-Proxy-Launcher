@@ -72,6 +72,7 @@ export class MockSetupService implements PreviewSetupService {
   private snapshot: SetupSnapshot
   constructor(readonly scenario: Scenario = 'normal', private delay = 1) {
     this.snapshot = {
+      mcp: { local: false, meetings: false, revision: 'preview' },
       schemaVersion: 1, defaultDirectory, setupVersion, deployedVersion: scenario === 'unknown' ? '' : '1.1.2',
       deployed: !['first', 'missing'].includes(scenario), hasSettings: scenario !== 'first', validArguments: true, notice: '', payloadBytes: 1,
       preferences: { dark: true, language: 'auto', resolvedLanguage: 'zh-CN' },
@@ -112,7 +113,7 @@ export class MockSetupService implements PreviewSetupService {
     return { port: found ? '7897' : null, source: found ? t('ui.detect.fixture') : '',
       message: found ? t('proxy.detected', { source: t('ui.detect.fixture') }) : t(protocol === 'https' ? 'proxy.httpsmanual' : 'proxy.localonly') }
   }
-  async save(options: SetupOptions): Promise<SaveResult> {
+  async save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult> {
     this.calls.save++
     await wait((this.scenario === 'saving' ? 8000 : 1200) * this.delay)
     if (!this.preview(options).valid) return { commit: 'not-started', message: 'ui.save.invalid', tasks: [] }
@@ -123,6 +124,7 @@ export class MockSetupService implements PreviewSetupService {
         detail: options.directory + '\\ChatGPTProxyLauncher.exe', nativeError: commit === 'rollback-incomplete' ? 29 : 5, tasks: [] }
     }
     this.snapshot.options = structuredClone(options)
+    if (mcp) this.snapshot.mcp = { ...mcp }
     this.snapshot.deployed = this.snapshot.hasSettings = true
     this.snapshot.deployedVersion = this.snapshot.setupVersion
     return { commit: 'saved', message: this.scenario === 'warnings' ? 'ui.save.warnings' : 'setup.status.saved',

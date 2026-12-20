@@ -43,6 +43,15 @@ impl Buffer {
 }
 unsafe extern "C" {
     fn setup_bridge_initialize();
+    fn setup_bridge_commit_mcp(
+        path: *const u16,
+        id: *const u16,
+        before: *const u8,
+        before_len: usize,
+        after: *const u8,
+        after_len: usize,
+        commit: *mut u32,
+    ) -> u32;
     fn setup_bridge_action(
         action: u32,
         request: *const u8,
@@ -75,6 +84,33 @@ fn bytes(value: Option<&[u8]>) -> (*const u8, usize) {
 }
 pub fn initialize() {
     unsafe { setup_bridge_initialize() }
+}
+pub fn commit_mcp(
+    path: &std::path::Path,
+    id: &str,
+    before: &[u8],
+    after: &[u8],
+) -> Result<(), (u32, u32)> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let id: Vec<_> = id.encode_utf16().chain([0]).collect();
+    let mut commit = 0;
+    let code = unsafe {
+        setup_bridge_commit_mcp(
+            path.as_ptr(),
+            id.as_ptr(),
+            before.as_ptr(),
+            before.len(),
+            after.as_ptr(),
+            after.len(),
+            &mut commit,
+        )
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err((code, commit))
+    }
 }
 pub fn bootstrap_error(compatibility_failed: bool) {
     unsafe { setup_bridge_show_bootstrap_error(u32::from(compatibility_failed)) }

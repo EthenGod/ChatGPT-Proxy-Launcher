@@ -29,6 +29,57 @@ function mount(service = new MockSetupService('normal', 0), showPrograms = false
 async function loaded() { await screen.findByRole('textbox', { name: '端口' }) }
 
 describe('settings prototype behavior', () => {
+  it('saves local MCP and Meetings independently without changing the launcher arguments', async () => {
+    const { user, service } = mount(); await loaded()
+    const local = screen.getByRole('switch', { name: '为本地 MCP 使用代理' })
+    const meetings = screen.getByRole('switch', { name: 'Meetings 代理（仅 Python）' })
+    expect(meetings).toHaveAccessibleDescription('实验性')
+    const preview = document.querySelector('.argument-preview')?.textContent
+    for (const [button, expected] of [[meetings, [false, true]], [local, [true, true]], [meetings, [true, false]], [local, [false, false]]] as const) {
+      await user.click(button)
+      expect(document.querySelector('.argument-preview')?.textContent).toEqual(preview)
+      await user.click(screen.getByRole('button', { name: '保存更改' }))
+      await screen.findByRole('button', { name: '完成' })
+      expect((await service.load()).mcp).toMatchObject({ local: expected[0], meetings: expected[1] })
+      expect(local).toHaveAttribute('aria-checked', String(expected[0]))
+      expect(meetings).toHaveAttribute('aria-checked', String(expected[1]))
+    }
+  })
+  it('documents the Meetings limitation and only allows HTTP proxies', async () => {
+    const { user } = mount(); await loaded()
+    const meetings = screen.getByRole('switch', { name: 'Meetings 代理（仅 Python）' })
+    const help = screen.getByRole('button', { name: 'Meetings 的代理范围' })
+    await user.hover(help)
+    await waitFor(() => expect(document.querySelector('.tooltip-popup[data-open]')).toHaveTextContent('主程序不受影响'))
+    await user.click(help)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('只控制 Python 辅助程序的代理')
+    expect(dialog).toHaveTextContent('主程序和录音的联网方式不变')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('radio', { name: 'SOCKS5' }))
+    expect(meetings).toHaveAttribute('data-disabled')
+    expect(screen.getByRole('switch', { name: '为本地 MCP 使用代理' })).not.toHaveAttribute('data-disabled')
+  })
+  it('leaves MCP out of unrelated saves and clears just Meetings on an incompatible protocol', async () => {
+    const { user, service } = mount(); await loaded()
+    const save = vi.spyOn(service, 'save')
+    const submit = async () => {
+      await user.click(screen.getByRole('button', { name: '保存更改' }))
+      await screen.findByRole('button', { name: '完成' })
+    }
+    await user.click(screen.getByRole('switch', { name: '为本地 MCP 使用代理' }))
+    await user.click(screen.getByRole('switch', { name: 'Meetings 代理（仅 Python）' }))
+    await submit()
+    await user.click(screen.getByRole('switch', { name: '桌面快捷方式' }))
+    await submit()
+    expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({ desktop: false }))
+    await user.click(screen.getByRole('radio', { name: 'HTTPS' }))
+    await submit()
+    expect(save).toHaveBeenNthCalledWith(3, expect.anything(), expect.objectContaining({ local: true, meetings: false }))
+    await user.click(screen.getByRole('switch', { name: '使用指定代理' }))
+    await submit()
+    expect(save).toHaveBeenNthCalledWith(4, expect.anything(), expect.objectContaining({ local: false, meetings: false }))
+  })
   it('validates initial settings and switches immediately and coalesces consecutive keystrokes', async () => {
     const base = new MockSetupService('normal', 0)
     const { options } = await base.load()

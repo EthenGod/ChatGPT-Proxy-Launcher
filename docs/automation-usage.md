@@ -189,6 +189,44 @@ $listed = Invoke-CglLocal @('companion', 'list')
 
 调用原生接口的进程须先等待配置器退出，再读结果。不能以 EXE 被创建或结果文件已出现判断完成。
 
+## 本地 MCP 代理
+
+当前源码构建的 Windows 配置器支持以下两种用法。已发布的 1.3.0 没有这些入口。
+
+图形界面中，展开 **代理**，分别选择 **为本地 MCP 使用代理** 和 **Meetings 代理（仅 Python）**，然后保存。Meetings 包含主程序和 Python 辅助程序。此处只控制 Python 辅助程序的代理，主程序和录音的联网方式不变。
+
+关闭对应开关并保存即可单独撤销。关闭代理总开关并保存会撤销两项。选择 HTTP 以外的协议并保存会撤销 Python 辅助程序的代理设置。兼容界面没有这些开关。
+
+配置器根据备份和当前文件识别自己管理的选项。没有可用配置时开关不可用。保存前会再次核对文件。如果后续部署失败，配置器会尝试还原本次更改。未改动这两项及对应代理条件时不会改写 MCP 配置。日常启动不读取该配置。
+
+以下命令可直接管理代理变量，不经过图形界面。
+
+先确认 Codex 已有可用的代理环境，只给可信的本地服务开启。配置器只写变量名。服务启动后能读到对应的实际值，包括代理地址中可能存在的凭据。Meetings 的 Python 请求需要 `HTTPS_PROXY` 指向 `http://` 代理。单独设置 `ALL_PROXY` 不够。
+
+```powershell
+$setup = (Resolve-Path '.\outputs\ChatGPTLauncherSetup.exe').Path
+function Invoke-CglMcpProxy([string]$Options) {
+    $p = Start-Process -FilePath $setup -ArgumentList "--mcp-proxy $Options" -WindowStyle Hidden -Wait -PassThru
+    try { $p.ExitCode } finally { $p.Dispose() }
+}
+Invoke-CglMcpProxy 'check --meetings'
+```
+
+| 参数 | 操作 |
+| --- | --- |
+| `check` 或 `check --meetings` | 只检查配置差异，不联网。 |
+| `enable` | 给用户配置中启用的本地 stdio 服务补齐 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 和 `NODE_USE_ENV_PROXY`。跳过远程服务、已有专用代理的服务和 Meetings。 |
+| `enable --meetings` | 同时用同名用户条目调用已安装的 Meetings 脚本，保留清单所需变量，补充 `HTTPS_PROXY` 和 `NO_PROXY`。 |
+| `restore` | 撤销本轮所有改动。想只保留普通服务时，撤销后再执行 `enable`。 |
+
+把示例最后一行的参数换成所需操作。返回 0 表示已满足配置或操作成功，10 表示检查发现待写入的内容。20 表示参数错误，21 表示无法确认配置或备份仍匹配，22 表示配置格式或大小不支持，23 表示 Meetings 安装、清单或用户设置不符合条件，50 表示文件访问或替换失败。
+
+配置器读取 `CODEX_HOME` 下的 `config.toml`，默认目录为 `%USERPROFILE%\.codex`。首次更改会在同目录保留原文件 `config.toml.launcher-<编号>.bak`。备份含完整配置，请勿分享。后来改过配置或备份时，程序会停止自动恢复。请对照备份，只撤销对应的 `env_vars` 改动和新增的 Meetings 条目，核对后去掉开头的管理标记。
+
+同名条目优先于插件注册，可能影响侧栏和工具归属。单独调整本地 MCP 时会保留已管理的 Meetings 条目，不会刷新插件路径。插件升级后请运行 `check --meetings`。确需更新两项时执行 `enable --meetings`。若只使用 Meetings，可在界面关闭这一项并保存，再重新开启并保存。
+
+首次开启或显式刷新 Meetings 时，若有多个候选版本、已禁用插件、存在同名用户条目或入口文件与本地清单不符，配置器会停止写入。请勿修改插件缓存。执行后保存工作并完全退出、重新打开 ChatGPT。原生 Meetings 程序、Skydive 和远程 MCP 不在此设置范围内。
+
 ## 配置、停用和移除
 
 配置请求例子如下。ID 应与清单一致：

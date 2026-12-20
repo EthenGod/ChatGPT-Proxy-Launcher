@@ -33,7 +33,7 @@ interface SetupActions {
   setPreferences?(dark: boolean, language: string): Promise<{ preferences: SetupSnapshot['preferences']; warnings: MessageKey[] }>
   load(): Promise<SetupSnapshot>
   detectPort(protocol: string, host: string): Promise<Detection>
-  save(options: SetupOptions): Promise<SaveResult>
+  save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>
 }

@@ -57,7 +57,7 @@ export function createSetupService(): DesktopSetupService {
       if (typeof result.port !== 'string' || typeof result.source !== 'string' || typeof result.message !== 'string') throw new Error('Invalid detection result')
       return { ...result, port: result.port || null }
     },
-    save: async options => parseSaveResult(await call('save_setup', { options })),
+    save: async (options, mcp) => parseSaveResult(await call('save_setup', mcp ? { options, mcp } : { options })),
     chooseDirectory: async initial => (await call<{ path: string }>('choose_setup_directory', { initial })).path || null,
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
