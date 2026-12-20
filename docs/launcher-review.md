@@ -100,6 +100,31 @@ ProxiFyre 拿到的是程序发起连接时使用的地址。其 [SOCKS5 请求]
 
 复测前述三个公开目标。两轮分别交给 SOCKS5 域名时，TLS 校验通过 2/3、3/3。使用本机 IPv4 时两轮均为 0/3。第二轮改用独立解析得到的 IPv4 时通过 3/3。域名路径仍有一次握手中断。真实应用需分别在代理先启动、应用先启动、系统 DNS 已有缓存时测试。
 
+### 最小 HTTPS 域名选择试验
+
+目标是让按程序转发的 HTTPS 请求使用正确的域名，不依赖整机 DNS 缓存。现有 ChatGPT 和 Codex 的代理逻辑不变。以下代码仅用于测试，正式程序没有安装驱动、监听端口或接管连接。
+
+| 差异 | ProxyBridge Windows 4.4.0 | ProxiFyre 2.11.0 |
+| --- | --- | --- |
+| 如何接收连接 | [WinDivert 和本地转发服务](https://proxybridge.interceptsuite.com/docs/windows-how-it-works/) | [Windows Packet Filter 和转发引擎](https://github.com/wiresock/proxifyre/blob/v2.11.0/docs/installer.md) |
+| 交给上游的内容 | 在 SOCKS5 域名选项开启且 DNS 缓存命中时发送域名，否则发送 IP | 普通 SOCKS5 连接发送 IP。可另行代理捕获到的普通 DNS 请求，影响其他应用 |
+| 可借鉴的部分 | 按程序选择，握手后复用转发线程，域名可直接交给现有代理 | 精确路径模式、可选的子进程跟踪和有界缓冲 |
+
+**建议先做独立组件。** 如果验证进程归属的前置组件可用，先只处理 Skydive 和 Meetings 的外部 TCP 443。排除回环、内网和代理自身。不要把通用的 Python、Node 或整棵 Codex 进程树纳入。只保留一个已验证的本机代理入口。组件必须在第一条请求之前就绪。不要由启动器自动安装驱动、替用户改动代理或在每次启动时运行探测。
+
+**目前验证的环节**　[独立选择器](../tests/TlsRoute.h)只检查测试客户端生成的 [TLS 握手](https://www.rfc-editor.org/rfc/rfc6066.html#section-3)。首条握手消息最多 16 KiB，最多跨 8 条 TLS 记录。命中 `chatgpt.com` 或 `ab.chatgpt.com` 时生成指向原域名的 SOCKS5 请求。未命中、重名、畸形或出现 [ECH 扩展](https://www.rfc-editor.org/rfc/rfc9849.html)时不选目标。为避免误用外层域名，试验也拒绝仅用于兼容性测试的 ECH 占位扩展。没有有效域名时不自动直连。
+
+- [离线测试](../tests/tls-route-tests.cpp)覆盖逐字节输入、跨记录分段、大小边界、无效目标和 5000 次变异。默认测试不联网。Windows x64 构建中，每个选择器的固定状态占 72 字节。完整握手直接读取输入。分片时才额外分配 16 KiB，得出结论或销毁对象时释放。这些数字不含套接字、输入和转发缓冲。
+- [可选联网试验](../tests/probe-tls-route.py)仅用 Python 3 标准库为上述两个公开域名分别生成 TLS 1.2 和 1.3 握手。先校验选择器生成的目标，再连接本机 SOCKS5 端口并发送原始握手。测试客户端校验证书，发送不带登录信息的 HEAD 请求。运行前先执行 `tests\test-build.cmd`。示例中的端口要换成实际 SOCKS5 或混合端口。Python 不参与正式构建。
+
+```powershell
+python -I -B tests/probe-tls-route.py --socks-port 1080
+```
+
+**隔离结果**　四条连接均通过证书校验。按源端口确认四条都使用代理出口。两个 TLS 版本访问第一个目标均收到 HTTP 200，访问第二个目标均收到 HTTP 403。403 表示请求被拒绝。只证明这条连接路径能到达服务。
+
+**仍需验证**　选择器没有识别真实进程、接入驱动或转发其他应用的流量。若应用在 DNS 阶段就失败，不会产生可供选择的握手。真实客户端使用的其他域名、加密握手、QUIC、UDP 和会议功能均未覆盖。接入前还需限制并发和等待时间，处理进程退出、证书错误和断网恢复。不能将试验结果作为完整代理的性能或安全承诺。
+
 ### ProxiFyre 定制边界
 
 1. **先核对进程。** 当前 Meetings 插件内有三份同名程序，包含两个路径不同的 x64 文件。核对实际运行路径、架构和版本，更新后重新发现。不要靠文件名或全局匹配 Python、Node。隔离调用 [2.11.0 的匹配函数](https://github.com/wiresock/proxifyre/blob/v2.11.0/netlib/src/proxy/app_match_pattern.h#L347-L364)时，裸文件名也匹配了追加文件扩展名的样例。用限定目录和版本段的完整路径模式可排除该样例。
