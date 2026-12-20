@@ -490,6 +490,20 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
     catch (...) { return ERROR_INVALID_DATA; }
 }
 
+extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t* backupId,
+    const uint8_t* before, size_t beforeLength, const uint8_t* after, size_t afterLength, uint32_t* commit) noexcept {
+    if (!commit || !path || !backupId || !before || !after || beforeLength > 1024 * 1024 || afterLength > 1024 * 1024)
+        return ERROR_INVALID_PARAMETER;
+    *commit = 0;
+    try {
+        const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
+            std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
+            reinterpret_cast<const wchar_t*>(backupId));
+        *commit = DescribeCommit(result.commit).code;
+        return result.code;
+    } catch (const automation::IoError& error) { return error.code; }
+    catch (...) { *commit = 3; return ERROR_GEN_FAILURE; }
+}
 extern "C" int32_t setup_bridge_headless(const uint16_t* tail, size_t tailLength,
     const uint8_t* pathBytes, size_t pathsLength) noexcept {
     static_assert(sizeof(wchar_t) == sizeof(uint16_t), "Windows UTF-16 ABI required");

@@ -39,6 +39,8 @@ const helpTitles = {
   'ui.help.proxy': 'setup.dialog.proxy',
   'help.codex': 'setup.help.codex',
   'help.cloudcodex': 'setup.help.cloudcodex',
+  'ui.mcp.help': 'ui.mcp.title',
+  'ui.meetings.help': 'ui.meetings.title',
   'help.fallback': 'setup.help.fallback',
   'setup.hint.directory': 'ui.help.directory',
   'ui.help.programs': 'ui.help.programs.title',
@@ -57,6 +59,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
 }) {
   const [snapshot, setSnapshot] = useState<SetupSnapshot | null>(null)
   const [options, setOptions] = useState<SetupOptions | null>(null)
+  const [mcpDraft, setMcpDraft] = useState<SetupSnapshot['mcp']>()
   const [language, setLanguage] = useState('auto')
   const [dark, setDark] = useState(true)
   const requestedDark = useRef(true)
@@ -104,7 +107,13 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const samplePrograms = service.picker?.programs ?? []
   const resolved = resolveLanguage(language, service.native ? snapshot?.preferences.resolvedLanguage : undefined)
   const t = translator(resolved)
-  const dirty = !!options && !!snapshot && !sameOptions(options, snapshot.options)
+  const mcp = mcpDraft ?? snapshot?.mcp
+  const local = !!options?.proxy && !!mcp?.local
+  const meetings = !!options?.proxy && options.protocol === 'http' && !!mcp?.meetings
+  const proxyChanged = options?.proxy !== snapshot?.options.proxy || options?.protocol !== snapshot?.options.protocol
+  const mcpChange = mcp?.revision && (mcpDraft || proxyChanged) && (local !== snapshot?.mcp?.local || meetings !== snapshot?.mcp?.meetings)
+    ? { local, meetings, revision: mcp.revision } : undefined
+  const dirty = !!mcpChange || (!!options && !!snapshot && !sameOptions(options, snapshot.options))
   const { validation, previewValue, resetValidation } = useSetupValidation(service, options, resolved, busy || loading || closed)
   const locked = busy || loading || result?.commit === 'rollback-incomplete'
 
@@ -172,7 +181,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       if (!alive.current || revision !== loadRevision.current) return
       setLoadError(null)
       resetValidation()
-      setSnapshot(data); setOptions({ ...data.options }); setLanguage(data.preferences.language)
+      setSnapshot(data); setOptions({ ...data.options }); setMcpDraft(undefined); setLanguage(data.preferences.language)
       requestedLanguage.current = data.preferences.language
       setError(null); setPreferenceWarnings([])
       setDark(data.preferences.dark); setResult(null); setNotice(null)
@@ -310,6 +319,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     if (['host', 'port', 'protocol', 'proxy'].includes(key)) { ++detectRevision.current; setDetectionPhase('idle'); noticeManager.close('activity') }
     setOptions({ ...options, [key]: value }); setResult(null); setNotice(null); setError(null)
   }
+  function changeMcp(key: 'local' | 'meetings', enabled: boolean) {
+    if (!mcp?.revision || locked || activeOperation.current) return
+    setMcpDraft({ ...mcp, [key]: enabled }); setResult(null); setNotice(null); setError(null)
+  }
   function changeProxy(enabled: boolean) {
     if (!options || locked || activeOperation.current || enabled === options.proxy) return
     update('proxy', enabled)
@@ -344,10 +357,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     const revision = loadRevision.current
     const currentPage = () => alive.current && revision === loadRevision.current
     try {
-      const saved = await service.save(submitted)
+      const saved = mcpChange ? await service.save(submitted, mcpChange) : await service.save(submitted)
       if (!currentPage()) return
       setResult(saved); setError(null)
       if (saved.commit === 'saved') {
+        setMcpDraft(undefined)
         try {
           const state = await service.load()
           if (!currentPage()) return
@@ -360,7 +374,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           savedWithoutSnapshot.current = true
           const committed = saved.options ?? submitted
           setOptions(committed)
-          setSnapshot(current => current && { ...current, options: committed, deployed: true, hasSettings: true,
+          setSnapshot(current => current && { ...current, mcp: mcpChange ? { ...mcpChange, revision: '' } : current.mcp, options: committed, deployed: true, hasSettings: true,
             validArguments: true, notice: '', deployedVersion: '' })
           reportFailure('ui.save.refreshfailed', cause)
         }
@@ -401,9 +415,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     finally { openingLocation.current = false }
   }
   const errorDetails = (issue: ErrorInfo) => <ErrorDetails error={issue} t={t} disabled={busy} onOpenConflict={openLocation} />
-  const helpButton = (key: keyof typeof helpTitles) => {
+  const helpButton = (key: keyof typeof helpTitles, hint?: MessageKey) => {
     const label = t(helpTitles[key])
-    return <Hint label={label}><Button className="icon-button help-button" aria-label={label} onClick={() => { setHelp(key); openDialog('help') }} disabled={busy}><CircleHelp size={16} /></Button></Hint>
+    return <Hint label={hint ? t(hint) : label}><Button className="icon-button help-button" aria-label={label} onClick={() => { setHelp(key); openDialog('help') }} disabled={busy}><CircleHelp size={16} /></Button></Hint>
   }
   const portError = options?.proxy ? portErrorKey(options.port) : undefined
   const invalidInput = !!portError || previewValue?.valid === false
@@ -488,6 +502,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                 <Toggle label={t('setup.option.codex')} checked={options.codexEnv} disabled={locked} onChange={value => update('codexEnv', value)} help={helpButton('help.codex')} />
                 <Toggle className="cloud-codex-row" label={t('setup.option.cloudcodex')} checked={options.cloudCodex} disabled={locked || !supportsCloudCodex(options)}
                   onChange={value => update('cloudCodex', value)} help={helpButton('help.cloudcodex')} />
+                <Toggle className="mcp-local-row" label={t('ui.mcp.label')} checked={local} disabled={locked || !mcp?.revision}
+                  onChange={value => changeMcp('local', value)} help={helpButton('ui.mcp.help', mcp?.revision ? 'ui.mcp.hint' : 'ui.mcp.unavailable')} />
+                <Toggle className="mcp-meetings-row" label={t('ui.meetings.label')} badge={t('ui.experimental')} checked={meetings}
+                  disabled={locked || !mcp?.revision || options.protocol !== 'http'} onChange={value => changeMcp('meetings', value)}
+                  help={helpButton('ui.meetings.help', !mcp?.revision ? 'ui.mcp.unavailable' : options.protocol !== 'http' ? 'ui.meetings.http' : 'ui.meetings.hint')} />
               </div>
             </Collapsible.Panel></Collapsible.Root></section>
           <section className="settings-section" aria-labelledby="preview-title" aria-busy={checking}><div className="preview-heading"><h2 ref={observeTextReflow} id="preview-title">{t('setup.section.preview')}</h2>

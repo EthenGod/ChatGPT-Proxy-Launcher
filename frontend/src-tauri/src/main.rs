@@ -8,6 +8,7 @@ mod embedded_assets;
 #[cfg(feature = "test-harness")]
 mod harness;
 mod jobs;
+mod mcp_proxy;
 mod model;
 
 use model::{
@@ -48,7 +49,10 @@ async fn read_setup_state(state: tauri::State<'_, NativeState>) -> Result<Snapsh
     }
     state
         .run(|paths| {
-            let snapshot = bridge::read_state(paths)?;
+            let mut snapshot = bridge::read_state(paths)?;
+            if !cfg!(feature = "ui-prototype") {
+                snapshot.mcp = Some(mcp_proxy::status(&mcp_home()).unwrap_or_default());
+            }
             #[cfg(feature = "test-harness")]
             harness::record_read(&snapshot);
             Ok(snapshot)
@@ -80,6 +84,7 @@ async fn detect_setup_port(
 async fn save_setup(
     state: tauri::State<'_, NativeState>,
     options: Options,
+    mcp: Option<model::McpSettings>,
 ) -> Result<SaveResult, BridgeError> {
     if cfg!(feature = "ui-prototype") {
         return Err(BridgeError::native(ERROR_ACCESS_DENIED));
@@ -88,7 +93,10 @@ async fn save_setup(
         .run(move |paths| {
             #[cfg(feature = "test-harness")]
             harness::record_action(Action::Save);
-            Ok(bridge::save(options, paths))
+            Ok(match mcp {
+                Some(settings) => mcp_proxy::save(&mcp_home(), settings, options, paths),
+                None => bridge::save(options, paths),
+            })
         })
         .await
 }
@@ -243,6 +251,17 @@ async fn close_setup_window(
     Ok(())
 }
 
+fn mcp_home() -> std::path::PathBuf {
+    #[cfg(feature = "test-harness")]
+    return harness::root().to_owned();
+    #[cfg(not(feature = "test-harness"))]
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))
+        .unwrap_or_default()
+}
+
 fn main() {
     let tail = bootstrap::current_command_tail();
     if cfg!(feature = "program-sample") {
@@ -251,6 +270,17 @@ fn main() {
         }
     } else {
         bridge::initialize();
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-proxy")) {
+        let home = mcp_home();
+        let args: std::result::Result<Vec<_>, _> = std::env::args_os()
+            .skip(2)
+            .map(|x| x.into_string())
+            .collect();
+        let code = args
+            .map_err(|_| 20)
+            .and_then(|args| mcp_proxy::execute(&home, &args));
+        std::process::exit(code.unwrap_or_else(|e| e));
     }
     #[cfg(not(feature = "test-harness"))]
     let paths: Option<Vec<u8>> = None;

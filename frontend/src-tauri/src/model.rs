@@ -55,9 +55,19 @@ pub struct Preferences {
     pub resolved_language: String,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSettings {
+    pub local: bool,
+    pub meetings: bool,
+    pub revision: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpSettings>,
     pub schema_version: u32,
     pub setup_version: String,
     pub deployed_version: String,

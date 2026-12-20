@@ -49,6 +49,12 @@ Testing covered Windows x64, launcher 1.3.0, desktop package 26.1215.5372.0 and 
 
 Tools such as ProxiFyre can pass a locally resolved IP address to the proxy. In a test, handing the proxy a domain name produced a response, but using the locally resolved IP failed. Even if a rule matches, check name resolution and return traffic. ProxiFyre DNS forwarding affects other programs. See the [test results and limitations in Chinese](launcher-review.md#proxifyre-按程序转发评估). The launcher does not install or enable this tool.
 
+## Passing proxy settings to local MCP servers
+
+The setup tool built from current source can pass proxy variables to local MCP servers. The published 1.3.0 release does not include this command. You can opt in to Meetings Python requests separately. An isolated test reached a public page through the proxy with both a local Node server and the original Python connection pool. Signed-in meeting lists and native features still need separate checks.
+
+Enabling Meetings gives a user entry precedence over the plugin and may affect the sidebar. Check the path after plugin updates. See [setup and restore instructions in Chinese](automation-usage.md#本地-mcp-代理).
+
 ## What can be forwarded without a driver?
 
 If you already use Mihomo, it can listen on a separate local address for each destination and reach the original domain through a proxy. This [fixed port forwarding](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/) requires no TUN, Windows proxy or additional background program. The launcher does not configure it automatically.

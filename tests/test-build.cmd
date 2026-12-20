@@ -7,6 +7,8 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests\bu
 if errorlevel 1 exit /b %errorlevel%
 call build.cmd
 if errorlevel 1 exit /b %errorlevel%
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests\mcp-proxy-tests.ps1
+if errorlevel 1 exit /b %errorlevel%
 set "SETUP_VALUE_OBJECTS=work\SetupArguments.obj work\CodexEnv.obj work\AutomationJson.obj work\AutomationIO.obj work\DeploymentDiscovery.obj advapi32.lib"
 call tools\msvc-env.cmd
 if errorlevel 1 exit /b %errorlevel%

@@ -16,7 +16,14 @@ export interface SetupOptions {
 
 export const defaultFallback = 'stop'
 
+export interface McpSettings {
+  local: boolean
+  meetings: boolean
+  revision: string
+}
+
 export interface SetupSnapshot {
+  mcp?: McpSettings
   schemaVersion: 1
   setupVersion: string
   deployedVersion: string
@@ -50,6 +57,12 @@ export function parseOptions(value: unknown): SetupOptions {
 /** A malformed/older native response must never become a partially valid form. */
 export function parseSnapshot(value: unknown): SetupSnapshot {
   const state = nativeRecord(value)
+  if (state.mcp !== undefined) {
+    const mcp = nativeRecord(state.mcp)
+    if (typeof mcp.local !== 'boolean' || typeof mcp.meetings !== 'boolean' || typeof mcp.revision !== 'string') {
+      throw new Error('Invalid MCP state')
+    }
+  }
   const preferences = nativeRecord(state.preferences)
   if (state.schemaVersion !== 1 || !Number.isSafeInteger(state.payloadBytes) || Number(state.payloadBytes) <= 0) {
     throw new Error('Unsupported native response')

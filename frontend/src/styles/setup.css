@@ -110,7 +110,7 @@ button svg { flex-shrink: 0; }
 .setting-label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; line-height: 20px; }
 .setting-label:has(.help-button) { flex-wrap: nowrap; }
 .setting-row:has(.switch[data-disabled]) .setting-label > [data-motion-text] { color: var(--gray-11); }
-.cloud-codex-row .setting-label > [data-motion-text] { transition: color var(--motion-fast) ease-out; }
+:is(.cloud-codex-row, .mcp-local-row, .mcp-meetings-row) .setting-label > [data-motion-text] { transition: color var(--motion-fast) ease-out; }
 .setting-badge { margin-left: 4px; padding: 1px 6px; font-size: 12px; line-height: 18px; border-radius: var(--radius-small); background: var(--gray-3); color: var(--gray-11); }
 .switch { position: relative; width: 36px; height: 22px; padding: 2px; border-radius: var(--radius-pill); border: 1px solid transparent; display: flex; align-items: center; flex-shrink: 0; background: var(--gray-7); cursor: pointer; transition: background-color var(--motion-fast) ease-out; }
 .switch::before { content: ''; position: absolute; inset: -4px 0; border-radius: inherit; }
@@ -118,7 +118,7 @@ button svg { flex-shrink: 0; }
 .switch:hover:not([data-checked], [data-disabled]) { background: var(--gray-8); }
 .switch[data-checked]:hover:not([data-disabled]) { background: var(--blue-10); }
 .switch[data-disabled] { opacity: .45; cursor: default; }
-.cloud-codex-row .switch { transition-property: background-color, opacity; }
+:is(.cloud-codex-row, .mcp-local-row, .mcp-meetings-row) .switch { transition-property: background-color, opacity; }
 .switch-thumb { width: 16px; height: 16px; background: white; border-radius: var(--radius-pill); box-shadow: 0 1px 2px #0003; transform-origin: left center; transform: translateX(var(--thumb-x, 0px)) scaleX(var(--thumb-scale, 1)); transition: transform var(--motion-fast) var(--motion-space); }
 .switch[data-checked] .switch-thumb { --thumb-x: 14px; transform-origin: right center; }
 .switch:active:not([data-disabled]) .switch-thumb { --thumb-scale: 1.12; }

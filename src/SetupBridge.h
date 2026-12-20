@@ -36,6 +36,8 @@ uint32_t setup_bridge_action(uint32_t action, const uint8_t* request, size_t req
     SetupBridgeBuffer* output, uint32_t* commit) SETUP_NOEXCEPT;
 int32_t setup_bridge_headless(const uint16_t* tail, size_t tailLength,
     const uint8_t* paths, size_t pathsLength) SETUP_NOEXCEPT;
+uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t* backupId,
+    const uint8_t* before, size_t beforeLength, const uint8_t* after, size_t afterLength, uint32_t* commit) SETUP_NOEXCEPT;
 // The trusted host supplies the same NUL-terminated class name to both GUI modes.
 // On success the caller owns both handles. A duplicate opens no editor.
 uint32_t setup_bridge_acquire_gui(const uint16_t* windowClass, void** session, void** user) SETUP_NOEXCEPT;

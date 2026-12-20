@@ -457,6 +457,37 @@ std::wstring ErrorText(DWORD error) {
 std::wstring Join(const std::wstring& directory, const std::wstring& file) {
     return directory + (!directory.empty() && directory.back() == L'\\' ? L"" : L"\\") + file;
 }
+Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
+    const std::vector<BYTE>& replacement, const std::wstring& backupId) {
+    if (path != Join(Parent(path), L"config.toml") || (!backupId.empty()
+        && (backupId.size() != 32 || backupId.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)))
+        return {ERROR_INVALID_PARAMETER, {}};
+    automation::CheckPlainPath(path);
+    Snapshot original{true, std::move(expected)};
+    std::vector<BYTE> name;
+    if (!backupId.empty()) PrepareEnvRename(name, path + L".launcher-" + backupId + L".bak");
+    EnvChange change;
+    auto result = WriteEnv(path, original, replacement, change);
+    if (result && !change.original) return {ERROR_INVALID_HANDLE, {}, {}, CommitState::Incomplete};
+    if (result && !name.empty()) {
+        // Rename the verified, displaced original without replacing any existing backup.
+        if (SetFileInformationByHandle(change.original.value, FileRenameInfo, name.data(),
+            static_cast<DWORD>(name.size()))) return {ERROR_SUCCESS, {}, {}, CommitState::Committed};
+        result.code = GetLastError();
+    } else if (result) {
+        result = change.DiscardOriginal();
+    }
+    if (!result && !change.backupPath.empty()) {
+        auto undo = change.Undo(path, replacement);
+        if (!undo) {
+            undo.commit = CommitState::Incomplete;
+            return undo;
+        }
+        result.commit = CommitState::RolledBack;
+    }
+    if (result) result.commit = CommitState::Committed;
+    return result;
+}
 Result GetPaths(Paths& paths) {
     PWSTR local = nullptr, startup = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
