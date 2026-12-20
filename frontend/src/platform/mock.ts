@@ -1,5 +1,5 @@
 import { version as setupVersion } from '../../package.json'
-import type { SetupOptions, SetupSnapshot } from './types'
+import { defaultFallback, type SetupOptions, type SetupSnapshot } from './types'
 import type { PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
 import { translator, resolveLanguage, type MessageKey } from '../i18n'
 import { portErrorKey } from '../features/setup/options'
@@ -42,7 +42,7 @@ function previewOptions(options: SetupOptions) {
   if (options.extra.length > 16000 || /[\r\n\0]/.test(options.extra)) errors.extra = 'ui.invalid.extra'
   if (/[\r\n\0]/.test(options.bypass)) errors.bypass = 'ui.invalid.bypass'
   const parts: string[] = []
-  if (options.fallback !== 'app-id') parts.push(`--launcher-fallback=${options.fallback}`)
+  if (options.fallback !== defaultFallback) parts.push(`--launcher-fallback=${options.fallback}`)
   if (!options.cloudCodex) parts.push('--launcher-no-cloud-proxy')
   if (options.proxy) parts.push(quoteArgument(`--proxy-server=${options.protocol}://${options.host}:${options.port}`))
   if (options.silent) parts.push('--no-startup-window')
@@ -75,7 +75,7 @@ export class MockSetupService implements PreviewSetupService {
       schemaVersion: 1, defaultDirectory, setupVersion, deployedVersion: scenario === 'unknown' ? '' : '1.1.2',
       deployed: !['first', 'missing'].includes(scenario), hasSettings: scenario !== 'first', validArguments: true, notice: '', payloadBytes: 1,
       preferences: { dark: true, language: 'auto', resolvedLanguage: 'zh-CN' },
-      options: { startup: false, silent: scenario === 'silent', desktop: true, proxy: true, codexEnv: true, cloudCodex: true, fallback: 'app-id',
+      options: { startup: false, silent: scenario === 'silent', desktop: true, proxy: true, codexEnv: true, cloudCodex: true, fallback: defaultFallback,
         protocol: 'http', host: '127.0.0.1', port: '7890', bypass: '', extra: '',
         directory: scenario === 'long' ? 'C:\\Apps\\' + '较长的目录名称\\'.repeat(12) + 'ChatGPT Launcher' : defaultDirectory },
     }

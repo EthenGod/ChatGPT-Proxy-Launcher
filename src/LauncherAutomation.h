@@ -9,7 +9,7 @@ struct Invocation {
     enum class Mode { Normal, Check, Info, Chain } mode = Mode::Normal;
     PCWSTR forwarded = nullptr;
     std::wstring cloudProxy;
-    launch::Fallback fallback = launch::Fallback::AppId;
+    launch::Fallback fallback = launch::DefaultFallback;
     RunOptions options;
     automation::ResultFile output;
     DWORD writeError = ERROR_SUCCESS;

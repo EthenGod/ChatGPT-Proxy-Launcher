@@ -5,7 +5,7 @@ export interface SetupOptions {
   proxy: boolean
   codexEnv: boolean
   cloudCodex: boolean
-  fallback: 'app-id' | 'direct' | 'stop'
+  fallback: 'stop' | 'app-id' | 'direct'
   protocol: string
   host: string
   port: string
@@ -13,6 +13,8 @@ export interface SetupOptions {
   extra: string
   directory: string
 }
+
+export const defaultFallback = 'stop'
 
 export interface SetupSnapshot {
   schemaVersion: 1
@@ -34,7 +36,7 @@ export function nativeRecord(value: unknown): Record<string, unknown> {
 }
 
 export function parseOptions(value: unknown): SetupOptions {
-  const options: Record<string, unknown> = { cloudCodex: true, fallback: 'app-id', ...nativeRecord(value) }
+  const options: Record<string, unknown> = { cloudCodex: true, fallback: defaultFallback, ...nativeRecord(value) }
   if (options.fallback !== 'app-id' && options.fallback !== 'direct' && options.fallback !== 'stop') throw new Error('Invalid launch fallback')
   for (const key of ['startup', 'silent', 'desktop', 'proxy', 'codexEnv', 'cloudCodex']) {
     if (typeof options[key] !== 'boolean') throw new Error('Invalid native option')

@@ -63,9 +63,11 @@ The setup tool follows the Windows display language by default. It supports 简�
 
 Choose a fallback under **Advanced settings → If the Windows app alias is unavailable**. Saving applies the choice to the desktop and sign-in shortcuts. It has no effect when the alias works.
 
-- **Use the app ID (default)** keeps package identity and proxy arguments. Windows chooses the working directory. The launcher cannot set the cloud Codex proxy separately. It skips companion programs if Windows reuses an instance or a new process cannot be confirmed.
+- **Stop launching (default)** skips other launch methods and companion programs.
+- **Use the app ID** keeps package identity and proxy arguments. Windows chooses the working directory. The launcher cannot set the cloud Codex proxy separately. It skips companion programs if Windows reuses an instance or a new process cannot be confirmed.
 - **Run ChatGPT.exe directly** keeps the previous cloud Codex proxy and working directory behavior. Skydive may not open.
-- **Stop launching** skips other launch methods and companion programs.
+
+Version 1.3.0 used the app ID by default. After upgrading, shortcuts without an explicit fallback stop if the alias is unavailable. To keep using the app ID, select it again and save.
 
 If Windows denies permission to start the process, the launcher returns an error without retrying.
 

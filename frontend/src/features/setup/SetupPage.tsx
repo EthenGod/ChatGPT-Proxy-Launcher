@@ -514,7 +514,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                 <div className="fallback-field field">
                   <div className="field-heading"><span ref={observeTextReflow}>{t('setup.label.fallback')}</span>{helpButton('help.fallback')}</div>
                   <ChoiceMenu label={t('setup.label.fallback')} disabled={locked} value={options.fallback}
-                    items={[{ value: 'app-id', label: t('setup.fallback.appid') }, { value: 'direct', label: t('setup.fallback.direct') }, { value: 'stop', label: t('setup.fallback.stop') }]}
+                    items={[
+                      { value: 'stop', label: t('setup.fallback.stop') },
+                      { value: 'app-id', label: t('setup.fallback.appid') },
+                      { value: 'direct', label: t('setup.fallback.direct') },
+                    ]}
                     onChange={value => { if (value === 'app-id' || value === 'direct' || value === 'stop') update('fallback', value) }} />
                   <span className="fallback-hint" ref={observeTextReflow} aria-live="polite">{t(options.fallback === 'direct'
                     ? 'setup.fallback.directhint' : options.fallback === 'stop' ? 'setup.fallback.stophint' : 'setup.fallback.appidhint')}</span>

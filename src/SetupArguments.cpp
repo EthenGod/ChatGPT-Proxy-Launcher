@@ -78,7 +78,7 @@ std::wstring QuoteArgument(const std::wstring& value) {
 }
 Result BuildArguments(const Options& options, std::wstring& arguments) {
     arguments.clear();
-    const bool fallbackSwitch = options.fallback != launch::Fallback::AppId;
+    const bool fallbackSwitch = options.fallback != launch::DefaultFallback;
     if (fallbackSwitch) arguments.append(launch::Prefix).append(launch::Name(options.fallback));
     if (!options.cloudCodex) Append(arguments, cloudproxy::OffSwitch);
     if (options.proxy) {
@@ -119,7 +119,7 @@ Result BuildArguments(const Options& options, std::wstring& arguments) {
 }
 Result ParseArguments(const std::wstring& arguments, Options& options) {
     options.proxy = false; options.cloudCodex = true; options.silent = false; options.bypass.clear(); options.extra.clear();
-    options.fallback = launch::Fallback::AppId;
+    options.fallback = launch::DefaultFallback;
     std::vector<Token> tokens;
     Result result = Tokens(arguments, tokens);
     if (!result) { options.extra = arguments; return result; }

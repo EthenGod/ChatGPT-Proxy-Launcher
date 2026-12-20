@@ -424,11 +424,15 @@ static int ParameterTests() {
             saved.fallback = fallback; saved.cloudCodex = cloud;
             REQUIRE(BuildArguments(saved, args) && ParseArguments(args, parsed));
             REQUIRE(parsed.fallback == fallback && parsed.cloudCodex == cloud && parsed.extra == options.extra);
+            if (fallback == launch::Fallback::Stop) REQUIRE(args.find(launch::Prefix) == args.npos);
+            else REQUIRE(args.find(std::wstring(launch::Prefix) + launch::Name(fallback) + L" ") == 0);
             std::wstring again;
             REQUIRE(BuildArguments(parsed, again) && again == args);
         }
     }
-    REQUIRE(ParseArguments(legacyArgs, parsed) && parsed.fallback == launch::Fallback::AppId);
+    parsed.fallback = launch::Fallback::AppId;
+    REQUIRE(ParseArguments(legacyArgs, parsed) && parsed.fallback == launch::Fallback::Stop);
+    REQUIRE(ParseArguments(L"--launcher-fallback=stop " + legacyArgs, parsed) && parsed.fallback == launch::Fallback::Stop);
     Options reserved;
     reserved.extra = L"\"--launcher-fallback=direct\"";
     REQUIRE(!BuildArguments(reserved, args));

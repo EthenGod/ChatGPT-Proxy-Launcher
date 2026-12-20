@@ -98,7 +98,7 @@ Json DeploymentInfo(const std::wstring& root) {
 int Invocation::Parse(PCWSTR raw) noexcept {
     forwarded = raw;
     cloudProxy.clear();
-    fallback = launch::Fallback::AppId;
+    fallback = launch::DefaultFallback;
     try {
         // Ordinary launch retains the complete original tail and does not initialize JSON or COM.
         PCWSTR cursor = raw;

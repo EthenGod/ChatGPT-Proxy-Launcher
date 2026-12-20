@@ -6,7 +6,7 @@
 
 - `refactor/ui` 的第 4 阶段实现和本机隔离检查已完成。默认构建使用 Tauri，旧 GUI 保留独立入口。补充检查覆盖生命周期、三语、主题、短窗口、键盘和无障碍媒体模拟。正式包的只读加载、后台预检、真实端口发现和现有代理 HTTPS 连通检查也已通过。Windows 150% / 200% 缩放及系统高对比度按用户要求暂缓；其余外部环境验收见 `docs/ui-refactor.md` 顶部清单。不把公共 HTTPS 成功等同于 Codex 对话或 WebSocket 成功。界面重构已合入 `master`。正式版从该分支打包，发布附件见 `Releases/v1.2.1/`。
 - 真实退出验收可能关闭承载当前任务的 Codex 桌面应用。执行前须确认主机关系并安排独立观察和恢复，不能在当前任务还有未完成工作时触发。现有 WebView2 可运行，不代表在缺少运行库的机器上安装成功；不要为制造缺失环境而卸载共享运行库。正式包只读检查与隔离保存检查分开，不用测试包覆盖已有部署。
-- `frontend/desktop.ps1` 是新入口。用 `-RustBin` 或进程变量 `CHATGPT_RUST_BIN` 指定已有 Rust MSVC 工具链的 `bin` 目录。构建脚本把它和 `work/ui-toolchain/bin` 一起加入当前进程的 PATH。单独运行补充的 rustfmt 时也需要同版本编译器目录，否则 Windows 会提示缺少 `rustc_driver` DLL。完整检查需要 Cargo、Clippy 和 rustfmt。
+- `frontend/desktop.ps1` 是新入口。用 `-RustBin` 或进程变量 `CHATGPT_RUST_BIN` 指定已有 Rust MSVC 工具链的 `bin` 目录。构建脚本把它和 `work/ui-toolchain/bin` 一起加入当前进程的 PATH。找不到 Cargo 时，可从本机可信的 `work/ui-target/.rustc_info.json` 查上次工具链路径，核对安装来源、版本和目标架构后再使用。单独运行补充的 rustfmt 时也需要同版本编译器目录，否则 Windows 会提示缺少 `rustc_driver` DLL。完整检查需要 Cargo、Clippy 和 rustfmt。
 - 正式产物放 `outputs/`，旧 GUI 放 `work/ui-native/`。测试、原型和示例默认在 `work/ui-test-native/` 单独编译启动器。显式传入 `-ReuseNativeBuild` 可复用本轮正式构建的启动器。通用下载测试使用旧 GUI 样本。带 WebView2 安装提示的分支由专门的下载测试覆盖。
 - 正式资源只含实际设置入口。原型和附加程序示例构建设置 `CHATGPT_UI_PROTOTYPE=1`。Rust 资源测试和交付脚本检查内嵌页面、测试标记、EXE 哈希和运行库导入。发布窗口只允许内嵌页面导航。开发地址仅在调试构建开放。
 - `release.cmd -TestPackage` 完成静态分析、完整回归和源码核验后，只创建新的 `work/release-stage-*`，不写旧 Release。打包期间不能修改源码；脚本会核对构建前后的清单哈希。`tests/delivery-tests.ps1` 复核两个 EXE、明确源码清单和校验文件。
@@ -206,7 +206,7 @@
 
 ## Skydive 与程序包身份
 
-- ChatGPT 主应用和 Skydive 可以共用同一个 EXE。只看路径无法区分入口。主应用用 `!App`。别名不可用时默认按应用 ID 激活，不能指定工作目录或单独传入云端 Codex 代理环境。仅当用户选择 `direct` 时直接运行包内 EXE。`stop` 不再尝试启动。非默认设置以 `--launcher-fallback=…` 保存在管理快捷方式中，和云端代理开关一起在解析 ChatGPT 参数前取走。
+- ChatGPT 主应用和 Skydive 可以共用同一个 EXE。只看路径无法区分入口。主应用用 `!App`。别名不可用时默认 `stop`，不换入口也不派发附加程序。`app-id` 通过 Windows 激活，不能指定工作目录或单独传入云端 Codex 代理环境。`direct` 直接运行包内 EXE。1.3.0 默认按应用 ID 激活，一般没有写参数。旧快捷方式缺少备用参数时随新版默认值改变。非默认设置以 `--launcher-fallback=…` 保存在管理快捷方式中，和云端代理开关一起在解析 ChatGPT 参数前取走。
 - 在实际用户账号下运行 `work\launcher-tests.exe --check-installed-alias`，只读检查主应用别名。`--launcher-check` 只检查路径和参数。两者都不能证明现有进程有包身份。完整验收见 [Skydive 与程序包身份](docs/launcher-review.md#skydive-与程序包身份)。
 - 按应用 ID 启动时，Windows 返回处理激活请求的进程 ID。用同一个只读句柄核对创建时间和应用 ID。只有确认本次新建主进程才派发附加程序。已激活但无法确认新建时，普通启动返回成功，显式链式调用返回 50 和 `processCreated=false`。不要因链式调用失败而再次启动 ChatGPT。
 - Skydive 能打开后还要单独检查联网。桌面端可另起 `Skydive.exe`。Meetings 的 Windows 启动逻辑会过滤传给原生程序的代理变量，Python 辅助程序另选代理。排查时按进程和端口核对新连接。切换 TUN 后旧窗口可能已停止重试。HTTPS、UDP 和实际通话分开验证。更新插件或启动方式时同步[代理覆盖明细](docs/proxy-coverage.md)，方法见[代理路径与验证](docs/launcher-review.md#代理路径与验证)。

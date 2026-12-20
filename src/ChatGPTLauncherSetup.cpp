@@ -141,7 +141,7 @@ struct App {
     bool dark = false, contrast = false, draggingScroll = false;
     bool preferredDark = true;
     int selectedProtocol = Protocol;
-    launch::Fallback fallback = launch::Fallback::AppId;
+    launch::Fallback fallback = launch::DefaultFallback;
     bool motionEnabled = false;
     Motion cloudDisabled{};
     int scrollGrab = 0, wheelRemainder = 0;
@@ -965,7 +965,7 @@ void App::Command(int id, int notification) {
         Layout(); SetFocus(Get(Advanced)); return;
     }
     if (id == FallbackChoice && notification == BN_CLICKED) {
-        constexpr launch::Fallback choices[]{launch::Fallback::AppId, launch::Fallback::Direct, launch::Fallback::Stop};
+        constexpr launch::Fallback choices[]{launch::Fallback::Stop, launch::Fallback::AppId, launch::Fallback::Direct};
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
         for (UINT i = 0; i < _countof(choices); ++i)

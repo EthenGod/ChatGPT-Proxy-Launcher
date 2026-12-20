@@ -253,6 +253,6 @@ ChatGPTProxyLauncher.exe --launcher-chain --result "D:\Automation\chain-new.json
 
 示例使用 `--feedback quiet`，启动失败也不会发通知。需要交互提示时使用 `--feedback notify`，保留配置器部署的配套通知程序。图形提示只显示有长度限制的摘要，完整结果仍写入指定的 JSON 文件。
 
-支持备用启动设置的启动器可在分隔符 `--` 后、ChatGPT 参数前加 `--launcher-fallback=direct` 或 `--launcher-fallback=stop`。前者允许直接运行包内程序，后者停止启动。不传时默认按应用 ID 备用。这个选项与 `--launcher-no-cloud-proxy` 可同时使用，各限一次。按应用 ID 复用已有实例或无法确认新进程时，扩展不启动。见[链式启动协议](companion-protocol-v1.md)。
+在分隔符 `--` 后、ChatGPT 参数前可加 `--launcher-fallback=stop`、`--launcher-fallback=app-id` 或 `--launcher-fallback=direct`。别名不可用时，三项分别表示停止启动、按应用 ID 激活、直接运行包内程序。新版默认停止启动。1.3.0 默认按应用 ID 激活。需要跨这两个版本保持行为一致时，请显式指定。这个选项与 `--launcher-no-cloud-proxy` 可同时使用，各限一次。按应用 ID 复用已有实例或无法确认新进程时，扩展不启动。见[链式启动协议](companion-protocol-v1.md)。
 
 正常启动无需显式结果文件。使用已配置的快捷方式即可。回执实现、短任务、已有实例和有限重试见[链式启动规范](companion-protocol-v1.md)；PowerShell 回执辅助函数见 [companion-context.ps1](examples/companion-context.ps1)。
