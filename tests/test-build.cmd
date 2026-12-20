@@ -58,6 +58,10 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\proxy-tests.obj /Fe:work\prox
 if errorlevel 1 exit /b %errorlevel%
 work\proxy-tests.exe
 if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\tls-route-tests.obj /Fe:work\tls-route-tests.exe tests\tls-route-tests.cpp
+if errorlevel 1 exit /b %errorlevel%
+work\tls-route-tests.exe
+if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\codex-close-tests.obj /Fe:work\codex-close-tests.exe tests\codex-close-tests.cpp /link /SUBSYSTEM:CONSOLE kernel32.lib user32.lib advapi32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\codex-close-tests.exe
