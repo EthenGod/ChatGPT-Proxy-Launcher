@@ -4,6 +4,8 @@
 namespace route::relay {
 constexpr UINT rtcMax = 8192;
 constexpr unsigned rtcLimit = 8;
+// The largest accepted UDP payload plus ordinary IPv6 and UDP headers.
+using UdpPacket = PacketBuffer<rtcMax+48>;
 
 // Admit only an RFC 8489 Binding request or a TURN Allocate request.
 inline bool rtcRequest(const BYTE* bytes, UINT length) {
@@ -41,7 +43,7 @@ inline bool quicInitial(const BYTE* bytes,UINT length) {
     pos+=token;
     return boundedLength(body) && body>=20;
 }
-inline bool datagram(const Packet& p,Endpoint& src,Endpoint& dst) {
+template<UINT N> bool datagram(const PacketBuffer<N>& p,Endpoint& src,Endpoint& dst) {
     if (!p.udp || !p.addr.Outbound || p.addr.Loopback) return false;
     const bool v6=p.ip6!=nullptr;
     const UINT header=v6 ? 40 : 20;
@@ -86,7 +88,7 @@ struct RtcPeer {
             family,family,a,family,b,static_cast<unsigned>(ntohs(portOf(local))),
             static_cast<unsigned>(ntohs(portOf(remote))))>0;
     }
-    bool sendPacket(SOCKET socket,const Packet& p) const {
+    bool sendPacket(SOCKET socket,const UdpPacket& p) const {
         Endpoint src{},dst{};
         if (!datagram(p,src,dst) || !samePeer(local,src) || !samePeer(remote,dst)) return false;
         const auto size=ntohs(p.udp->Length)-8u;
@@ -127,7 +129,7 @@ struct RtcPeer {
 // The heap packet and address remain pinned until overlapped I/O is reaped.
 struct Pending {
     HANDLE channel;
-    Packet& packet;
+    UdpPacket& packet;
     Kernel event{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
     OVERLAPPED ov{};
     UINT addressSize{};
@@ -159,39 +161,49 @@ struct Pending {
         }
     }
 };
+// One manual-reset event for all UDP workers. Each worker process serves
+// exactly one session. Wake outstanding waits before joining the threads.
+inline HANDLE udpStopEvent() {
+    static Kernel event(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    return event.h;
+}
+inline void stopUdp() {
+    if (auto event=udpStopEvent()) SetEvent(event);
+}
 struct RtcFlow {
     std::atomic_bool done{true};
     std::thread worker;
     RtcPeer peer;
     void finish() { if (worker.joinable()) worker.join(); }
-    bool run(HANDLE channel,Packet& packet,HANDLE process,DWORD pid,USHORT port,RtcCounts& counts) const {
+    bool run(HANDLE channel,UdpPacket& packet,HANDLE process,DWORD pid,USHORT port,RtcCounts& counts) const {
         Kernel data{CreateEventW(nullptr,TRUE,FALSE,nullptr)}, ctrl{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         rtc::Association proxy;
         if (!proxy.open(port)) return false;
         Count(counts.associated);
         const auto owned=[&] {return WaitForSingleObject(process,0)==WAIT_TIMEOUT &&
                                     udpOwner(peer.local)==pid;};
-        if (!data.h || !ctrl.h || WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
+        const HANDLE stop=udpStopEvent();
+        if (!stop || !data.h || !ctrl.h || WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
             WSAEventSelect(proxy.control,ctrl.h,FD_CLOSE|FD_READ)) return false;
         WINDIVERT_ADDRESS addr=packet.addr;
         if (ending || !owned() || !peer.sendPacket(proxy.data,packet)) return false;
         Count(counts.sent);
         Pending read{channel,packet};
         if (!read.begin()) return false;
-        HANDLE events[]={process,ctrl.h,data.h,read.event.h};
+        HANDLE events[]={process,stop,ctrl.h,data.h,read.event.h};
         // Align the SOCKS payload with the final UDP payload. Replacing the
         // envelope then costs no extra buffer or media copy per datagram.
         alignas(8) BYTE reply[rtcMax+48];
         auto wire=reply+(peer.remote.si_family==AF_INET6 ? 48 : 28)-peer.length;
-        ULONGLONG last=GetTickCount64();
-        while (!ending && GetTickCount64()-last<90000) {
-            const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,500);
-            if (wake==WAIT_TIMEOUT) continue;
-            if (wake==WAIT_OBJECT_0 || ending) return true;
-            if (wake==WAIT_FAILED || wake==WAIT_OBJECT_0+1) return false;
-            // Check both directions on each wake so a busy socket cannot
-            // starve a pending outbound datagram.
-            if (WaitForSingleObject(data.h,0)==WAIT_OBJECT_0) {
+        constexpr DWORD idleMs=90000;
+        auto deadline=GetTickCount64()+idleMs;
+        while (!ending) {
+            const auto now=GetTickCount64();
+            if (now>=deadline) break;
+            const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,static_cast<DWORD>(deadline-now));
+            if (wake==WAIT_TIMEOUT || wake==WAIT_OBJECT_0 || wake==WAIT_OBJECT_0+1 || ending) return true;
+            if (wake==WAIT_FAILED || wake==WAIT_OBJECT_0+2) return false;
+            if (wake==WAIT_OBJECT_0+3) {
                 WSANETWORKEVENTS ev{};
                 if (WSAEnumNetworkEvents(proxy.data,data.h,&ev) || (ev.lNetworkEvents&FD_CLOSE)) return false;
                 const int n=recv(proxy.data,reinterpret_cast<char*>(wire),static_cast<int>(rtcMax)+peer.length,0);
@@ -201,10 +213,11 @@ struct RtcFlow {
                     if (!owned()) return true;
                     if (!api.Send(channel,reply,size,nullptr,&addr)) return false;
                     Count(counts.received);
-                    last=GetTickCount64();
+                    deadline=GetTickCount64()+idleMs;
                 }
             }
-            if (WaitForSingleObject(read.event.h,0)==WAIT_OBJECT_0) {
+            // A busy relay must not starve the lower-priority outbound event.
+            if (wake==WAIT_OBJECT_0+4 || WaitForSingleObject(read.event.h,0)==WAIT_OBJECT_0) {
                 if (!read.finish()) return false;
                 if (!owned()) {
                     packet.sendTo(channel);
@@ -212,7 +225,7 @@ struct RtcFlow {
                 }
                 if (!peer.sendPacket(proxy.data,packet)) return false;
                 Count(counts.sent);
-                last=GetTickCount64();
+                deadline=GetTickCount64()+idleMs;
                 if (!read.begin()) return false;
             }
         }
@@ -223,8 +236,8 @@ struct RtcFlow {
         finish();
         peer.set(from,to);
         char filter[384];
-        auto pkt=std::unique_ptr<Packet>(new(std::nothrow) Packet);
-        if (!pkt || !peer.filter(filter)) return false;
+        auto pkt=std::unique_ptr<UdpPacket>(new(std::nothrow) UdpPacket);
+        if (!pkt || first.n>sizeof(pkt->raw) || !peer.filter(filter)) return false;
         memcpy(pkt->raw,first.raw,first.n);
         pkt->n=first.n; pkt->addr=first.addr; pkt->parse();
         if (!process.h || WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT) return false;

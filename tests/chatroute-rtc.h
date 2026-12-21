@@ -12,7 +12,7 @@ bool CheckRtcFamily(bool v6) {
     auto peer=endpoint(static_cast<ADDRESS_FAMILY>(family),dest,htons(3478));
     RtcPeer remote;
     remote.set(peer,app); // generate a packet from the app to the server
-    auto pkt=std::make_unique<Packet>();
+    auto pkt=std::make_unique<UdpPacket>();
     auto& p=*pkt;
     p.addr.IPv6=v6;
     BYTE wire[42]{};
@@ -91,6 +91,31 @@ bool CheckRtcFamily(bool v6) {
     CHECK(!quicInitial(initial,1200));
     initial[15]=1; initial[17]=20;
     CHECK(quicInitial(initial,1200)); // token and coalesced packets
+    BYTE maximum[rtcMax+22+1]{};
+    memcpy(maximum,remote.prefix,remote.length);
+    maximum[remote.length+rtcMax-1]=0x5a;
+    const int limit=rtcMax+remote.length;
+    CHECK(!remote.reply(maximum,limit+1,p.raw,p.addr));
+    p.n=remote.reply(maximum,limit,p.raw,p.addr);
+    CHECK(p.n==rtcMax+(v6?48u:28u) && p.raw[p.n-1]==0x5a);
+    p.addr.Outbound=TRUE;
+    p.parse();
+    CHECK(datagram(p,a,b) && samePeer(a,app) && samePeer(b,peer));
+    return true;
+}
+bool CheckLifetime() {
+    CHECK(route::SameUser(GetCurrentProcess()) && route::InSession(GetCurrentProcessId()));
+    VerifiedTarget entry;
+    entry.id=1234;
+    CHECK(!entry.live(entry.id));
+    // A signaled process handle must never authorize a recycled PID.
+    entry.process.h=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    CHECK(entry.process.h && entry.live(entry.id) && !entry.live(entry.id+1));
+    CHECK(SetEvent(entry.process.h) && !entry.live(entry.id));
+    HANDLE stop=udpStopEvent();
+    CHECK(stop && WaitForSingleObject(stop,0)==WAIT_TIMEOUT);
+    stopUdp();
+    CHECK(WaitForSingleObject(stop,0)==WAIT_OBJECT_0 && WaitForSingleObject(stop,0)==WAIT_OBJECT_0);
     return true;
 }
 bool bindLocal(SOCKET s,Endpoint& ep,bool v6=false) {
@@ -115,6 +140,8 @@ bool BenchOwner() {
     QueryPerformanceCounter(&end);
     printf("ChatRoute UDP owner mean %.1f us (1000 loopback checks)\n",
         (end.QuadPart-begin.QuadPart)*1000.0/rate.QuadPart);
+    printf("UDP receive storage: %zu bytes per flow; %zu bytes at capacity\n",
+        sizeof(UdpPacket::raw),rtcLimit*sizeof(UdpPacket::raw));
     return true;
 }
 // Replace only driver operations. ReadFile on an overlapped loopback socket
@@ -180,7 +207,7 @@ bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode,bool v6) {
     fflush(stdout);
     RtcFlow flow;
     flow.peer.set(app,peer);
-    auto pkt=std::make_unique<Packet>();
+    auto pkt=std::make_unique<UdpPacket>();
     WSAPOLLFD fd{device.s,POLLRDNORM,0};
     CHECK(WSAPoll(&fd,1,3500)==1);
     const int length=recv(device,reinterpret_cast<char*>(pkt->raw),sizeof(pkt->raw),0);
@@ -201,7 +228,7 @@ bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode,bool v6) {
     Kernel live(OpenProcess(SYNCHRONIZE,FALSE,GetCurrentProcessId()));
     CHECK(live.h);
     route::RtcCounts counts{};
-    std::thread stop([] { (void)getchar(); ending=true; });
+    std::thread stop([] { (void)getchar(); ending=true; stopUdp(); });
     bool ok=false;
     try { ok=flow.run(reinterpret_cast<HANDLE>(device.s),*pkt,live.h,GetCurrentProcessId(),socks,counts); }
     catch (...) {}
@@ -229,7 +256,7 @@ bool LoopRtc(USHORT port) {
     BYTE frame[30]{};
     memcpy(frame,reverse.prefix,10);
     memcpy(frame+10,binding,20);
-    auto first=std::make_unique<Packet>();
+    auto first=std::make_unique<UdpPacket>();
     first->n=reverse.reply(frame,sizeof(frame),first->raw,first->addr);
     first->addr.Outbound=TRUE;
     first->parse();
@@ -250,6 +277,7 @@ bool LoopRtc(USHORT port) {
             if (sendto(echo,buf,n,0,reinterpret_cast<sockaddr*>(&peer),len)!=n) break;
         }
         ending=true;
+        stopUdp();
     });
     bool ok=false;
     try { ok=flow.run(reinterpret_cast<HANDLE>(input.s),*first,owner.h,GetCurrentProcessId(),port,counters); }

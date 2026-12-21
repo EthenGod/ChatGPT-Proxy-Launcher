@@ -4,7 +4,6 @@
 #include "TargetPins.h"
 #include <bcrypt.h>
 #include <appmodel.h>
-#include <vector>
 
 namespace route::relay {
 struct Kernel {
@@ -33,20 +32,20 @@ bool matches(HANDLE file,const char* hex){
         if(hex[i*2]!=digits[digest[i]>>4] || hex[i*2+1]!=digits[digest[i]&15])return false;
     return true;
 }
-std::vector<BYTE> userSid(HANDLE process){
-    Kernel token;
-    if(!OpenProcessToken(process,TOKEN_QUERY,&token.h))return {};
-    DWORD n=0;
-    GetTokenInformation(token.h,TokenUser,nullptr,0,&n);
-    std::vector<BYTE> info(n);
-    if(!GetTokenInformation(token.h,TokenUser,info.data(),n,&n))return {};
-    PSID sid=reinterpret_cast<TOKEN_USER*>(info.data())->User.Sid;
-    std::vector<BYTE> out(GetLengthSid(sid));
-    if(!CopySid(static_cast<DWORD>(out.size()),out.data(),sid))return {};
-    return out;
-}
+// Only the packet dispatcher owns this cache. A live process handle pins the
+// identity checked on the first packet. A PID alone is never sufficient.
+struct VerifiedTarget {
+    Kernel process;
+    DWORD id{};
+    bool live(DWORD pid) const {
+        return id==pid && process.h && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT;
+    }
+};
 int authorized(DWORD pid){
     if(!pid || pid==GetCurrentProcessId())return 0;
+    static VerifiedTarget cache[2];
+    if(cache[Sky-1].live(pid))return Sky;
+    if(cache[Meet-1].live(pid))return Meet;
     Kernel process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
     WCHAR path[2048];DWORD n=ARRAYSIZE(path);
     if(!process.h || !QueryFullProcessImageNameW(process.h,0,path,&n))return 0;
@@ -61,19 +60,12 @@ int authorized(DWORD pid){
         if(GetPackageFamilyName(process.h,&length,family)!=ERROR_SUCCESS ||
            _wcsicmp(family,L"OpenAI.Codex_2p2nqsd0c76g0")) return 0;
     }
-    // One cache entry per verified, live process. A recycled PID never hits it.
-    struct Cache { Kernel process;DWORD id{}; };
-    static Cache cache[2];
-    auto& last=cache[app-1];
-    if(last.id==pid && last.process.h && WaitForSingleObject(last.process.h,0)==WAIT_TIMEOUT)return app;
-    DWORD session,own;
     Kernel file(CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
-    auto sid=userSid(process.h);
-    if(!ProcessIdToSessionId(pid,&session) || !ProcessIdToSessionId(GetCurrentProcessId(),&own) ||
-       session!=own || sid.empty() || sid!=userSid(GetCurrentProcess()) ||
+    if(!InSession(pid) || !SameUser(process.h) ||
        !matches(file.h,app==Sky?SkyHash:MeetHash) || WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT){
         return 0;
     }
+    auto& last=cache[app-1];
     std::swap(process.h,last.process.h);last.id=pid;
     return app;
 }

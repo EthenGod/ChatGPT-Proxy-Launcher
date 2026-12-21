@@ -56,20 +56,6 @@ struct Shared {
     }
     ~Shared() { if (data) UnmapViewOfFile(data); }
 };
-bool SameUser(HANDLE process) {
-    Handle theirs, ours;
-    if (!OpenProcessToken(process,TOKEN_QUERY,&theirs.value) ||
-        !OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&ours.value)) return false;
-    alignas(void*) BYTE a[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE]{}, b[sizeof(a)]{};
-    DWORD n;
-    return GetTokenInformation(theirs.value,TokenUser,a,sizeof(a),&n) &&
-           GetTokenInformation(ours.value,TokenUser,b,sizeof(b),&n) &&
-           EqualSid(reinterpret_cast<TOKEN_USER*>(a)->User.Sid,reinterpret_cast<TOKEN_USER*>(b)->User.Sid);
-}
-bool InSession(DWORD pid) {
-    DWORD a,b;
-    return ProcessIdToSessionId(pid,&a) && ProcessIdToSessionId(GetCurrentProcessId(),&b) && a==b;
-}
 bool Controller(Session& s, Handle& h) {
     const DWORD pid=s.owner;
     h.Reset(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
@@ -186,7 +172,10 @@ DWORD Spawn(Session& s, bool ask, Handle& child) {
         SHELLEXECUTEINFOW info{}; info.cbSize=sizeof(info);
         info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
         info.lpVerb=L"runas"; info.lpFile=image.c_str(); info.lpParameters=args.c_str(); info.nShow=SW_HIDE;
-        if (!ShellExecuteExW(&info)) return GetLastError();
+        const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        const DWORD error=ShellExecuteExW(&info) ? ERROR_SUCCESS : GetLastError();
+        if (SUCCEEDED(hr)) CoUninitialize();
+        if (error) return error;
         child.Reset(info.hProcess);
         return child ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
     }
@@ -313,12 +302,11 @@ int Main(int argc, wchar_t** argv) {
 }
 int wmain(int argc,wchar_t** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const bool network=argc!=2 || (wcscmp(argv[1],L"--stop") && wcscmp(argv[1],L"--stats"));
     WSADATA data{};
-    if (WSAStartup(MAKEWORD(2,2),&data)) return 2;
-    const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if (network && WSAStartup(MAKEWORD(2,2),&data)) return 2;
     int result=2;
     try { result=route::Main(argc,argv); } catch (...) {}
-    if (SUCCEEDED(hr)) CoUninitialize();
-    WSACleanup();
+    if (network) WSACleanup();
     return result;
 }

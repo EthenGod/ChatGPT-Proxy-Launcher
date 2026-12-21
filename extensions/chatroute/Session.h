@@ -1,8 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include "../../src/AutomationIO.h"
 
 namespace route {
+inline bool SameUser(HANDLE process) {
+    automation::Handle theirs, ours;
+    if (!OpenProcessToken(process,TOKEN_QUERY,&theirs.value) ||
+        !OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&ours.value)) return false;
+    alignas(void*) BYTE a[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE]{}, b[sizeof(a)]{};
+    DWORD n;
+    return GetTokenInformation(theirs.value,TokenUser,a,sizeof(a),&n) &&
+           GetTokenInformation(ours.value,TokenUser,b,sizeof(b),&n) &&
+           EqualSid(reinterpret_cast<TOKEN_USER*>(a)->User.Sid,reinterpret_cast<TOKEN_USER*>(b)->User.Sid);
+}
+inline bool InSession(DWORD pid) {
+    DWORD a,b;
+    return ProcessIdToSessionId(pid,&a) && ProcessIdToSessionId(GetCurrentProcessId(),&b) && a==b;
+}
 // One set per verified target. No endpoint, payload, or account information.
 struct Counts {
     volatile LONG ipv4, ipv6, accepted, rejected, upstream, response, skipped;

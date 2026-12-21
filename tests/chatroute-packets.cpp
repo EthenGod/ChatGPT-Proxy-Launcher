@@ -81,7 +81,8 @@ int main(int argc,char** argv) {
         return IceLoop(ports[0],ports[1],ports[2],mode,v6) ? 0 : 1;
     }
     if (argc!=1) return 2;
-    if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true)) return 1;
+    if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
+        !CheckLifetime()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

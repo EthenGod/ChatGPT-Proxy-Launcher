@@ -36,8 +36,8 @@ struct Api {
     }
 } api;
 #undef API
-struct Packet {
-    unsigned char raw[65536]; UINT n{};
+template<UINT capacity> struct PacketBuffer {
+    unsigned char raw[capacity]; UINT n{};
     WINDIVERT_ADDRESS addr{};
     PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
     PWINDIVERT_UDPHDR udp{};
@@ -62,6 +62,7 @@ struct Packet {
         if(!api.Send(h,raw,n,nullptr,&addr))ending=true;
     }
 };
+using Packet = PacketBuffer<65536>;
 } // namespace route::relay
 #include "Rtc.h"
 namespace route::relay {
@@ -188,6 +189,7 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
         if(rtcPort || quicPort)for(auto& f:streams)if(f.done)f.finish();
     }
     ending=true;
+    if(rtcPort || quicPort) stopUdp();
     for(auto& f:streams)f.finish();
     for(auto& f:flows)f.finish();
 }

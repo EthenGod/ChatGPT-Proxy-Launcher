@@ -79,12 +79,15 @@ async def bridge(args, client, server, mode, target=LOCAL):
     finally:
         gate.close()
         if proc:
+            start = time.perf_counter()
             proc.stdin.close()
             try:
                 await asyncio.wait_for(proc.wait(), 3)
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
+            if args.timing:
+                print(f"packet fixture exit={(time.perf_counter() - start) * 1000:.1f} ms")
             status = (await proc.stdout.read()).decode().strip()
             print(status, flush=True)
     if proc.returncode:
