@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$MeetingsExe,
     [Parameter(Mandatory)][ValidateRange(1,65535)][int]$SocksPort,
     [ValidateRange(0,65535)][int]$RtcSocksPort = 0,
+    [ValidateRange(0,65535)][int]$QuicSocksPort = 0,
     [switch]$RequestElevation,
     [switch]$TestPackets
 )
@@ -59,6 +60,7 @@ try {
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'companion.json') -Encoding utf8 -Raw | ConvertFrom-Json
 $manifest.config.socksPort = $SocksPort
 $manifest.config.rtcSocksPort = $RtcSocksPort
+$manifest.config.quicSocksPort = $QuicSocksPort
 $manifest.config.requestElevation = [bool]$RequestElevation
 $path = Join-Path $package 'companion.json'
 [IO.File]::WriteAllText($path,($manifest | ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))

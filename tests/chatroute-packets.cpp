@@ -60,7 +60,7 @@ int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return BenchOwner() ? 0 : 1;
-    if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || (argc==5 && !strcmp(argv[1],"--rtc-ice"))) {
+    if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || argc==5) {
         USHORT ports[3]{};
         for(int i=2;i<argc;++i){
             char* end{};
@@ -68,10 +68,18 @@ int main(int argc,char** argv) {
             if (*end || !port || port>65535) return 2;
             ports[i-2]=static_cast<USHORT>(port);
         }
-        return (argc==3 ? LoopRtc(ports[0]) : IceLoop(ports[0],ports[1],ports[2])) ? 0 : 1;
+        if (argc==3) return LoopRtc(ports[0]) ? 0 : 1;
+        Fixture mode{};
+        if (!strcmp(argv[1],"--rtc-ice")) mode=Fixture::Ice;
+        else if (!strcmp(argv[1],"--quic-loop")) mode=Fixture::Quic;
+        else if (!strcmp(argv[1],"--quic-google")) mode=Fixture::Google;
+        else if (!strcmp(argv[1],"--quic-cloudflare")) mode=Fixture::Cloudflare;
+        else if (!strcmp(argv[1],"--quic-adguard")) mode=Fixture::AdGuard;
+        else return 2;
+        return IceLoop(ports[0],ports[1],ports[2],mode) ? 0 : 1;
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true)) return 1;
-    puts("PASS ChatRoute TCP and opt-in STUN/TURN IPv4/IPv6 filters, peer checks and packet headers (offline).");
+    puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

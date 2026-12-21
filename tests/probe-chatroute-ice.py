@@ -18,10 +18,11 @@ IP = socket.inet_aton(LOCAL)
 class Gateway(asyncio.DatagramProtocol):
     """Stand in for WinDivert. Only exchange packets with the two test sockets."""
 
-    def __init__(self, client, server):
+    def __init__(self, client, server, destination=IP):
         self.client = client
         self.server = server
         self.worker = None
+        self.destination = destination
 
     def connection_made(self, transport):
         self.transport = transport
@@ -32,7 +33,7 @@ class Gateway(asyncio.DatagramProtocol):
         if addr[1] == self.client:
             size = 8 + len(data)
             header = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 20 + size, 1, 0, 64, 17, 0,
-                                 IP, IP, self.worker, self.server, size, 0)
+                                 IP, self.destination, self.worker, self.server, size, 0)
             self.transport.sendto(header + data, (LOCAL, self.worker))
         elif addr[1] == self.worker:
             self.transport.sendto(data, (LOCAL, self.client))

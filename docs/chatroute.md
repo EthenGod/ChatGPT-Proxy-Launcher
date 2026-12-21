@@ -1,6 +1,6 @@
 # ChatRoute 链式转发实验
 
-ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Meetings 原生程序的部分 HTTPS 连接交给本机 SOCKS5 代理。另有[可选的 WebRTC UDP 转发](#可选的-webrtc-udp-转发)。默认不构建、不注册。启动器和配置器不带转发代码、DLL 或驱动。
+ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Meetings 原生程序的部分 HTTPS 连接交给本机 SOCKS5 代理。可按需开启 [WebRTC 和 QUIC 转发](#可选的-webrtc-udp-转发)。默认不构建、不注册。启动器和配置器不带转发代码、DLL 或驱动。
 
 ## 先确认是否适用
 
@@ -8,7 +8,7 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 - 链式 v1 先创建 ChatGPT，再按依赖派发扩展。首次启动会有等待授权的时间。**已经发出的请求不受影响**。等就绪后再打开 Skydive 或刷新 Meetings。仅激活已有 ChatGPT 窗口时可能不派发扩展。
 - 只处理当前用户和会话中，核验过的 `Skydive.exe` 和 `ChatGPT Meetings.exe`。默认仅处理新建的 TCP 443 连接。只转发 TLS 握手里可见的 `chatgpt.com` 和 `ab.chatgpt.com`。按域名向代理请求连接，不解密 TLS，不记录会话内容。
 - 支持 IPv4。实验性支持源和目标都在 `2000::/3` 范围内的 IPv6 连接。两种地址都通过 IPv4 回环连接代理。HTTPS 按域名转交，UDP 按原始 IP 转交。没有 IPv6 路由时，应用可能连初始包都发不出。不能据此获得 IPv6 出口。
-- 不接管 DNS 或 QUIC。UDP 默认关闭。通话和屏幕共享仍需单独验证。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
+- 不接管 DNS。WebRTC 和 QUIC 默认都关闭。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
 - 驱动会先检查符合地址条件的出站 TCP 443 初始空 SYN。其他程序也可能增加建连延迟。先查连接归属，再核对进程和文件。首次命中时读取目标文件，之后只缓存仍存活的进程。最多同时处理 16 条 TCP 连接。每条使用独立的本地监听和两个工作线程。监听绑定原始本机网卡地址，只接收与预期远端地址和端口一致的连接。
 - 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、文件更新、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
 
@@ -28,11 +28,11 @@ if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCod
 
 输出到新建的 `work\chatroute-…\package`。保留整个目录。长期使用前移到只有自己和管理员能写入的本地固定位置，更新上面的三个路径变量。不要将 EXE 另放入普通附加程序目录。不要分享带本机配置的包。
 
-`--check` 检查包内 DLL、驱动服务状态和清单所指端口的 SOCKS5 握手。退出码 0 表示检查通过，2 表示参数或清单错误，5 表示 DLL 或过滤条件不可用，6 表示驱动未运行或不可查询，7 表示 HTTPS 所用的代理不可用，8 表示可选的 UDP 端口未通过关联检查。它不打开驱动，也不检验外网。
+`--check` 检查包内 DLL、驱动服务状态和清单所指端口的 SOCKS5 握手。退出码 0 表示检查通过，2 表示参数或清单错误，5 表示 DLL 或过滤条件不可用，6 表示驱动未运行或不可查询，7 表示 HTTPS 所用的代理不可用，8 表示 WebRTC 端口未通过关联检查，9 表示 QUIC 端口未通过检查。两者共用一个端口时只检查一次，失败返回 8。它不打开驱动，也不检验外网。
 
 ## 可选的 WebRTC UDP 转发
 
-**默认关闭。** 在构建命令中加 `-RtcSocksPort 1080`。把 1080 换成已有代理的本机 SOCKS5 或混合端口。可以和 `-SocksPort` 相同，也可以单独指定。扩展使用 [SOCKS5 UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7)。不读取订阅，不调用内核控制接口，不切换节点。代理负责选择出口。
+**默认关闭。** 构建时加 `-RtcSocksPort 1080` 开启 WebRTC。加 `-QuicSocksPort 1080` 开启 QUIC。两项可以单独启用。把 1080 换成本机 SOCKS5 或混合端口。可以和 `-SocksPort` 共用，也可以分开。扩展使用 [SOCKS5 UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7)。不读取订阅，不调用内核控制接口，不切换节点。代理负责选择出口。
 
 | 内核 | 要检查的设置 | 本机双端 ICE 测试 |
 | --- | --- | --- |
@@ -45,10 +45,12 @@ if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCod
 
 其他 Clash 分支、TUIC、Trojan 等取决于本机入口和实际出口。本轮未分别实测。只提供 HTTP、SOCKS4、只转发 TCP 或要求口令的端口不能用于本实验。代理控制端口和固定目标转发端口也不适用。
 
-- **范围**　只从两个已核验进程向 UDP 3478 或 443 发起的 STUN Binding 或 TURN Allocate 请求开始。随后只转发同一对地址和端口之间的数据。目的地按原始 IP 交给代理，无法限定到 HTTPS 的两个域名。扩展不改解析，也不会自动启用下面的 Mihomo 示例。DNS 错误仍可能导致失败。
+- **WebRTC**　只从两个已核验进程发往 UDP 3478 或 443 的 STUN Binding 或 TURN Allocate 请求开始。
+- **QUIC**　只从同一范围的进程发往 UDP 443 的 [v1](https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.2) 或 [v2](https://www.rfc-editor.org/rfc/rfc9369.html#section-3.2) Initial 包开始。检查公开包头、连接 ID 和长度字段。不解密负载。连接迁移或进程已在传输时，可能错过首包。
+- **目的地**　只跟进相同的本地和远端地址、端口对。两种 UDP 都按原始 IP 转发，无法限定到 HTTPS 的两个域名。扩展不改解析，也不会自动启用下面的 Mihomo 示例。DNS 错误仍可能导致失败。
 - **边界**　没有匹配首包的连接、其他端口、变更地址后的普通数据、常见私网和 `198.18.0.0/15` 虚拟地址不接管。仅支持普通 IPv4、IPv6 头。忽略 SOCKS 分片和不匹配的回包。代理须通过 `127.0.0.1` 提供免认证服务，关联返回 `127.0.0.1` 或通配地址及有效端口。扩展只向本机回环发包。
-- **开销**　不增加进程。开启时驱动先筛选符合特征的请求，其他程序发出同类请求也会经过归属检查。每条入选连接使用一个工作线程和一个代理关联。最多 8 条，每包最多 8192 字节。空闲 90 秒、控制连接断开或目标进程退出时释放。逐包复核本地端口归属。归属不明或共享端口可能直连。已选中的首包遇到关联失败或无空位时丢弃。扩展无法阻止程序另建直连。
-- **排查**　`rtc-proxy-unavailable` 表示本机代理未接受 UDP 关联或返回了不可用的中继地址。启动时明确要求 UDP 又未通过检查，本次扩展会报错。要恢复仅 HTTPS，停掉原实例，把配置中的 `rtcSocksPort` 设为 `0` 或移除该字段后再启动。更换端口也需要先停止实例。启动器本身无需更改。
+- **开销**　不增加进程。开启时驱动先筛选符合特征的请求，其他程序发出同类请求也会经过归属检查。每条入选连接使用一个工作线程和一个代理关联。两种协议合计最多 8 条，每包最多 8192 字节。空闲 90 秒、控制连接断开或目标进程退出时释放。逐包复核本地端口归属。归属不明或共享端口可能直连。已选中的首包遇到关联失败或无空位时丢弃。扩展无法阻止程序另建直连。
+- **排查**　`rtc-proxy-unavailable` 或 `quic-proxy-unavailable` 表示对应的本机代理未接受 UDP 关联，或中继地址不可用。共用端口时优先报告 WebRTC 错误。切换端口前先停止原实例。将 `rtcSocksPort` 和 `quicSocksPort` 都设为 `0` 或移除这两个字段，重新启动后只处理 HTTPS。
 
 ## 交给启动器管理
 
@@ -77,14 +79,14 @@ if ($item.Count -ne 1 -or !$item[0].valid -or !$item[0].enabled) { throw 'Check 
 | 查看当前状态 | 将上面 `Start-Process` 中的参数换成 `--status`。0 表示心跳和本机代理正常，3 表示未找到可核验的本包实例，4 表示尚未就绪或不可用。 |
 | 查看分项计数 | 在 PowerShell 运行 `& $exe --stats | Out-String`。结果只写标准输出。按程序分别统计，退出即清空。 |
 | 立即停止 | 用原包执行 `--stop`。0 表示控制进程已退出，3 表示未找到实例，4 表示等待超时。正在转发的连接会断开。正常情况下，完全退出 ChatGPT 后两个进程会自行退出。 |
-| 停用或恢复 | 用[配置请求](automation-usage.md#配置停用和移除)将 `overrides.enabled` 设为 `false` 或 `true`。请求会替换整份覆盖项。若覆盖 `config`，完整保留整数 `socksPort` 和布尔值 `requestElevation`。要继续使用 UDP，还需保留整数 `rtcSocksPort`。保留唯一入口参数 `--chain`。 |
+| 停用或恢复 | 用[配置请求](automation-usage.md#配置停用和移除)将 `overrides.enabled` 设为 `false` 或 `true`。请求会替换整份覆盖项。若覆盖 `config`，完整保留整数 `socksPort` 和布尔值 `requestElevation`。按需保留整数 `rtcSocksPort` 和 `quicSocksPort`。保留唯一入口参数 `--chain`。 |
 | 移除 | 执行 `Invoke-CglLocal @('companion', 'remove', '--id', $id)`。停用和移除只影响以后派发。若要立即退出，先用原包停止。迁移到新包时先停旧包，再显式指定 `--replace` 重新注册，并复查列表和覆盖项。 |
 
 `proxy-unavailable` 先检查 SOCKS5 端口。遇到 `permission-denied` 或 `elevation-cancelled`，核对清单和授权。遇到 `driver-unavailable` 或 `library-invalid`，核对现有驱动和 SDK。遇到 `instance-busy` 或 `config-conflict`，检查原包是否仍在运行。`chat-unavailable` 表示未找到当前用户的桌面应用。`worker-timeout` 或 `worker-not-ready` 表示转发进程未按时就绪。不要反复启动 ChatGPT。
 
 ## 如何判断是否接通
 
-启用 UDP 时，`--stats` 另列每个目标的计数。依次看选中首包 `rtcSelected`、接受代理关联 `rtcAssociated`、发给代理的包 `rtcSent`、向应用交回的包 `rtcReceived` 和处理失败 `rtcFailed`。只有发送没有回包时，检查线路、解析和目的地址。没有命中首包时，先确认发包进程和端口。单凭这些计数无法证明音视频正常。
+启用 UDP 时，`--stats` 另列每个目标的计数。依次看选中首包 `rtcSelected`、接受代理关联 `rtcAssociated`、发给代理的包 `rtcSent`、向应用交回的包 `rtcReceived` 和处理失败 `rtcFailed`。QUIC 用 `quic` 前缀，含义相同。只有发送没有回包时，检查线路、解析和目的地址。没有命中首包时，先确认发包进程和端口。单凭这些计数无法证明音视频正常。
 
 `ipv4` 和 `ipv6` 统计核验通过的初始包，重传可能重复计数。`skipped` 表示没有空位或本地转发准备失败。`accepted` 表示本地已接到连接，`rejected` 表示没有得到支持的 TLS 握手。`upstream` 表示代理接受连接且首批数据已发出，`response` 表示至少有一段返回数据转交给了程序。收到 TLS 报错也可能增加该计数。计数只用于排查，不能作为登录、业务成功或所有流量已代理的证据。
 
@@ -97,7 +99,7 @@ Meetings 页面出现“无法检查”时，先核对原生程序的计数和 P
 - `work\chain-tests.exe "%CD%\work" --chatroute` 用真实注册接口和调度器，转发进程使用替身。覆盖就绪、复用、配置冲突、拒绝、超时、提前退出、停用、移除和宿主退出。
 - `work\tls-route-tests.exe --loopback` 用 IPv4 和 IPv6 回环套接字、真实转发函数和模拟 SOCKS5 服务，检查进程归属、域名、双向字节、计数和拒绝。无参数时只检查握手解析。
 - 单独构建时加 `-TestPackets`，用 SDK 的用户态函数检查合成的双栈数据包、地址排除和双向转发。无需驱动权限。测试工具留在构建目录，包内不带它。IPv6 公网流量仍需在有路由的设备上验证。
-- [早期独立试验](launcher-review.md#不开-tun-的分项验证)观察到 Skydive 可用、Meetings 仅部分可用。链式扩展也已在隔离注册目录配合正在运行的 ChatGPT 做过短时验证。真实转发进程就绪、再次派发复用、移除注册后继续工作、显式停止均通过。观察到经过代理的 HTTPS 回包。两个页面能加载，Meetings 仍提示无法检查可用性。未验证从冷启动开始的第一条请求。
+- [早期独立试验](launcher-review.md#不开-tun-的分项验证)观察到 Skydive 可用、Meetings 仅部分可用。链式扩展也已在隔离注册目录配合正在运行的 ChatGPT 做过短时验证。真实转发进程就绪、再次派发复用、移除注册后继续工作、显式停止均通过。观察到经过代理的 HTTPS 回包。这次两个页面能加载，Meetings 最初提示无法检查，重开后提示设备暂不支持。未验证从冷启动开始的第一条请求。
 - 复测时分别核对连接归属、代理选路及回包、已保存任务、日历和笔记可用性。Meetings 插件可从原生程序读取缓存的资格判断，账号上下文或客户端版本不匹配时也可能未决。单凭日历状态不能判断笔记是否可用。验证完停止扩展。只处理本次实验新增且路径和创建事件都匹配的防火墙规则。
 
 ### 复测本机 UDP 和 ICE
@@ -113,7 +115,22 @@ python tests/probe-chatroute-ice.py $test --port 1080
 
 第一项测量 1000 次本机端口归属查询。第二项检查首包和同一连接的后续包。[第三项](../tests/probe-chatroute-ice.py)用两个 ICE 客户端建立连接。只有发起端拿到测试入口。接收端必须从代理发来的包中发现对端地址。双向核对 16、512 和 1200 字节的随机数据。以上表格记录的是这项测试。使用真实的 SOCKS5 入口和扩展转发代码，以回环套接字模拟驱动收发。不加载驱动，不访问公网 STUN，不采集声音或画面。
 
-**仍需实测**　真实应用的 UDP 进程归属、实际驱动收发、公网 IPv6、TURN 中继分配、通话和屏幕共享。回环能通不代表订阅中的线路能转发 UDP。不开 TUN 时，无法保证 ChatGPT 的所有进程都经过此扩展。
+### 复测音视频和 QUIC
+
+[传输测试](../tests/probe-chatroute-transport.py)沿用上面的回环入口。用独立的 Python 3.11 或更高版本环境。测试使用 `aioquic==1.3.0`、`aiortc==1.17.2`、`aioice==0.15.1` 和 `dnspython`。这些依赖只用于手动测试。运行时不加载驱动。
+
+```powershell
+python tests/probe-chatroute-transport.py $test --port 1080 --media
+python tests/probe-chatroute-transport.py $test --port 1080
+python tests/probe-chatroute-transport.py $test --port 1080 --v2
+```
+
+- **回环**　上表六种内核共七个入口都通过。两个 WebRTC 客户端分别发送 440 Hz 和 660 Hz 合成音。接收端核对解码后的频率和 36 帧测试图案，要求至少变化三次。没有采集麦克风或屏幕。QUIC v1、v2 分别核对 4096 字节的双向传输。
+- **公网**　换用允许公网 UDP 的隔离 SOCKS5 入口。第二条命令加 `--public google`、`--public cloudflare` 或 `--public adguard`。只访问所选服务的固定 IPv4 地址和 UDP 443。核对服务证书、HTTP/3 状态和 `example.com` 的 DNS 应答。加 `--v2` 强制 v2。加 `--timing` 另测握手和 20 次 QUIC PING 的确认耗时。确认耗时包含对端处理，不能当作语音延迟。
+- **延迟对照**　把 `--timing` 换成 `--baseline`，其余参数不变。该组仍走同一个本机 SOCKS5 端口，省去 ChatRoute 数据包测试程序。按转发、对照、对照、转发的顺序重复，分别比较握手、确认耗时中位数和第 95 百分位。两组都用了本机适配器，测试不包含真实驱动、语音识别和生成回答的时间。
+- **结果**　隔离 AnyTLS 出口通过三家服务的 v1 测试。强制 v2 时，AdGuard 连续两次通过，Google 未协商到共同版本，Cloudflare 当次没有回包。测试把指定数据送进扩展转发代码，不能证明应用实际发起了 QUIC。
+- **实机**　不开 TUN 和系统代理，临时用现有驱动转发。Skydive 两次都出现 WebRTC 双向流量。语音可用，接通和对话仍有明显延迟。第二轮在记事本中更改测试数字，Skydive 两次都读对，回答约需 4 到 5 秒。该结果只说明画面可更新，无法从计数判断每类数据走哪条连接。[Skydive](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) 可见屏幕内容，复测前先隐藏私人窗口和通知，结束后停止任务并静音。
+- **边界**　两轮均有部分 HTTPS 握手未入选。Meetings 原生程序有 HTTPS 回包，但页面仍提示设备暂不支持。未观察到两个应用命中 QUIC，也未确认 Meetings 的 UDP、公网 IPv6 或 TURN 分配。不能保证所有流量经过扩展。
 
 ### 单独检查代理出口
 

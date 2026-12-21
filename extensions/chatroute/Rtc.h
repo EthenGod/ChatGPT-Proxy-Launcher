@@ -6,7 +6,6 @@ constexpr UINT rtcMax = 8192;
 constexpr unsigned rtcLimit = 8;
 
 // Admit only an RFC 8489 Binding request or a TURN Allocate request.
-// Never open a route from a random UDP/443 packet (including QUIC).
 inline bool rtcRequest(const BYTE* bytes, UINT length) {
     if (length<20 || length>rtcMax || (length&3) || bytes[0] || (bytes[1]!=1 && bytes[1]!=3) ||
         20u+bytes[2]*256u+bytes[3]!=length || memcmp(bytes+4,"\x21\x12\xa4\x42",4)) return false;
@@ -15,6 +14,32 @@ inline bool rtcRequest(const BYTE* bytes, UINT length) {
         if (at>length) return false;
     }
     return true;
+}
+// RFC 9000 sections 14 and 17, RFC 9369 section 3. Only read public
+// Initial fields. The application and server retain the entire TLS session.
+inline bool quicInitial(const BYTE* bytes,UINT length) {
+    if (length<1200 || length>rtcMax) return false;
+    const auto type=bytes[0]&0xf0;
+    if (!((type==0xc0 && !memcmp(bytes+1,"\x00\x00\x00\x01",4)) ||
+          (type==0xd0 && !memcmp(bytes+1,"\x6b\x33\x43\xcf",4)))) return false;
+    if (bytes[5]<8 || bytes[5]>20) return false;
+    UINT pos=6u+bytes[5];
+    if (bytes[pos]>20) return false;
+    pos+=1u+bytes[pos];
+    auto boundedLength=[&](UINT& value) {
+        if (pos>=length) return false;
+        const auto width=1u<<(bytes[pos]>>6);
+        if (width>length-pos) return false;
+        ULONGLONG n=bytes[pos++]&63;
+        for (UINT i=1;i<width;++i) n=(n<<8)|bytes[pos++];
+        if (n>length-pos) return false;
+        value=static_cast<UINT>(n);
+        return true;
+    };
+    UINT token{},body{};
+    if (!boundedLength(token)) return false;
+    pos+=token;
+    return boundedLength(body) && body>=20;
 }
 inline bool datagram(const Packet& p,Endpoint& src,Endpoint& dst) {
     if (!p.udp || !p.addr.Outbound || p.addr.Loopback) return false;

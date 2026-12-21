@@ -76,6 +76,8 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(!c.document.At(L"config").At(L"requestElevation").Bool());
     auto& config=c.document[L"config"];
     REQUIRE(config.At(L"rtcSocksPort").Integer(0,0)==0);
+    REQUIRE(config.At(L"quicSocksPort").Integer(0,0)==0);
+    config.object.erase(L"quicSocksPort");
     config.object.erase(L"rtcSocksPort"); // older overrides keep HTTPS-only behavior
     config[L"socksPort"]=Json::Number(port);
     c.Save();
@@ -104,6 +106,11 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     config[L"socksPort"]=Json::Number(port); config[L"extra"]=Json(true); c.Save();
     REQUIRE(check(L"failed",L"invalid-config"));
     config.object.erase(L"extra"); c.Save();
+    config[L"quicSocksPort"]=Json::Number(-1); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config[L"quicSocksPort"]=Json::Number(port); c.Save();
+    REQUIRE(Invoke(app,L"--check")==9 && check(L"failed",L"quic-proxy-unavailable"));
+    config.object.erase(L"quicSocksPort");
     config[L"rtcSocksPort"]=Json::Number(65536); c.Save();
     REQUIRE(check(L"failed",L"invalid-config"));
     config[L"rtcSocksPort"]=Json::Number(port); c.Save();
@@ -154,9 +161,24 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     const int second=rtc.Start();
     REQUIRE(second>0 && second!=port);
     rtc.association=1;
+    config[L"quicSocksPort"]=Json::Number(second); c.Save();
+    REQUIRE(Invoke(app,L"--check")==0 && check(L"ready"));
+    rtc.association=0;
+    REQUIRE(Invoke(app,L"--status")==4 && check(L"failed",L"quic-proxy-unavailable"));
+    rtc.association=1;
+    REQUIRE(check(L"already-running") && Invoke(app,L"--stop")==0);
+    config[L"rtcSocksPort"]=Json::Number(port); c.Save();
+    REQUIRE(check(L"ready") && Invoke(app,L"--status")==0);
+    rtc.association=0;
+    REQUIRE(Invoke(app,L"--check")==9 && Invoke(app,L"--status")==4);
+    REQUIRE(Invoke(app,L"--stop")==0);
+    rtc.association=1;
     config[L"rtcSocksPort"]=Json::Number(second); c.Save();
     REQUIRE(check(L"ready"));
     REQUIRE(check(L"already-running") && Invoke(app,L"--status")==0);
+    config[L"quicSocksPort"]=Json::Number(port); c.Save();
+    REQUIRE(check(L"failed",L"config-conflict"));
+    config[L"quicSocksPort"]=Json::Number(second); c.Save();
     rtc.association=0;
     REQUIRE(check(L"failed",L"rtc-proxy-unavailable") && Invoke(app,L"--status")==4);
     REQUIRE(DeleteFileW(host.c_str()));

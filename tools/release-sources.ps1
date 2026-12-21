@@ -246,6 +246,7 @@ $files = @(
     'tests/probe-tls-route.py'
     'tests/probe-chatroute.py'
     'tests/probe-chatroute-ice.py'
+    'tests/probe-chatroute-transport.py'
     'tests/protocol-example-tests.ps1'
     'tests/proxy-tests.cpp'
     'tests/TlsRoute.h'

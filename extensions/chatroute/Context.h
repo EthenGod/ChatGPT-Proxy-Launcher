@@ -9,7 +9,7 @@ using automation::Json;
 using automation::Handle;
 using automation::Invalid;
 constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
-constexpr wchar_t Version[] = L"0.2.0";
+constexpr wchar_t Version[] = L"0.3.0";
 
 inline std::wstring Env(PCWSTR key) {
     DWORD n = GetEnvironmentVariableW(key, nullptr, 0);
@@ -46,6 +46,7 @@ struct Context {
     ULONGLONG deadline = 0;
     USHORT port = 0;
     USHORT rtcPort = 0;
+    USHORT quicPort = 0;
     bool requestElevation = false;
     bool sent = false;
 
@@ -85,9 +86,10 @@ struct Context {
         if (args.type != Json::Type::Array || args.array.size()!=1 || args.array[0].String()!=L"--chain")
             throw Invalid("invalid-arguments");
         const auto& cfg = input.At(L"config");
-        cfg.Fields({L"socksPort", L"requestElevation", L"rtcSocksPort"});
+        cfg.Fields({L"socksPort", L"requestElevation", L"rtcSocksPort", L"quicSocksPort"});
         port = static_cast<USHORT>(cfg.At(L"socksPort").Integer(1,65535));
         if (cfg.Has(L"rtcSocksPort")) rtcPort = static_cast<USHORT>(cfg.At(L"rtcSocksPort").Integer(0,65535));
+        if (cfg.Has(L"quicSocksPort")) quicPort = static_cast<USHORT>(cfg.At(L"quicSocksPort").Integer(0,65535));
         requestElevation = cfg.At(L"requestElevation").Bool();
     }
     bool Send(PCWSTR status, PCWSTR error = nullptr, DWORD pid = 0, ULONGLONG birth = 0) {

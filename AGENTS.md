@@ -39,7 +39,7 @@
 - `tests/TlsRoute.h` 解析握手中的目标，`tests/tls-route-tests.cpp` 验证目标选择和回环转发。`tests/probe-tls-route.py` 是[可选联网试验](docs/launcher-review.md#最小-https-域名选择试验)，不由构建脚本运行。
 - `extensions/chatroute/` 是[独立的链式转发实验](docs/chatroute.md)。常规构建不带它。隔离测试用 `tests/chatroute-fixture.cpp` 代替驱动，`tests/chatroute-loopback.h` 仅访问回环地址。
 - `extensions/chatroute/Endpoints.h` 匹配双栈连接及所属进程。用 `build.ps1 -TestPackets` 离线检查数据包。可选[出口探针](docs/chatroute.md#单独检查代理出口)不参与构建。
-- `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 UDP 转发。`tests/chatroute-rtc.h` 和 `tests/probe-chatroute-ice.py` [复测双端 ICE](docs/chatroute.md#复测本机-udp-和-ice)，只使用隔离的本机入口。
+- `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。

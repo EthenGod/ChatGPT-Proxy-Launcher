@@ -22,6 +22,8 @@ struct Session {
     Counts targets[2];
     DWORD rtcPort;
     RtcCounts rtc[2];
+    DWORD quicPort;
+    RtcCounts quic[2];
 };
 enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed, HostLost };
 inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }

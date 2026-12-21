@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// All destinations are synthetic or loopback. Never open a WinDivert handle.
+// Only the explicit public QUIC test modes use a non-loopback peer.
+// Never open a WinDivert handle.
 namespace {
 constexpr BYTE binding[20]={0,1,0,0,0x21,0x12,0xa4,0x42,1,2,3,4,5,6,7,8,9,10,11,12};
 bool CheckRtcFamily(bool v6) {
@@ -51,6 +52,45 @@ bool CheckRtcFamily(bool v6) {
     BYTE truncated[24]={0,1,0,4,0x21,0x12,0xa4,0x42};
     truncated[23]=1;
     CHECK(!rtcRequest(truncated,sizeof(truncated)));
+    BYTE large[22+1200]{};
+    memcpy(large,remote.prefix,remote.length);
+    auto initial=large+remote.length;
+    initial[0]=0xc1; initial[4]=1; initial[5]=8;
+    initial[16]=0x44; initial[17]=0x9e; // 1182 bytes follow
+    auto quicSelected=[&](bool rtc,bool quic) {
+        p.n=remote.reply(large,remote.length+1200,p.raw,p.addr);
+        p.addr.Outbound=TRUE;
+        p.parse();
+        p.udp->DstPort=htons(443);
+        return evaluate(initialFilter(rtc,quic).c_str(),p.raw,p.n,&p.addr);
+    };
+    CHECK(quicInitial(initial,1200) && !quicInitial(initial,1199));
+    CHECK(!quicSelected(false,false) && !quicSelected(true,false));
+    CHECK(quicSelected(false,true) && quicSelected(true,true));
+    p.udp->DstPort=htons(3478);
+    CHECK(!evaluate(initialFilter(true,true).c_str(),p.raw,p.n,&p.addr));
+    initial[0]=0xd0;
+    CHECK(!quicInitial(initial,1200) && !quicSelected(true,true));
+    memcpy(initial+1,"\x6b\x33\x43\xcf",4);
+    CHECK(quicInitial(initial,1200) && quicSelected(false,true));
+    p.addr.Loopback=TRUE;
+    CHECK(!evaluate(initialFilter(true,true).c_str(),p.raw,p.n,&p.addr));
+    p.addr.Loopback=FALSE;
+    CHECK(inet_pton(family,v6?"fd00::1":"198.18.1.1",
+        v6?static_cast<void*>(p.ip6->DstAddr):static_cast<void*>(&p.ip->DstAddr))==1);
+    CHECK(!evaluate(initialFilter(false,true).c_str(),p.raw,p.n,&p.addr));
+    initial[4]=0; CHECK(!quicInitial(initial,1200) && !quicSelected(true,true)); initial[4]=0xcf;
+    initial[5]=7; CHECK(!quicInitial(initial,1200)); initial[5]=8;
+    initial[14]=21; CHECK(!quicInitial(initial,1200)); initial[14]=0;
+    initial[15]=0xff; CHECK(!quicInitial(initial,1200)); initial[15]=0;
+    initial[17]=0xff; CHECK(!quicInitial(initial,1200));
+    initial[16]=0; CHECK(!quicInitial(initial,1200));
+    initial[15]=0x44; initial[16]=0x9f; // token leaves no length field
+    CHECK(!quicInitial(initial,1200));
+    initial[16]=0x9e; initial[1199]=0xc0; // truncated 8-byte length
+    CHECK(!quicInitial(initial,1200));
+    initial[15]=1; initial[17]=20;
+    CHECK(quicInitial(initial,1200)); // token and coalesced packets
     return true;
 }
 bool bindLocal(SOCKET s,Endpoint& ep) {
@@ -113,9 +153,10 @@ struct TestChannel {
             reinterpret_cast<sockaddr*>(&t.input),sizeof(sockaddr_in))==sizeof(next);
     }
 };
-// Python drives two real ICE clients. Both the simulated packet source and
-// the remote ICE peer are forced to IPv4 loopback, independent of input bytes.
-bool IceLoop(USHORT socks,USHORT dest,USHORT bridge) {
+enum class Fixture { Ice, Quic, Google, Cloudflare, AdGuard };
+// The simulated packet source is local. Public tests pin one IPv4 endpoint,
+// independent of packet bytes, and send only through the local SOCKS5 port.
+bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode) {
     WSADATA ws{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&ws));
     struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
@@ -123,6 +164,11 @@ bool IceLoop(USHORT socks,USHORT dest,USHORT bridge) {
     Endpoint app{};
     CHECK(bindLocal(device,app));
     Endpoint gateway=app,peer=app;
+    if (mode==Fixture::Google || mode==Fixture::Cloudflare || mode==Fixture::AdGuard) {
+        CHECK(dest==443);
+        const char* ip=mode==Fixture::Google ? "8.8.8.8" : mode==Fixture::AdGuard ? "94.140.14.14" : "1.1.1.1";
+        CHECK(inet_pton(AF_INET,ip,&peer.Ipv4.sin_addr)==1);
+    }
     gateway.Ipv4.sin_port=htons(bridge);
     peer.Ipv4.sin_port=htons(dest);
     CHECK(!connect(device,reinterpret_cast<sockaddr*>(&gateway),sizeof(sockaddr_in)));
@@ -134,7 +180,8 @@ bool IceLoop(USHORT socks,USHORT dest,USHORT bridge) {
     WSAPOLLFD fd{device.s,POLLRDNORM,0};
     CHECK(WSAPoll(&fd,1,3500)==1);
     const int length=recv(device,reinterpret_cast<char*>(pkt->raw),sizeof(pkt->raw),0);
-    CHECK(length>28 && rtcRequest(pkt->raw+28,length-28));
+    CHECK(length>28 && (mode==Fixture::Ice ? rtcRequest(pkt->raw+28,length-28) :
+        quicInitial(pkt->raw+28,length-28)));
     pkt->n=length;
     pkt->addr.Outbound=TRUE;
     pkt->parse();
