@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include <windows.h>
-#include <bcrypt.h>
-#include <cstring>
+#include "FileSha256.h"
 #include <string>
-#pragma comment(lib, "bcrypt.lib")
 
 namespace notice {
 inline constexpr wchar_t Program[] = L"ChatGPTLauncherNotice.exe";
@@ -28,18 +25,7 @@ inline bool MatchesBuild(HMODULE launcher, const BYTE* data, DWORD size) noexcep
 inline bool MatchesFile(HANDLE file,DWORD remaining) noexcept {
     const auto* expected=ExpectedHash(nullptr);
     if (!expected || !remaining || remaining>MaxProgramBytes) return false;
-    BCRYPT_HASH_HANDLE hash{};
-    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash,nullptr,0,nullptr,0,0)<0) return false;
-    struct Release { BCRYPT_HASH_HANDLE h; ~Release(){ BCryptDestroyHash(h); } } release{hash};
-    BYTE buffer[8192],digest[32];
-    while (remaining) {
-        const DWORD request=remaining>sizeof(buffer) ? static_cast<DWORD>(sizeof(buffer)) : remaining;
-        DWORD bytes=0;
-        if (!ReadFile(file,buffer,request,&bytes,nullptr) || bytes!=request ||
-            BCryptHashData(hash,buffer,bytes,0)<0) return false;
-        remaining-=bytes;
-    }
-    return BCryptFinishHash(hash,digest,sizeof(digest),0)>=0 && !memcmp(expected,digest,sizeof(digest));
+    return integrity::MatchesSha256(file, remaining, expected);
 }
 inline bool MatchesInstalled(const std::wstring& launcher, const BYTE* data, size_t size) noexcept {
     if (size > MaxProgramBytes) return false;

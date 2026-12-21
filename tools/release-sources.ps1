@@ -123,6 +123,7 @@ $files = @(
     'src/LauncherAutomation.h'
     'src/LauncherNotice.cpp'
     'src/Notice.manifest'
+    'src/FileSha256.h'
     'src/NoticeBinary.h'
     'src/NoticeClient.h'
     'src/NoticeErrors.h'
@@ -286,6 +287,7 @@ $files = @(
     'tests/ui-response-checks.js'
     'tests/ui-responsive-checks.js'
     'tests/ui-stage1-tests.ps1'
+    'tests/verified-catalog-tests.ps1'
     'tests/webview-download-tests.ps1'
 )
 $root = [IO.Path]::GetFullPath($ProjectRoot)

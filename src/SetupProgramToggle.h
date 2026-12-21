@@ -18,6 +18,7 @@ inline std::wstring Sha256(std::string_view bytes) {
         static_cast<DWORD>(bytes.size()), digest, &length) || length != sizeof(digest)) return {};
     constexpr wchar_t digits[] = L"0123456789abcdef";
     std::wstring result;
+    result.reserve(64);
     for (const auto value : digest) {
         result += digits[value >> 4];
         result += digits[value & 15];
