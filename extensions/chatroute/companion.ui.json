@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.ethengod.chatroute",
+  "displayName": "ChatRoute",
+  "icon": "builtin:network",
+  "description": "Routes selected Skydive and Meetings connections through a local SOCKS5 proxy. Requires a running WinDivert driver and administrator approval.",
+  "developer": "EthenGod",
+  "projectUrl": "https://github.com/EthenGod/ChatGPT-Proxy-Launcher",
+  "issuesUrl": "https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues",
+  "translations": {
+    "zh-CN": {
+      "description": "通过本机 SOCKS5 代理转发 Skydive 和 Meetings 的部分连接。需要已运行的 WinDivert 驱动和管理员授权。"
+    },
+    "ja-JP": {
+      "description": "Skydive と Meetings の一部の通信をローカルの SOCKS5 プロキシ経由で転送します。実行中の WinDivert ドライバーと管理者の許可が必要です。"
+    }
+  }
+}

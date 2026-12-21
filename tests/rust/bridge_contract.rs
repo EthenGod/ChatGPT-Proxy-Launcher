@@ -8,6 +8,19 @@ mod jobs;
 mod model;
 
 #[test]
+fn optional_display_information_survives_the_program_bridge() {
+    let row = serde_json::json!({
+        "id":"org.example.tool", "name":"Tool", "path":"tool.exe", "arguments":"", "status":"adapted",
+        "display":{"displayName":"Tool Plus", "description":"Details", "version":"1.0.0",
+                   "translations":{"zh-CN":{"displayName":"工具"}}, "developer":"Example",
+                   "projectUrl":"https://example.org/", "issuesUrl":"https://example.org/issues",
+                   "icon":"builtin:network"}
+    });
+    let item: model::ListedProgram = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(serde_json::to_value(item).unwrap(), row);
+}
+
+#[test]
 fn unmet_dependencies_reach_the_page_with_the_native_status() {
     let value = serde_json::json!({
         "entries": [{"id": "fixture", "name": "Fixture", "path": "fixture.exe",
@@ -180,6 +193,7 @@ fn native_action_ids_match_the_cpp_contract() {
         ("SETUP_PREFERENCES", Action::Preferences),
         ("SETUP_LIST_PROGRAMS", Action::ListPrograms),
         ("SETUP_CHATROUTE", Action::ChatRoute),
+        ("SETUP_OPEN_PROGRAM_LINK", Action::OpenProgramLink),
     ];
     assert_eq!(ids.len(), actions.len());
     for (name, action) in actions {

@@ -27,7 +27,7 @@ uint32_t setup_bridge_read_state(const uint8_t* paths, size_t length,
 enum SetupBridgeAction {
     SETUP_VALIDATE = 1, SETUP_DETECT = 2, SETUP_SAVE = 3, SETUP_DIRECTORY = 4,
     SETUP_ADD_PROGRAM = 5, SETUP_OPEN_LOCATION = 6, SETUP_PREFERENCES = 7, SETUP_LIST_PROGRAMS = 8,
-    SETUP_CHATROUTE = 9
+    SETUP_CHATROUTE = 9, SETUP_OPEN_PROGRAM_LINK = 10
 };
 // commit: 0 not started, 1 saved, 2 rolled back, 3 rollback incomplete.
 // Written before serializing the response, even when allocation fails afterwards.

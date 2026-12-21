@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "链式扩展展示信息 v1",
+  "description": "与启动清单同目录。文件最多 8192 字节。运行时按 UTF-16 代码单元限制文本长度。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id"
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![ 　]*$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$",
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![ 　]*$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$",
+      "maxLength": 512
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": {
+          "$ref": "#/$defs/name"
+        },
+        "description": {
+          "$ref": "#/$defs/description"
+        }
+      }
+    },
+    "link": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^https://(?=[^/?#]{1,253}(?:[/?#]|$))(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{1,63}(?:[/?#][\\x21\\x23-\\x3b\\x3d\\x3f-\\x5b\\x5d\\x5f-\\x7a\\x7e]*)?$"
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$"
+    },
+    "displayName": {
+      "$ref": "#/$defs/name"
+    },
+    "description": {
+      "$ref": "#/$defs/description"
+    },
+    "developer": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![ 　]*$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]+$",
+      "maxLength": 100
+    },
+    "icon": {
+      "oneOf": [
+        {
+          "enum": [
+            "builtin:network",
+            "builtin:terminal",
+            "builtin:app"
+          ]
+        },
+        {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[^\\\\/:*?\"<>|%\\u0000-\\u001f]+\\.[iI][cC][oO]$"
+        }
+      ]
+    },
+    "projectUrl": {
+      "$ref": "#/$defs/link"
+    },
+    "issuesUrl": {
+      "$ref": "#/$defs/link"
+    },
+    "translations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zh-CN": {
+          "$ref": "#/$defs/labels"
+        },
+        "en-US": {
+          "$ref": "#/$defs/labels"
+        },
+        "ja-JP": {
+          "$ref": "#/$defs/labels"
+        }
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/CompanionManifest.h"
+#include "../src/CompanionDisplay.h"
 #include "../src/DeploymentDiscovery.h"
 #include <stdio.h>
 #include <set>
@@ -47,6 +48,21 @@ int wmain(int argc, wchar_t** argv) {
         const auto deploy = read(L"docs\\schemas\\deploy-v1.schema.json");
         REQUIRE(Number(deploy.At(L"properties").At(L"schemaVersion"), L"const") == rules::SetupApi);
         const auto example = read(L"docs\\examples\\companion-v1.json");
+        const auto uiSchema = read(L"docs\\schemas\\companion-ui-v1.schema.json");
+        REQUIRE(Number(uiSchema.At(L"properties").At(L"schemaVersion"), L"const") == 1);
+        REQUIRE(Number(uiSchema.At(L"$defs").At(L"link"), L"maxLength") == chain::display::MaxUrl);
+        for (auto path : {L"docs\\examples\\companion-v1.json", L"extensions\\chatroute\\companion.json"}) {
+            const auto launch = read(path);
+            chain::Entry extension;
+            extension.id = launch.At(L"id").String();
+            extension.manifestPath = chain::Join(argv[1], path);
+            extension.version = launch.At(L"version").String();
+            setup::LinkIcon icon;
+            const auto info = chain::display::Read(extension, argv[1], icon);
+            REQUIRE(!info.At(L"displayName").String().empty() && !info.At(L"developer").String().empty());
+            REQUIRE(info.Has(L"icon") && info.At(L"translations").At(L"zh-CN").Has(L"description"));
+            REQUIRE(info.Has(L"projectUrl") && info.Has(L"issuesUrl"));
+        }
         REQUIRE(Number(example, L"schemaVersion") == rules::ManifestSchema && chain::ValidId(example.At(L"id").String()));
         for (const auto& cap : example.At(L"requires").array) REQUIRE(rules::SupportsManifestCapability(cap.String()));
         REQUIRE(Number(example.At(L"retry"), L"maxAttempts") == 1 && !example.At(L"retry").At(L"safe").Bool());

@@ -139,6 +139,9 @@ fn main() {
         route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
     };
     resource(107, root.join("extensions/chatroute/companion.json"));
+    if env::var_os("CHATGPT_CHATROUTE_PACKAGE").is_some() || cfg!(feature = "test-harness") {
+        resource(108, root.join("extensions/chatroute/companion.ui.json"));
+    }
     if let Some(dir) = env::var_os("CHATGPT_CHATROUTE_PACKAGE") {
         let dir = PathBuf::from(dir);
         assert!(dir.is_absolute(), "Expected an absolute package directory");
@@ -172,6 +175,7 @@ fn main() {
                 "choose_setup_directory",
                 "add_setup_program",
                 "list_setup_programs",
+                "open_program_link",
                 "configure_chatroute",
                 "open_setup_location",
                 "set_setup_preferences",

@@ -64,6 +64,7 @@ $manifest.config.rtcSocksPort = $RtcSocksPort
 $manifest.config.quicSocksPort = $QuicSocksPort
 $manifest.config.requestElevation = [bool]$RequestElevation
 $path = Join-Path $package 'companion.json'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'companion.ui.json') -Destination $package
 [IO.File]::WriteAllText($path,($manifest | ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
 $path
 if ($WithSetup) {

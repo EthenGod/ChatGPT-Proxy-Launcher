@@ -582,7 +582,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                   <span className="fallback-hint" ref={observeTextReflow} aria-live="polite">{t(options.fallback === 'direct'
                     ? 'setup.fallback.directhint' : options.fallback === 'stop' ? 'setup.fallback.stophint' : 'setup.fallback.appidhint')}</span>
                 </div>
-                <CompanionPrograms service={service} active={advanced} revision={programRevision} locked={locked}
+                <CompanionPrograms service={service} language={resolved} active={advanced} revision={programRevision} locked={locked}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
                   onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
               </div>
@@ -631,7 +631,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {(dialog === 'program' ? samplePrograms.map(program => ({ path: program.path, name: program.name })) : (service.picker?.directories ?? []).map(path => ({ path, name: path })))
           .map(item => <Radio.Root className="picker-item" key={item.path} value={item.path}><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.name}</span></Radio.Root>)}
       </RadioGroup>}
-      {dialog === 'program-details' && inspectedProgram && <ProgramDetails program={inspectedProgram} t={t} />}
+      {dialog === 'program-details' && inspectedProgram && <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service} />}
       {dialog === 'result' && result && <>
         {result.warnings?.map(key => <p ref={observeTextReflow} key={key}>{t(key)}</p>)}
         {!saved || !!result.nativeError || !!result.conflictDirectory ? errorDetails(result) : result.detail && <p ref={observeTextReflow} className="error-detail">{result.detail}</p>}

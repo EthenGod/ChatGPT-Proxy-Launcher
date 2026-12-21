@@ -263,7 +263,13 @@ button svg { flex-shrink: 0; }
 .program-placeholder > div { height: 40px; }
 .program-skeleton-icon { width: 26px; height: 26px; border-radius: var(--radius-help); }
 .program-placeholder > div:nth-child(2) .skeleton-label { width: 92px; }
-.program-details { display: grid; gap: 8px; }
+.program-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.program-description { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.program-author { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; font-size: 12px; }
+.program-author > div { display: flex; gap: 6px; min-width: 0; }
+.program-author dt { flex-shrink: 0; color: var(--gray-11); }
+.program-author dd { margin: 0; overflow-wrap: anywhere; color: var(--gray-12); user-select: text; }
+.program-properties .program-link { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; font-size: 12px; }
 .program-identity { gap: 8px; min-width: 0; }
 .program-identity strong { font-weight: 600; overflow-wrap: anywhere; user-select: text; }
 .program-properties { display: grid; gap: 12px; margin: 4px 0 0; }

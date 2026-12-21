@@ -1,4 +1,6 @@
 import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
+import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
+import chatRouteManifest from '../../../extensions/chatroute/companion.json'
 import { version as setupVersion } from '../../package.json'
 import { defaultFallback, type SetupOptions, type SetupSnapshot } from './types'
 import type { PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
@@ -137,6 +139,7 @@ export class MockSetupService implements PreviewSetupService {
     this.snapshot.chatRoute = !remove
     this.programs = this.programs.filter(p => p.id !== chatRouteId)
     if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
+      display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
       path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
   }
   async listPrograms(): Promise<ProgramList> {

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "org.example.assistant-addon",
+  "displayName": "Task Assistant",
+  "icon": "builtin:terminal",
+  "description": "Opens the task list when ChatGPT starts.",
+  "developer": "Example Studio",
+  "projectUrl": "https://example.org/assistant",
+  "issuesUrl": "https://example.org/assistant/issues",
+  "translations": {
+    "zh-CN": {
+      "displayName": "任务助手",
+      "description": "启动 ChatGPT 时打开任务列表。"
+    },
+    "ja-JP": {
+      "displayName": "タスクアシスタント",
+      "description": "ChatGPT の起動時にタスク一覧を開きます。"
+    }
+  }
+}

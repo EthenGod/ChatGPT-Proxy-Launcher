@@ -160,6 +160,23 @@ async fn list_setup_programs(
     action(&state, Action::ListPrograms, serde_json::json!({}), 0).await
 }
 #[tauri::command]
+async fn open_program_link(
+    state: tauri::State<'_, NativeState>,
+    window: tauri::WebviewWindow,
+    id: String,
+    field: String,
+    url: String,
+) -> Result<(), BridgeError> {
+    let _: serde_json::Value = action(
+        &state,
+        Action::OpenProgramLink,
+        serde_json::json!({"id":id,"field":field,"url":url}),
+        owner(&window)?,
+    )
+    .await?;
+    Ok(())
+}
+#[tauri::command]
 async fn open_setup_location(
     state: tauri::State<'_, NativeState>,
     window: tauri::WebviewWindow,
@@ -409,6 +426,7 @@ fn main() {
             choose_setup_directory,
             add_setup_program,
             list_setup_programs,
+            open_program_link,
             configure_chatroute,
             open_setup_location,
             set_setup_preferences

@@ -1011,6 +1011,28 @@ describe('settings prototype behavior', () => {
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     await waitFor(() => expect(document.querySelector('.tooltip-popup')).toBeNull())
   })
+  it('uses localized program labels and only opens the selected link on request', async () => {
+    const source = new MockSetupService('programs', 0)
+    const openProgramLink = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce({ nativeError: 1237 })
+    const service = Object.assign(source, { openProgramLink })
+    const display = { version: '1.2.0', displayName: 'Default label', developer: 'Example Studio',
+      projectUrl: 'https://example.org/tool', issuesUrl: 'https://example.org/issues',
+      translations: { 'zh-CN': { displayName: '辅助工具', description: '整理任务' } } }
+    source.programs = [{ name: 'Tool', status: 'adapted', id: 'org.example.tool', path: 'tool.exe', arguments: '', display }]
+    const { user } = mount(service, true)
+    await user.click(await screen.findByRole('button', { name: /辅助工具/ }))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    for (const value of ['辅助工具', '整理任务', 'Example Studio', '1.2.0', 'org.example.tool', display.issuesUrl]) {
+      expect(dialog.getByText(value)).toBeInTheDocument()
+    }
+    expect(openProgramLink).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: '项目地址' }))
+    expect(openProgramLink).toHaveBeenCalledWith('org.example.tool', 'projectUrl', display.projectUrl)
+    await user.click(dialog.getByRole('button', { name: '反馈问题' }))
+    expect(openProgramLink).toHaveBeenLastCalledWith('org.example.tool', 'issuesUrl', display.issuesUrl)
+    expect(await dialog.findByText(/无法打开链接/)).toBeInTheDocument()
+    expect(service.calls.save).toBe(0)
+  })
   it('opens the full program path and arguments from the keyboard and returns to the same row', async () => {
     const { user, service } = mount(new MockSetupService('programs', 0), true)
     const row = await screen.findByRole('button', { name: /Meeting Notes and Transcription Archive/ })

@@ -368,6 +368,52 @@ int wmain(int argc, wchar_t** argv) {
         };
         const auto exeImage = imageOf(L"Example Tool"), typeImage = imageOf(L"ordinary.ps1");
         REQUIRE(exeImage.find(L"iVBORw0KGgo") == 0 && typeImage.find(L"iVBORw0KGgo") == 0 && exeImage != typeImage);
+        {
+            const auto ui = setup::Join(root, L"tool.ui.json");
+            PutTestIcon(setup::Join(root, L"brand.ico"));
+            auto display = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.tool","displayName":"Tool Plus","description":"Details","developer":"Author","icon":"brand.ico","projectUrl":"https://example.org/tool","issuesUrl":"https://example.org/tool/issues","translations":{"zh-CN":{"displayName":"工具","description":"说明"}}})");
+            const auto readDisplay = [&]() {
+                if (call(SETUP_LIST_PROGRAMS, Json::Object()) != 0 || reply.At(L"incomplete").Bool()) return Json{};
+                for (const auto& row : reply.At(L"entries").array)
+                    if (row.At(L"id").text == L"org.example.tool" && row.At(L"status").text == L"adapted") return row.At(L"display");
+                return Json{};
+            };
+            REQUIRE(readDisplay().At(L"version").String() == L"1.0.0");
+            Put(ui, automation::WriteJson(display));
+            auto details = readDisplay();
+            REQUIRE(details.At(L"displayName").String() == L"Tool Plus" && details.At(L"developer").String() == L"Author");
+            REQUIRE(details.At(L"translations").At(L"zh-CN").At(L"description").String() == L"说明");
+            REQUIRE(imageOf(L"Example Tool").find(L"iVBORw0KGgo") == 0 && imageOf(L"Example Tool") != exeImage);
+            auto open = automation::ParseJson(R"({"id":"org.example.tool","field":"issuesUrl","url":"https://example.org/tool/issues"})");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0 && !commit);
+            open[L"field"] = Json(L"projectUrl");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
+            open[L"url"] = display.At(L"projectUrl");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0);
+            display[L"projectUrl"] = Json(L"https://example.org/changed");
+            display[L"developer"] = Json(L"Bad\u202ename");
+            display[L"description"] = Json(std::wstring(513, L'a'));
+            display[L"icon"] = Json(L"..\\brand.ico");
+            Put(ui, automation::WriteJson(display));
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
+            details = readDisplay();
+            REQUIRE(!details.Has(L"developer") && !details.Has(L"description") && imageOf(L"Example Tool") == exeImage);
+            for (PCWSTR url : {L"file:///app.exe", L"http://example.org", L"https://user@example.org/",
+                    L"https://example.org\\foo", L"https://127.0.0.1/", L"https://test.example:44/", L"https://x.example/\" /cmd"}) {
+                display[L"projectUrl"] = Json(url);
+                Put(ui, automation::WriteJson(display));
+                REQUIRE(!readDisplay().Has(L"projectUrl"));
+                open[L"url"] = Json(url);
+                REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_INVALID_PARAMETER);
+            }
+            display[L"id"] = Json(L"org.example.unrelated");
+            Put(ui, automation::WriteJson(display));
+            REQUIRE(readDisplay().object.size() == 1);
+            Put(ui, "not json");
+            REQUIRE(readDisplay().object.size() == 1);
+            Put(ui, std::string(8193, ' '));
+            REQUIRE(readDisplay().object.size() == 1);
+        }
         unprobedTarget = manifest;
         simulatedDrive = setup::ui::ProgramDrive::Unverified;
         REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && reply.At(L"incomplete").Bool());

@@ -102,6 +102,20 @@ describe('desktop command boundary', () => {
     expect(parseSnapshot({ ...fixture, chatRoute: false }).chatRoute).toBe(false)
     expect(() => parseSnapshot({ ...fixture, chatRoute: 'false' })).toThrow()
   })
+  it('keeps program display fields optional and refuses unsafe artwork and schemes', async () => {
+    const row = { id: 'org.example.tool', name: 'Tool', path: 'tool.exe', arguments: '', status: 'adapted' }
+    const read = (display: unknown) => parseProgramList({ entries: [{ ...row, display }], incomplete: false }).entries[0]?.display
+    expect(read([])).toBeUndefined()
+    const display = { version: '1.0.0', developer: 'Test', projectUrl: 'https://example.org/tool', icon: 'builtin:network' }
+    expect(read(display)).toMatchObject(display)
+    expect(read({ ...display, icon: 'https://example.org/a.ico' })?.icon).toBeUndefined()
+    for (const url of ['file:///app.exe', 'https://x@evil.example/', 'http://example.org/', 'javascript:alert(1)']) {
+      expect(read({ ...display, projectUrl: url })?.projectUrl).toBeUndefined()
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(null)
+    await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
+    expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl })
+  })
   it('reads the fixed companion roots and rejects ambiguous identities or badge values', async () => {
     const row = { id: 'org.example.tool', name: 'Example', path: 'tool.exe', arguments: '', status: 'adapted' }
     const value = { entries: [row], incomplete: false }

@@ -14,7 +14,17 @@ export interface SaveResult {
 }
 export interface ProgramEntry { name: string; path: string; arguments: string }
 export type ProgramStatus = 'ordinary' | 'adapted' | 'adapted-disabled' | 'disabled' | 'invalid' | 'unavailable' | 'dependency-blocked'
-export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; icon?: string }
+export type ProgramLink = 'projectUrl' | 'issuesUrl'
+export interface ProgramLabels { displayName?: string; description?: string }
+export interface ProgramDisplay extends ProgramLabels {
+  version: string
+  icon?: 'builtin:network' | 'builtin:terminal' | 'builtin:app'
+  developer?: string
+  projectUrl?: string
+  issuesUrl?: string
+  translations?: Record<string, ProgramLabels>
+}
+export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; icon?: string; display?: ProgramDisplay }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
 export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean }
 export const chatRouteId = 'io.github.ethengod.chatroute'
@@ -37,6 +47,7 @@ interface SetupActions {
   detectPort(protocol: string, host: string): Promise<Detection>
   save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
+  openProgramLink?(id: string, field: ProgramLink, url: string): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>
 }

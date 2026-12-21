@@ -123,6 +123,7 @@ foreach ($exe in @($production, $desktop)) {
             105 = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\WinDivert.dll'
             106 = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\LICENSE'
             107 = Join-Path $ProjectRoot 'extensions\chatroute\companion.json'
+            108 = Join-Path $ProjectRoot 'extensions\chatroute\companion.ui.json'
         }
         $hash = [Security.Cryptography.SHA256]::Create()
         try {

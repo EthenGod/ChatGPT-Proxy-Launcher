@@ -1,6 +1,6 @@
 # 链式启动规范 v1
 
-状态：随 v1.1.0 提供，协议版本为 1。文档修订日期：2026-11-16。本次补全接入约定，不改变 v1 字段或运行语义。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
+链式启动协议 v1 随 v1.1.0 提供。支持[展示信息](#扩展展示信息)的配置器可以读取可选的同目录文件。启动清单和回执格式保持不变。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
 
 初次接入先看[开发者指南](developer-guide.md)。结构文件包括[作者清单](schemas/companion-v1.schema.json)、[配置请求](schemas/companion-config-v1.schema.json)、[回执](schemas/companion-reply-v1.schema.json)、[全链策略](schemas/companion-policy-v1.schema.json)。
 
@@ -72,6 +72,36 @@ ChatGPT 进程创建成功也不代表其界面、登录或网络已经就绪。
 - `dependsOn` 是 `{ "id": "...", "minimumVersion": "1.0.0" }` 的数组。省略 `minimumVersion` 表示不限制版本。不得重复、依赖自身或形成环。
 - `config` 是扩展自己的 JSON 对象。启动器只传递，不解释。扩展在报告就绪前校验；配置错误不能重试。
 - 清单和注册记录各最多 64 KiB，JSON 最多嵌套 16 层。允许开头的 UTF-8 BOM，输出不带 BOM。全局未知字段、重复 JSON 键、非法 UTF-8 和不支持的版本均报错。`config` 内允许扩展自己的字段。
+
+### 扩展展示信息
+
+配置器在 **高级设置 → 附加程序** 显示扩展名称和图标。点击条目可查看说明、开发者、版本、项目地址、反馈入口、扩展 ID、路径和参数。只有用户点击链接才交给默认浏览器。名称、图标和作者由扩展提供。“已适配”只表示启动清单通过检查。
+
+**接入方法**
+
+1. 保持原启动清单不变。在同一目录添加一个 UTF-8 JSON 文件。将清单最后的扩展名替换为 `.ui.json`。例如 `companion.json` 对应 `companion.ui.json`，`tools.dev.json` 对应 `tools.dev.ui.json`。无扩展名时直接追加。
+2. 复制[展示示例](examples/companion-v1.ui.json)并填入与[启动清单](examples/companion-v1.json)一致的 `id`。文件最多 8192 字节。可用 [JSON Schema](schemas/companion-ui-v1.schema.json) 检查。实际接入见 [ChatRoute](../extensions/chatroute/companion.ui.json)。
+3. 只注册启动清单。改展示文件后刷新附加程序列表即可。旧版配置器继续使用清单的 `name`。启动器不读取展示文件，不增加派发时的文件访问。
+
+| 字段 | 用途和限制 |
+| --- | --- |
+| `schemaVersion` | 必填。整数 1 |
+| `id` | 必填。必须与注册 ID 和启动清单 ID 一致 |
+| `displayName` | 界面名称，上限 80。缺省时使用启动清单的 `name` |
+| `icon` | 同目录中的单个 `.ico` 文件名，最多 128 个字符、256 KiB。也可用 `builtin:network`、`builtin:terminal` 或 `builtin:app` |
+| `description` | 一句话介绍用途和关键要求，上限 512 |
+| `developer` | 开发者或团队名称，上限 100 |
+| `projectUrl` | 项目主页或源码地址，上限 1024 |
+| `issuesUrl` | 反馈问题的页面，上限 1024。不会自动附带日志、配置或用户信息 |
+| `translations` | 可按 `zh-CN`、`en-US`、`ja-JP` 分别定义 `displayName` 和 `description`。缺少某一项时仅该项回退到默认值 |
+
+除前两项外均可省略。版本取自启动清单。展示名称不改变注册 ID、依赖、参数、回执或后台列表。文本按 UTF-16 代码单元计数。只写单行纯文本，不使用控制字符或双向覆盖符。不要在展示文件中放凭据。链接须使用小写 `https://` 和带点的 ASCII 域名。路径中的非 ASCII 字符请用百分号编码。不接受账号、密码、端口或 IP 地址。
+
+**异常处理**
+
+- 展示文件缺失、超限、格式错误、版本不支持或 ID 不符时，使用原名称和图标。单个字段不合法时忽略该项。未知展示字段不参与启动。
+- 不下载图标，不解析环境变量和子目录，不跟随重解析点。自定义图标不可读时使用入口图标或文件类型图标。展示信息和图标只占用列表返回后剩余的空间。
+- 配置器显示完整网址。点击时重新核对扩展、链接类型和地址。内容变化时取消打开，刷新后再确认。隔离测试只校验参数，不调用浏览器。
 
 ### 用户覆盖项
 

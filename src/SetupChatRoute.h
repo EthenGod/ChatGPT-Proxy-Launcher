@@ -17,7 +17,7 @@ inline std::wstring Registration(const Paths& paths) {
 
 inline std::string Asset(WORD id, bool isolated) {
     // Isolated roots may exercise registration but never receive a working worker or DLL.
-    if (isolated && id != 107) return "isolated ChatRoute fixture";
+    if (isolated && id != 107 && id != 108) return "isolated ChatRoute fixture";
     const auto module = GetModuleHandleW(nullptr);
     const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
     if (!resource) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
@@ -139,18 +139,21 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     config[L"rtcSocksPort"] = Json::Number(rtc ? port : 0);
     config[L"quicSocksPort"] = Json::Number(quic ? port : 0);
     config[L"requestElevation"] = Json(true);
-    const auto folder = Join(root, PackageKey(exe, port, rtc, quic));
+    auto display = Asset(108, isolated);
+    const auto folder = Join(root, PackageKey(exe + display, port, rtc, quic));
     const auto sdk = Join(folder, L"sdk");
     PackageFile program(Join(folder, L"ChatRoute.exe"), std::move(exe));
     PackageFile dll(Join(sdk, L"WinDivert.dll"), Asset(105, isolated));
     PackageFile license(Join(sdk, L"LICENSE"), Asset(106, isolated));
     PackageFile entry(Join(folder, L"companion.json"), automation::WriteJson(manifest));
+    PackageFile presentation(Join(folder, L"companion.ui.json"), std::move(display));
     automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
     const auto result = SHCreateDirectoryExW(nullptr, sdk.c_str(), nullptr);
     if (result != ERROR_SUCCESS && result != ERROR_ALREADY_EXISTS) throw IoError(result);
     automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
-    for (auto* file : {&program, &dll, &license, &entry}) file->Publish();
+    const auto files = {&program, &dll, &license, &entry, &presentation};
+    for (auto* file : files) file->Publish();
     updateRegistry(entry.path);
-    for (auto* file : {&program, &dll, &license, &entry}) file->created = false;
+    for (auto* file : files) file->created = false;
 }
 } // namespace setup::chatroute
