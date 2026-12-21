@@ -95,7 +95,7 @@ export function createSetupService(): DesktopSetupService {
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     setProgramEnabled: (key, revision, enabled) => call<void>('set_program_enabled', { key, revision, enabled }),
-    openProgramLink: (id, field, url) => call<void>('open_program_link', { id, field, url }),
+    openProgramLink: (id, field, url, requireVerified) => call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified }),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }

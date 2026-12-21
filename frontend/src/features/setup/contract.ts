@@ -49,7 +49,7 @@ interface SetupActions {
   save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
   setProgramEnabled(key: string, revision: string, enabled: boolean): Promise<void>
-  openProgramLink?(id: string, field: ProgramLink, url: string): Promise<void>
+  openProgramLink?(id: string, field: ProgramLink, url: string, requireVerified?: boolean): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>
 }

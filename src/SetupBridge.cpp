@@ -109,7 +109,8 @@ struct ProgramList {
     }
 };
 void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets,
-    const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog()) {
+    const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog(),
+    std::wstring_view selected = {}) {
     bool dispatchable = true;
     try { chain::ReadPolicy(root); }
     catch (const automation::Invalid&) { dispatchable = false; }
@@ -120,7 +121,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         return setup::ui::ClassifyProgramDrive(path) == setup::ui::ProgramDrive::Local;
     };
     chain::ManifestSnapshots snapshots;
-    for (const auto& item : catalog.programs) snapshots.try_emplace(item.first);
+    for (const auto& item : catalog.programs)
+        if (selected.empty() || selected == item.first) snapshots.try_emplace(item.first);
     if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots)) dispatchable = false;
     if (!dispatchable) list.incomplete = true;
     std::set<std::wstring_view> blocked;
@@ -140,6 +142,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         }
     }
     for (auto& record : records) {
+        if (!selected.empty() && selected != record.id) continue;
         if (record.error == L"manifest-drive-unavailable") {
             list.incomplete = true;
             list.Add(record.id, record.id, record.json.At(L"manifestPath").String(), L"", L"unavailable");
@@ -449,22 +452,24 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             *commit = 1;
             return ERROR_SUCCESS;
         } else if (action == SETUP_OPEN_PROGRAM_LINK) {
-            request.Fields({L"id", L"field", L"url"});
+            request.Fields({L"id", L"field", L"url", L"requireVerified"});
             const auto& id = request.At(L"id").String(128);
             const auto& field = request.At(L"field").String(16);
             const auto& url = request.At(L"url").String(chain::display::MaxUrl);
             const bool verification = field == L"verification";
+            const bool requireVerified = verification || (request.Has(L"requireVerified") && request.At(L"requireVerified").Bool());
             if (!chain::ValidId(id) || (!verification && field != L"projectUrl" && field != L"issuesUrl") ||
                 !chain::display::WebLink(url)) return ERROR_INVALID_PARAMETER;
+            if (verification && url != setup::programs::EmbeddedCatalog().url) return ERROR_RETRY;
             // Never use a free-form browser command. Recheck the exact URL the user saw.
             ProgramList list;
             const setup::programs::Catalog emptyCatalog;
             std::vector<std::wstring> targets;
             ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"",
-                verification ? setup::programs::EmbeddedCatalog() : emptyCatalog);
+                requireVerified ? setup::programs::EmbeddedCatalog() : emptyCatalog, id);
             const auto match = std::find_if(list.entries.array.begin(), list.entries.array.end(), [&](const Json& row) {
-                if (row.At(L"id").String() != id) return false;
-                if (verification) return row.Has(L"verification") && row.At(L"verification").String() == url;
+                if (row.At(L"id").String() != id || (requireVerified && !row.Has(L"verification"))) return false;
+                if (verification) return row.At(L"verification").String() == url;
                 return row.Has(L"display") && row.At(L"display").Has(field.c_str()) &&
                     row.At(L"display").At(field.c_str()).String() == url;
             });

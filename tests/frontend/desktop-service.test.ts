@@ -114,7 +114,7 @@ describe('desktop command boundary', () => {
     }
     vi.mocked(invoke).mockResolvedValueOnce(null)
     await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
-    expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl })
+    expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl, requireVerified: false })
   })
   it('accepts only pinned native verification links for valid registrations', () => {
     const url = 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + 'a'.repeat(40) + '/catalog.json'

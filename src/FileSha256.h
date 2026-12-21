@@ -13,7 +13,7 @@ inline bool MatchesSha256(HANDLE file, DWORD remaining, const void* expected) no
     if (!expected || !remaining || BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0) < 0)
         return false;
     struct Release { BCRYPT_HASH_HANDLE h; ~Release() { BCryptDestroyHash(h); } } release{hash};
-    BYTE buffer[32768], digest[32];
+    BYTE buffer[8192], digest[32];
     while (remaining) {
         const DWORD request = remaining > sizeof(buffer) ? static_cast<DWORD>(sizeof(buffer)) : remaining;
         DWORD bytes = 0;

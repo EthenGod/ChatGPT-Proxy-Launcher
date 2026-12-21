@@ -90,21 +90,28 @@ function animateListChange(container: HTMLElement, before: ListLayout) {
   }
 }
 
-export function ProgramDetails({ program, t, service }: { program: ListedProgram; t: Translate; service: SetupService }) {
+export function ProgramDetails({ program, t, service, onChanged }: { program: ListedProgram; t: Translate; service: SetupService; onChanged: () => void }) {
   const display = program.display
+  const [stale, setStale] = useState(false)
   const [opening, setOpening] = useState(false)
   const [message, setMessage] = useState('')
   async function visit(field: ProgramLink, url: string) {
-    if (opening) return
+    if (opening || stale) return
     if (!service.openProgramLink) { setMessage(t('ui.location.preview')); return }
     setOpening(true)
     setMessage('')
-    try { await service.openProgramLink(program.id, field, url) }
-    catch { setMessage(t('ui.programs.linkfailed')) }
-    finally { setOpening(false) }
+    try {
+      await service.openProgramLink(program.id, field, url, !!program.verification)
+    } catch (cause) {
+      if (program.verification && nativeIssue(cause).nativeError === 1237) {
+        setStale(true)
+        setMessage(t('ui.programs.changed'))
+        onChanged()
+      } else setMessage(t('ui.programs.linkfailed'))
+    } finally { setOpening(false) }
   }
   return <div className="program-details">
-    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong><ProgramBadge program={program} t={t} /></div>
+    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong>{!stale && <ProgramBadge program={program} t={t} />}</div>
     <ProgramState status={program.status} t={t} />
     {display?.description && <p className="program-description" dir="auto" ref={observeTextReflow}>{display.description}</p>}
     {display && <dl className="program-author">
@@ -112,7 +119,7 @@ export function ProgramDetails({ program, t, service }: { program: ListedProgram
       <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
     </dl>}
     <dl className="program-properties">
-      {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
+      {!stale && (['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
         const url = field === 'verification' ? program.verification : display?.[field]
         return url && <div key={field}><dt>
           <Button className="text-button program-link" disabled={opening} aria-describedby={field} onClick={() => void visit(field, url)}>

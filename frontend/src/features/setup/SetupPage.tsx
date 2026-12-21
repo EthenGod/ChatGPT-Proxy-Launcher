@@ -646,7 +646,8 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {(dialog === 'program' ? samplePrograms.map(program => ({ path: program.path, name: program.name })) : (service.picker?.directories ?? []).map(path => ({ path, name: path })))
           .map(item => <Radio.Root className="picker-item" key={item.path} value={item.path}><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.name}</span></Radio.Root>)}
       </RadioGroup>}
-      {dialog === 'program-details' && inspectedProgram && <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service} />}
+      {dialog === 'program-details' && inspectedProgram && <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
+        onChanged={() => setProgramRevision(previous => previous + 1)} />}
       {dialog === 'result' && result && <>
         {result.warnings?.map(key => <p ref={observeTextReflow} key={key}>{t(key)}</p>)}
         {!saved || !!result.nativeError || !!result.conflictDirectory ? errorDetails(result) : result.detail && <p ref={observeTextReflow} className="error-detail">{result.detail}</p>}

@@ -13,7 +13,7 @@
 - `features/setup/SetupStatus.tsx` 显示底部的操作结果、退出提醒、输入问题入口和偏好警告。
 - `features/setup/CompanionPrograms.tsx` 显示附加程序。只读命令 `list_setup_programs` 合并普通启动目录和注册扩展。清单由现有 C++ 协议解析器校验。`src/CompanionDisplay.h` 只在配置器读取[展示文件](docs/companion-protocol-v1.md#扩展展示信息)并校验链接。`src/SetupProgramIcons.*` 读取本地图标资源和 Windows 文件类型图标。
 - `src/SetupProgramToggle.h` 处理单项启停。注册扩展只改 `overrides.enabled`。普通入口在 `StartupApps` 和 `.cgl-disabled` 之间移动。
-- `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。
+- `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。`src/FileSha256.h` 由附加程序与通知程序共用。目录同步离线测试见 `tests/verified-catalog-tests.ps1`。
 - `frontend/desktop.ps1 -Command sample` 生成可双击的附加程序示例版。示例存于 `platform/mock.ts`，只在内存中操作。`tests/ui-prototype-tests.ps1 -Sample` 和 `tests/ui-program-sample-checks.js` 验证独立窗口与示例场景。`tests/ui-program-clip-checks.js` 逐帧检查语言过渡时的列表裁剪。
 - 新 UI 构建入口为 `frontend/desktop.ps1`。测试源码统一放在 `tests/frontend/`、`tests/rust/` 和 `tests/setup-bridge-*`；测试包及缓存放在 `work/`。`test-harness` 只编入隔离测试包，不进入普通 Tauri 构建或发布产物。
 - `frontend/desktop.ps1 -Command prototype` 构建内存模拟原型，`-Command harness` 构建真实接口的隔离测试包。`frontend/preview.ps1` 默认打开原型，加 `-Functional` 打开隔离功能界面。`tests/ui-prototype-tests.ps1` 同样支持 `-Functional`，检查内嵌页面、调用计数、关闭保护和所属进程清理。两种测试包均强制使用隔离路径；系统操作用替身。
