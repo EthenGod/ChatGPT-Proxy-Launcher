@@ -17,7 +17,7 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 1. 用内含 ChatRoute 的配置器展开 **代理**。在 **Skydive 和 Meetings 代理** 一行点击 **添加 ChatRoute**。
 2. 阅读授权与代理范围。填写本机免认证 SOCKS5 或混合端口。默认只选 HTTPS。需要测试语音或 QUIC 时，分别打开 WebRTC 或 QUIC。两个选项共用该端口。
 3. 点击 **加入链式启动**。配置器只检查当前驱动服务状态、本机 SOCKS5 握手和所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。
-4. 在 **高级设置 → 附加程序** 确认 ChatRoute 已适配。点开条目可查看[扩展说明](../extensions/chatroute/companion.ui.json)、版本、开发者和反馈地址。下次启动器新建 ChatGPT 进程时再确认 Windows 授权。若此前已有请求失败，请在组件就绪后重新打开目标页面。
+4. 在 **高级设置 → 附加程序** 确认 ChatRoute 显示“已适配”或“已验证”。只有与[公开目录](companion-adaptation.md#适配等级)一致的构建才显示“已验证”。点开条目可查看[扩展说明](../extensions/chatroute/companion.ui.json)、版本、开发者和反馈地址。下次启动器新建 ChatGPT 进程时再确认 Windows 授权。若此前已有请求失败，请在组件就绪后重新打开目标页面。
 5. 暂时不用时，在 **高级设置 → 附加程序** 关闭 ChatRoute 右侧的开关。下次启动会跳过它，端口和选项都会保留。关闭普通代理开关不会停用 ChatRoute。
 6. 如需移除，回到 **代理**，点击 **移除 ChatRoute**。停用和移除都不会中断当前实例。要换端口，请先移除，完全退出 ChatGPT 后再重新添加。手动注册的包仍由原工具管理。
 

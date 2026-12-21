@@ -14,7 +14,8 @@ export interface SaveResult {
 }
 export interface ProgramEntry { name: string; path: string; arguments: string }
 export type ProgramStatus = 'ordinary' | 'adapted' | 'adapted-disabled' | 'disabled' | 'invalid' | 'unavailable' | 'dependency-blocked'
-export type ProgramLink = 'projectUrl' | 'issuesUrl'
+export const isAdapted = (status: string) => status === 'adapted' || status === 'adapted-disabled' || status === 'dependency-blocked'
+export type ProgramLink = 'projectUrl' | 'issuesUrl' | 'verification'
 export interface ProgramLabels { displayName?: string; description?: string }
 export interface ProgramDisplay extends ProgramLabels {
   version: string
@@ -24,7 +25,7 @@ export interface ProgramDisplay extends ProgramLabels {
   issuesUrl?: string
   translations?: Record<string, ProgramLabels>
 }
-export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; revision?: string; icon?: string; display?: ProgramDisplay }
+export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; verification?: string; revision?: string; icon?: string; display?: ProgramDisplay }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
 export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean }
 export const chatRouteId = 'io.github.ethengod.chatroute'

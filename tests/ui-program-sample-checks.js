@@ -49,7 +49,8 @@ async page => {
         const state = row.querySelector('.program-state')?.getBoundingClientRect();
         const end = state && state.top < badge.bottom ? state : row.querySelector('.program-chevron').getBoundingClientRect();
         const toggle = row.parentElement.querySelector('[role=switch]')?.getBoundingClientRect();
-        if (!toggle || toggle.left < row.getBoundingClientRect().right || toggle.right > el.getBoundingClientRect().right) return true;
+        if (!toggle && row.querySelector('.program-badge').dataset.level !== 'unadapted') return true;
+        if (toggle && (toggle.left < row.getBoundingClientRect().right || toggle.right > el.getBoundingClientRect().right)) return true;
         const gap = badge.left - name.right;
         return gap < 3 || gap > 7 || Math.abs(badge.top - name.top) > 2 || name.width < 16 || badge.right > end.left
           || (label.scrollWidth > label.clientWidth && end.left - badge.right > 10);
@@ -258,6 +259,29 @@ async page => {
     await rows.filter({ hasText: 'Audio Monitor' }).waitFor();
     if (await rows.count() !== 7) throw Error('Refresh failed to restore the examples');
   }
+  await page.getByRole('button', { name: '添加 ChatRoute' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '加入链式启动' }).click();
+  const verified = rows.filter({ hasText: 'ChatRoute' });
+  await verified.getByText('已验证', { exact: true }).waitFor();
+  await settle();
+  await group.scrollIntoViewIfNeeded();
+  await viewport.evaluate(el => { el.scrollTop = 0; });
+  await page.mouse.move(2, 2);
+  await thumbOpacity(false);
+  if (!await group.locator('[data-level="unadapted"]').count() ||
+      !await group.locator('[data-level="adapted"]').count() ||
+      await group.locator('[data-level="verified"]').count() !== 1) throw Error('Expected three adaptation levels');
+  layouts.push(await geometry());
+  await page.locator('.notice-toast').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 636, height: 760 });
+  await settle();
+  await group.scrollIntoViewIfNeeded();
+  await group.screenshot({ path: 'output/playwright/companion-levels.png' });
+  await verified.click();
+  await dialog.getByRole('button', { name: '验证记录' }).waitFor();
+  if (await dialog.evaluate(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth)) throw Error('Verification link overflowed');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
   if (errors.length) throw Error(errors.join('\n'));
   return { programs:7, scenarios:4, languages:3, themes:2, keyboardAndFocus:true, gutterRecovered:rightBefore - activeRight, scrollMotionFrames:frames.length, scrollMotionDrift:drift, peek, entryAndReorder:true, icons:true, layouts, errors };
 }

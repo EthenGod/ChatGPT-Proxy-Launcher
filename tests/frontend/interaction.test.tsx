@@ -877,7 +877,7 @@ describe('settings prototype behavior', () => {
     expect(configure).toHaveBeenLastCalledWith({ remove: false, port: 1080, rtc: true, quic: false })
     expect(service.calls.list).toBe(0)
     await user.click(screen.getByRole('button', { name: '高级设置' }))
-    expect(await screen.findByText('ChatRoute')).toBeInTheDocument()
+    expect((await screen.findByText('ChatRoute')).closest('li')).toHaveTextContent('已验证')
     await user.click(await screen.findByRole('button', { name: '移除 ChatRoute' }))
     prompt = within(await screen.findByRole('dialog', { name: '移除 ChatRoute' }))
     await user.click(prompt.getByRole('button', { name: '移除' }))
@@ -938,7 +938,7 @@ describe('settings prototype behavior', () => {
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     const area = within(screen.getByRole('region', { name: '附加程序' }))
     expect((await area.findByText('Session Tools')).closest('li')).toHaveTextContent('已适配')
-    expect(area.getByText('Quick Notes.lnk').closest('li')).not.toHaveTextContent('已适配')
+    expect(area.getByText('Quick Notes.lnk').closest('li')).toHaveTextContent('未适配')
     const hostInput = screen.getByRole('textbox', { name: '地址' })
     fireEvent.change(hostInput, { target: { value: 'localhost' } })
     const adapted = service.programs[1]!
@@ -1043,6 +1043,27 @@ describe('settings prototype behavior', () => {
     }
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     await waitFor(() => expect(document.querySelector('.tooltip-popup')).toBeNull())
+  })
+  it('keeps verification separate from enabled state and drops stale proof on a failed refresh', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), { openProgramLink: vi.fn() })
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const program = service.programs.find(p => p.name === 'ChatRoute')!
+    program.status = 'adapted-disabled'
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    expect(row).toHaveTextContent('已验证')
+    expect(row).toHaveTextContent('已停用')
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText('已验证')).toBeVisible()
+    expect(service.openProgramLink).not.toHaveBeenCalled()
+    await user.click(dialog.getByRole('button', { name: '验证记录' }))
+    expect(service.openProgramLink).toHaveBeenCalledWith(program.id, 'verification', program.verification)
+    await user.keyboard('{Escape}')
+    vi.spyOn(service, 'listPrograms').mockRejectedValueOnce({ nativeError: 5 })
+    await user.click(screen.getByRole('button', { name: '刷新附加程序列表' }))
+    await screen.findByText('未能刷新程序列表')
+    expect(row).not.toHaveTextContent('已验证')
   })
   it('uses localized program labels and only opens the selected link on request', async () => {
     const source = new MockSetupService('programs', 0)

@@ -78,6 +78,7 @@ foreach ($group in $groups) {
             foreach ($key in @('setup.language.system', 'ui.startup', 'ui.desktop',
                 'ui.proxy', 'setup.option.codex', 'setup.option.cloudcodex', 'setup.section.preview', 'setup.section.advanced',
                 'setup.label.fallback', 'setup.fallback.appid', 'setup.fallback.direct', 'setup.fallback.stop',
+                'ui.programs.unadapted', 'ui.programs.adapted', 'ui.programs.verified', 'ui.programs.verification',
                 'setup.action.add', 'setup.action.openstartup', 'setup.action.deploy', 'setup.action.save')) {
                 if (!$text.Contains($catalog.strings.$key)) { throw "README no longer matches UI caption ${key}: $name" }
             }

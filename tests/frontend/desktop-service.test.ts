@@ -116,6 +116,19 @@ describe('desktop command boundary', () => {
     await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
     expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl })
   })
+  it('accepts only pinned native verification links for valid registrations', () => {
+    const url = 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + 'a'.repeat(40) + '/catalog.json'
+    const read = (status: string, verification?: string) => parseProgramList({ incomplete: false, entries: [{
+      id: 'org.example.tool', name: 'ChatRoute', path: 'tool.exe', arguments: '', status, verification,
+      display: { version: '1.0.0', verification: url, verified: true },
+    }] }).entries[0]?.verification
+    expect(read('adapted')).toBeUndefined()
+    for (const status of ['adapted', 'adapted-disabled', 'dependency-blocked']) expect(read(status, url)).toBe(url)
+    for (const status of ['ordinary', 'disabled', 'unavailable', 'invalid']) expect(read(status, url)).toBeUndefined()
+    for (const link of [url.replace('github.com', 'example.org'), url.replace('a'.repeat(40), 'main'), url + '?other']) {
+      expect(read('adapted', link)).toBeUndefined()
+    }
+  })
   it('reads the fixed companion roots and rejects ambiguous identities or badge values', async () => {
     const row = { id: 'org.example.tool', name: 'Example', path: 'tool.exe', arguments: '', status: 'adapted' }
     const value = { entries: [row], incomplete: false }

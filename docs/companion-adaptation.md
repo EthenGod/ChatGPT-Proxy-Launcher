@@ -13,6 +13,25 @@
 
 复制[展示文件](examples/companion-v1.ui.json)，放在启动清单旁边。清单叫 `companion.json` 时，展示文件叫 `companion.ui.json`。两者使用同一 ID。可提供名称、图标、说明、开发者、项目和反馈链接。中英日文案可以分别填写。不要把这些字段写进启动清单，也不要单独注册展示文件。见[展示规范](companion-protocol-v1.md#扩展展示信息)。
 
+### 适配等级
+
+| 配置器标记 | 需要满足的条件 |
+| --- | --- |
+| 未适配 | 普通入口，或当前无法确认有效注册和启动清单 |
+| 已适配 | 注册 ID 与有效的 v1 清单一致 |
+| 已验证 | 已适配，且当前构建与配置器内置的[公开目录](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs)记录相符 |
+
+开关、依赖状态和本次启动结果单独显示。普通入口仍可启动。程序不能自己声明验证等级。配置器按需读取本地文件，点“验证记录”才打开浏览器。刷新会重新核对。旧配置器看不到后来新增或撤销的记录。
+
+**收录与更新**
+
+1. 开发者向[目录仓库](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs)提交 PR。列出项目、开发者、ID、版本、源代码提交、构建来源和摘要。维护者独立核对程序包和链式启动行为。只提交公开信息。
+2. 首版只核对原生 EXE。展示文件使用内置图标。按 SHA-256 核对原始 EXE、展示文件和列出的依赖。单个文件最多 8 MiB，最多 8 个额外依赖。启动清单使用 `automation::WriteJson` 规范化后核对。只有 ChatRoute 的三个端口和提权选项可在类型与范围合法时还原为示例值。注册覆盖只允许 `enabled`。
+3. 审核目录变更后，在启动器仓库运行 `tools/sync-verified-programs.ps1 -Commit <目录的完整提交号>`。核对 [快照差异](../src/VerifiedPrograms.json)，同一命令加 `-Check` 复查远端。测试后随配置器发布。撤销也走相同流程。
+4. 运行 `tests\test-build.cmd`。用 `work\setup-bridge-actions-tests.exe --verify-package <程序包绝对目录>` 只读核对带有 `companion.json` 的实际程序包。重新编译的同版本文件也要重验。
+
+核对范围只包括检查时的指定文件和清单。不会检查系统库、运行时下载的内容或检查之后发生的替换。未匹配、读取失败或配置器缺少目录时，不授予“已验证”。这不影响原有启动方式。
+
 ## 注册前后怎么验
 
 - **先核对实际版本。** 核验安装来源、已装版本和发现接口返回的协议版本及能力，再读该版本的规范和示例。指南可以来自文档分支。用[短任务清单](examples/companion-task-v1.json)或[就绪回执清单](examples/companion-v1.json)起步。PowerShell 可复用[上下文与回执函数](examples/companion-context.ps1)。
