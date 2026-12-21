@@ -556,6 +556,11 @@ Result AddCompanionProgram(const Paths& paths, const std::wstring& program) {
     if (!result) return result;
     if (Same(Parent(program), folder)) return {}; // Already in the dispatch list.
     const std::wstring destination = CompanionShortcutPath(folder, program);
+    const auto disabled = Join(folder, companions::DisabledFolder);
+    const auto disabledAttrs = GetFileAttributesW(disabled.c_str());
+    if (Same(Parent(program), disabled) || (disabledAttrs != INVALID_FILE_ATTRIBUTES &&
+        ((disabledAttrs & FILE_ATTRIBUTE_REPARSE_POINT) || Exists(CompanionShortcutPath(disabled, program)))))
+        return Conflict(l10n::Text("error.program.conflict"), folder);
     if (Exists(destination)) {
         if (importing) {
             Snapshot a, b;

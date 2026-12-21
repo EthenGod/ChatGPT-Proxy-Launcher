@@ -205,7 +205,8 @@ static int Suite(PCWSTR work, PCWSTR self, bool liveWsh) {
         REQUIRE(SUCCEEDED(shell->SetWorkingDirectory(working.c_str())));
         REQUIRE(SUCCEEDED(persist->Save(shortcut.c_str(), TRUE)));
     }
-    const auto nested = setup::Join(folder, L"nested");
+    // A program parked by the setup switch must not be dispatched.
+    const auto nested = setup::Join(folder, companions::DisabledFolder);
     REQUIRE(CreateDirectoryW(nested.c_str(), nullptr));
     REQUIRE(Touch(setup::Join(nested, L"nested.exe").c_str()));
     REQUIRE(Touch(setup::Join(folder, L"broken.lnk").c_str()));

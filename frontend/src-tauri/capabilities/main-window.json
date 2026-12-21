@@ -21,6 +21,7 @@
     "allow-add-setup-program",
     "allow-list-setup-programs",
     "allow-open-program-link",
+    "allow-set-program-enabled",
     "allow-configure-chatroute",
     "allow-open-setup-location",
     "allow-set-setup-preferences"

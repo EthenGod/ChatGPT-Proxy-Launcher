@@ -13,7 +13,7 @@ async page => {
     window.layoutChanges = [];
     document.addEventListener('animationstart', event => {
       if (event.animationName === 'settings-arrive') window.settingsArrivals++;
-      if (event.animationName === 'program-arrive' && event.target.matches('.program-row')) {
+      if (event.animationName === 'program-arrive' && event.target.matches('.program-list > li')) {
         window.programArrivals.push(event.target.querySelector('.program-name').textContent);
       }
     });
@@ -46,7 +46,10 @@ async page => {
       const invalidBadge = [...el.querySelectorAll('.program-row:has(.program-badge)')].some(row => {
         const label = row.querySelector('.program-name'), name = label.getBoundingClientRect();
         const badge = row.querySelector('.program-badge').getBoundingClientRect();
-        const end = row.querySelector('.program-state, .program-chevron').getBoundingClientRect();
+        const state = row.querySelector('.program-state')?.getBoundingClientRect();
+        const end = state && state.top < badge.bottom ? state : row.querySelector('.program-chevron').getBoundingClientRect();
+        const toggle = row.parentElement.querySelector('[role=switch]')?.getBoundingClientRect();
+        if (!toggle || toggle.left < row.getBoundingClientRect().right || toggle.right > el.getBoundingClientRect().right) return true;
         const gap = badge.left - name.right;
         return gap < 3 || gap > 7 || Math.abs(badge.top - name.top) > 2 || name.width < 16 || badge.right > end.left
           || (label.scrollWidth > label.clientWidth && end.left - badge.right > 10);
@@ -163,6 +166,13 @@ async page => {
   await page.waitForFunction(() => document.activeElement?.classList.contains('program-row'));
   if (!await archive.evaluate(el => el === document.activeElement)) throw Error('Focus did not return to the same program');
   await page.keyboard.press('Tab');
+  const archiveSwitch = group.getByRole('switch', { name: '启用 Meeting Notes and Transcription Archive' });
+  if (!await archiveSwitch.evaluate(el => el === document.activeElement)) throw Error('Tab did not focus the switch');
+  for (const checked of [true, false]) {
+    await page.keyboard.press('Space');
+    await group.getByRole('switch', { name: '启用 Meeting Notes and Transcription Archive', checked, disabled: false }).waitFor();
+    if (await dialog.isVisible() || !await archiveSwitch.evaluate(el => el === document.activeElement)) throw Error('Switch lost focus or opened details');
+  }
   await page.mouse.move(2, 2);
 
   const layouts = [];

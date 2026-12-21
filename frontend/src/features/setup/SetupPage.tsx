@@ -23,7 +23,7 @@ import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
 type DialogState = 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
-type Operation = 'route' | 'save' | 'directory' | 'program' | 'close'
+type Operation = 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
@@ -308,6 +308,21 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setError(null)
     setNotice(null)
   }
+  async function setProgramEnabled(key: string, revision: string, enabled: boolean) {
+    if (locked || !beginOperation('toggle')) return
+    try {
+      await service.setProgramEnabled(key, revision, enabled)
+      if (alive.current) setNotice(null)
+    } catch (cause) {
+      if (!alive.current) return
+      const code = nativeIssue(cause).nativeError
+      reportFailure(code === 1237 ? 'ui.programs.changed' : code === 5002 ? 'ui.programs.dependencyerror'
+        : code === 183 || code === 80 ? 'ui.programs.conflict' : 'ui.programs.failedtoggle', cause)
+    } finally {
+      if (alive.current) setProgramRevision(previous => previous + 1)
+      finishOperation()
+    }
+  }
   function openRoute(registered: boolean) {
     setRoutePort(options && /^(127\.0\.0\.1|localhost)$/i.test(options.host) ? options.port : '')
     setRouteRtc(false)
@@ -584,7 +599,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                 </div>
                 <CompanionPrograms service={service} language={resolved} active={advanced} revision={programRevision} locked={locked}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
-                  onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
+                  onEnabled={setProgramEnabled} onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
               </div>
             </Collapsible.Panel>
           </Collapsible.Root>

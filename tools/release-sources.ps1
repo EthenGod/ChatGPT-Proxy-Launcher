@@ -152,6 +152,7 @@ $files = @(
     'src/SetupNative.h'
     'src/SetupProgramIcons.cpp'
     'src/SetupProgramIcons.h'
+    'src/SetupProgramToggle.h'
     'src/SetupResources.h'
     'src/SetupResources.rc'
     'src/SetupUiCapabilities.json'

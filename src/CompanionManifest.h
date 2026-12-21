@@ -37,5 +37,6 @@ Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, 
 std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep, ManifestPathFilter canRead = nullptr);
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order);
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
-    const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings);
+    const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings,
+    const std::string* expectedRecord = nullptr);
 }

@@ -24,7 +24,7 @@ export interface ProgramDisplay extends ProgramLabels {
   issuesUrl?: string
   translations?: Record<string, ProgramLabels>
 }
-export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; icon?: string; display?: ProgramDisplay }
+export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; revision?: string; icon?: string; display?: ProgramDisplay }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
 export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean }
 export const chatRouteId = 'io.github.ethengod.chatroute'
@@ -47,6 +47,7 @@ interface SetupActions {
   detectPort(protocol: string, host: string): Promise<Detection>
   save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
+  setProgramEnabled(key: string, revision: string, enabled: boolean): Promise<void>
   openProgramLink?(id: string, field: ProgramLink, url: string): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>

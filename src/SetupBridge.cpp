@@ -7,6 +7,7 @@
 #include "AppVersion.h"
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
+#include "SetupProgramToggle.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
@@ -93,10 +94,12 @@ struct ProgramList {
     size_t bytes = 64; // Reserve the JSON envelope and separators within the IPC limit.
     bool incomplete = false;
     void Add(const std::wstring& id, const std::wstring& name, const std::wstring& path,
-        const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {}) {
+        const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {},
+        std::wstring revision = {}) {
         auto row = Json::Object();
         row[L"id"] = Json(id); row[L"name"] = Json(name); row[L"path"] = Json(path);
         row[L"arguments"] = Json(arguments); row[L"status"] = Json(status);
+        if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
         const auto size = automation::WriteJson(row).size() + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
         bytes += size;
@@ -153,7 +156,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             catch (const automation::Invalid&) {}
             catch (const automation::IoError&) {}
             if (entry.id != record.id || entry.name.empty()) {
-                list.Add(record.id, record.id, record.entry.manifestPath, L"", L"disabled");
+                list.Add(record.id, record.id, record.entry.manifestPath, L"", L"disabled", {},
+                    setup::programs::RegistrationRevision(record.json));
                 continue;
             }
         }
@@ -166,7 +170,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         const auto status = !entry.enabled ? L"adapted-disabled" : !dispatchable ? L"invalid"
             : blocked.count(record.id) ? L"dependency-blocked" : L"adapted";
         const auto index = list.entries.array.size();
-        list.Add(record.id, entry.name, entry.target, arguments, status);
+        list.Add(record.id, entry.name, entry.target, arguments, status, {},
+            setup::programs::RegistrationRevision(record.json));
         if (index < list.entries.array.size()) {
             auto& source = list.icons[index];
             auto display = chain::display::Read(entry, isolatedRoot, source.shortcut);
@@ -177,7 +182,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
-void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list) {
+void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list,
+    bool enabled) {
     automation::CheckPlainPath(folder);
     WIN32_FIND_DATAW data{};
     const auto search = FindFirstFileExW(setup::Join(folder, L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
@@ -200,7 +206,7 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
         const auto& target = shortcut ? link.target : path;
         const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
         if (!valid && !shortcut) continue;
-        if (valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
+        if (enabled && valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
             return automation::SamePath(active, target);
         })) continue;
         bool available = valid;
@@ -212,8 +218,8 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
                 available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
             }
         }
-        list.Add(path, data.cFileName, path, link.arguments, available ? L"ordinary" : L"unavailable",
-            {available && shortcut ? link.target : L"", std::move(icon)});
+        list.Add(path, data.cFileName, path, link.arguments, !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
+            {available && shortcut ? link.target : L"", std::move(icon)}, setup::programs::FileRevision(data, enabled));
     } while (FindNextFileW(search, &data));
     if (GetLastError() != ERROR_NO_MORE_FILES) list.incomplete = true;
 }
@@ -224,7 +230,11 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     try { ListRegistered(paths.defaultDirectory, list, activeTargets, isolatedRoot); }
     catch (const automation::Invalid&) { list.incomplete = true; }
     catch (const automation::IoError&) { list.incomplete = true; }
-    try { ListFolder(setup::Join(paths.defaultDirectory, companions::Folder), activeTargets, list); }
+    try {
+        const auto folder = setup::Join(paths.defaultDirectory, companions::Folder);
+        ListFolder(folder, activeTargets, list, true);
+        ListFolder(setup::Join(folder, companions::DisabledFolder), activeTargets, list, false);
+    }
     catch (const automation::Invalid&) { list.incomplete = true; }
     catch (const automation::IoError&) { list.incomplete = true; }
     auto response = Json::Object();
@@ -420,6 +430,12 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             Deliver(response, *output);
             try { setup::chatroute::Configure(paths, request, isolated, *commit); }
             catch (...) { setup_bridge_free(output); throw; }
+            return ERROR_SUCCESS;
+        } else if (action == SETUP_SET_PROGRAM_ENABLED) {
+            Deliver(response, *output);
+            try { setup::programs::SetEnabled(paths, request, isolated); }
+            catch (...) { setup_bridge_free(output); throw; }
+            *commit = 1;
             return ERROR_SUCCESS;
         } else if (action == SETUP_OPEN_PROGRAM_LINK) {
             request.Fields({L"id", L"field", L"url"});

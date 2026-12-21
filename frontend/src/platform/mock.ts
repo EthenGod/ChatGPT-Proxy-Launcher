@@ -142,6 +142,15 @@ export class MockSetupService implements PreviewSetupService {
       display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
       path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
   }
+  private previousStatus = new Map<string, ListedProgram['status']>()
+  async setProgramEnabled(key: string, revision: string, enabled: boolean) {
+    const registered = revision.startsWith('reg:')
+    const row = this.programs.find(p => (registered ? p.id : p.name) === key)
+    if (!row) throw { nativeError: 1237 }
+    if (!enabled) this.previousStatus.set(row.id, row.status)
+    row.status = enabled ? this.previousStatus.get(row.id) ?? (registered ? 'adapted' : 'ordinary')
+      : registered ? 'adapted-disabled' : 'disabled'
+  }
   async listPrograms(): Promise<ProgramList> {
     const firstRead = ++this.calls.list === 1
     await wait(100 * this.delay)
@@ -150,6 +159,10 @@ export class MockSetupService implements PreviewSetupService {
     const rows = incomplete ? this.programs.filter(p => p.status === 'ordinary' || p.status === 'unavailable') : this.programs
     // Match the native case-insensitive ordering for the sample names across system locales.
     const entries = structuredClone(rows).sort((a, b) => ordinal(a.name.toUpperCase(), b.name.toUpperCase()) || ordinal(a.id, b.id))
+    for (const row of entries) {
+      if (row.status === 'invalid') continue
+      row.revision = row.id.includes('\\') ? (row.status === 'disabled' ? 'off:0:0:0' : 'on:0:0:0') : 'reg:' + '0'.repeat(64)
+    }
     return { entries, incomplete }
   }
   async openLocation() { this.calls.open++; await wait(0) }

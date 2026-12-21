@@ -176,6 +176,7 @@ fn main() {
                 "add_setup_program",
                 "list_setup_programs",
                 "open_program_link",
+                "set_program_enabled",
                 "configure_chatroute",
                 "open_setup_location",
                 "set_setup_preferences",

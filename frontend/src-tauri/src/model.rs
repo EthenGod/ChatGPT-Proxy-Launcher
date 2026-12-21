@@ -14,6 +14,7 @@ pub enum Action {
     ListPrograms = 8,
     ChatRoute = 9,
     OpenProgramLink = 10,
+    SetProgramEnabled = 11,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -133,6 +134,8 @@ pub struct ListedProgram {
     pub path: String,
     pub arguments: String,
     pub status: ProgramStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]

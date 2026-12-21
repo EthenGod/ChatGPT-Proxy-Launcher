@@ -11,6 +11,7 @@ mod model;
 fn optional_display_information_survives_the_program_bridge() {
     let row = serde_json::json!({
         "id":"org.example.tool", "name":"Tool", "path":"tool.exe", "arguments":"", "status":"adapted",
+        "revision":format!("reg:{}", "a".repeat(64)),
         "display":{"displayName":"Tool Plus", "description":"Details", "version":"1.0.0",
                    "translations":{"zh-CN":{"displayName":"工具"}}, "developer":"Example",
                    "projectUrl":"https://example.org/", "issuesUrl":"https://example.org/issues",
@@ -194,6 +195,7 @@ fn native_action_ids_match_the_cpp_contract() {
         ("SETUP_LIST_PROGRAMS", Action::ListPrograms),
         ("SETUP_CHATROUTE", Action::ChatRoute),
         ("SETUP_OPEN_PROGRAM_LINK", Action::OpenProgramLink),
+        ("SETUP_SET_PROGRAM_ENABLED", Action::SetProgramEnabled),
     ];
     assert_eq!(ids.len(), actions.len());
     for (name, action) in actions {
