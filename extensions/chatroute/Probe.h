@@ -21,28 +21,9 @@ inline bool DriverRunning() {
 }
 // Negotiate no-auth SOCKS5 locally. Never open an outbound connection for a health check.
 inline bool Socks(USHORT port) {
-    struct Socket {
-        SOCKET value=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
-        ~Socket(){ if (value!=INVALID_SOCKET) closesocket(value); }
-    } s;
-    if (s.value==INVALID_SOCKET) return false;
-    u_long nonblocking=1;
-    if (ioctlsocket(s.value,FIONBIO,&nonblocking)) return false;
-    sockaddr_in address{}; address.sin_family=AF_INET;
-    address.sin_addr.s_addr=htonl(INADDR_LOOPBACK); address.sin_port=htons(port);
-    if (connect(s.value,reinterpret_cast<sockaddr*>(&address),sizeof(address))) {
-        if (WSAGetLastError()!=WSAEWOULDBLOCK) return false;
-        WSAPOLLFD fd{s.value,POLLWRNORM,0};
-        if (WSAPoll(&fd,1,600)!=1 || !(fd.revents&POLLWRNORM) || (fd.revents&POLLERR)) return false;
-    }
-    nonblocking=0;
-    DWORD limit=450;
-    if (ioctlsocket(s.value,FIONBIO,&nonblocking) ||
-        setsockopt(s.value,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&limit),sizeof(limit)) ||
-        setsockopt(s.value,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&limit),sizeof(limit))) return false;
-    char answer[2]{};
-    return send(s.value,"\5\1\0",3,0)==3 && recv(s.value,answer,2,MSG_WAITALL)==2 &&
-           answer[0]==5 && answer[1]==0;
+    relay::Net s(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));
+    SocketIo io(s,nullptr,ProxyEvents);
+    return io.dial(htons(port),GetTickCount64()+600) && io.greet(GetTickCount64()+450);
 }
 inline bool UdpAvailable(DWORD port) {
     return !port || (port<=65535 && rtc::Association().open(static_cast<USHORT>(port)));

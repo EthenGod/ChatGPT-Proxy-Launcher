@@ -178,12 +178,12 @@ struct RtcFlow {
     bool run(HANDLE channel,UdpPacket& packet,HANDLE process,DWORD pid,USHORT port,RtcCounts& counts) const {
         Kernel data{CreateEventW(nullptr,TRUE,FALSE,nullptr)}, ctrl{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         rtc::Association proxy;
-        if (!proxy.open(port)) return false;
+        const HANDLE stop=udpStopEvent();
+        if (!stop || !data.h || !ctrl.h || !proxy.open(port,stop)) return false;
         Count(counts.associated);
         const auto owned=[&] {return WaitForSingleObject(process,0)==WAIT_TIMEOUT &&
                                     udpOwner(peer.local)==pid;};
-        const HANDLE stop=udpStopEvent();
-        if (!stop || !data.h || !ctrl.h || WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
+        if (WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
             WSAEventSelect(proxy.control,ctrl.h,FD_CLOSE|FD_READ)) return false;
         WINDIVERT_ADDRESS addr=packet.addr;
         if (ending || !owned() || !peer.sendPacket(proxy.data,packet)) return false;

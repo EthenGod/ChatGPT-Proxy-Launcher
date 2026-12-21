@@ -2,6 +2,7 @@
 // Real TCP sockets on loopback. Neither WinDivert nor a user proxy is involved.
 #include <psapi.h>
 #include <chrono>
+#include "../extensions/chatroute/SocksUdp.h"
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Snapshot {
@@ -129,6 +130,56 @@ void MeasureStream(SOCKET proxy) {
     f.join();
 }
 void FailureCases(SOCKET proxy) {
+    // A stalled UDP association must wake on shutdown. A SOCKS server
+    // cannot redirect the relay off loopback, even with fragmented replies.
+    for(bool cancel : {true,false}) {
+        automation::Handle stop(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        CHECK(stop);
+        bool connected=false;
+        std::thread client([&]{ connected=route::rtc::Association().open(ntohs(proxyPort),stop.value); });
+        WSAPOLLFD pending{proxy,POLLRDNORM,0};
+        CHECK(WSAPoll(&pending,1,1500)==1);
+        Net server(accept(proxy,nullptr,nullptr));
+        CHECK(timeout(server));
+        ExpectBytes(server,"\5\1\0"s);
+        if(cancel){
+            CHECK(SetEvent(stop.value));
+            CHECK(WaitForSingleObject(client.native_handle(),700)==WAIT_OBJECT_0);
+        }else{
+            SendBytes(server,"\5"s);
+            SendBytes(server,"\0"s);
+            ExpectBytes(server,"\5\3\0\1\x7f\0\0\1"s);
+            char port[2];
+            CHECK(transfer(server,port,2,false) && (port[0] || port[1]));
+            SendBytes(server,"\5\0\0\1\xc0\0\2\1\1\1"s);
+        }
+        client.join();
+        CHECK(!connected);
+    }
+    // The server stops reading a large upload. Its reply must still reach
+    // the app, then the pending upload and the FIN must drain in order.
+    {
+        TcpPair f;
+        f.open(proxy,true);
+        int small=32768;
+        CHECK(!setsockopt(f.server,SOL_SOCKET,SO_RCVBUF,reinterpret_cast<char*>(&small),sizeof(small)));
+        std::string data(4*1024*1024,' ');
+        for(size_t i=0;i<data.size();++i)data[i]=static_cast<char>((i/65536+i)%251);
+        std::thread writer([&]{
+            CHECK(transfer(f.app,data.data(),static_cast<int>(data.size()),true));
+            CHECK(!shutdown(f.app,SD_SEND));
+        });
+        Sleep(100);
+        SendBytes(f.server,"continue"s);
+        WSAPOLLFD fd{f.app,POLLRDNORM,0};
+        CHECK(WSAPoll(&fd,1,1800)==1 && (fd.revents&POLLRDNORM));
+        ExpectBytes(f.app,"continue"s);
+        ExpectBytes(f.server,data);
+        writer.join();
+        char byte;
+        CHECK(!recv(f.server,&byte,1,0) && !shutdown(f.server,SD_SEND));
+        f.join();
+    }
     {
         TcpPair f;
         f.open(proxy,false,true);
@@ -177,7 +228,7 @@ void FailureCases(SOCKET proxy) {
         for(auto& f:idle)CHECK(SetEvent(f.cancel.value));
         for(auto& f:idle)f.join();
     }
-    puts("PASS partial SOCKS deadline, cancellation, proxy reset, stalled reader and idle stop");
+    puts("PASS SOCKS deadlines, UDP cancellation and relay rejection, reverse progress, proxy reset and idle stop");
 }
 int StressRelay(unsigned rounds,unsigned seconds=0,bool detail=false) {
     WSADATA data{};

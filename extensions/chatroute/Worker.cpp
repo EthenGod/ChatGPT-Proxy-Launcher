@@ -100,7 +100,7 @@ struct Flow {
         if(worker.joinable())worker.join();
         cancel.Reset();
         if(channel!=INVALID_HANDLE_VALUE){api.Close(channel);channel=INVALID_HANDLE_VALUE;}
-        if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+        listener.close();
     }
     void forward(Packet& packet){
         while(packet.read(channel)){
@@ -111,10 +111,8 @@ struct Flow {
     }
     void waitClient(Counts& counts){
         const auto deadline=GetTickCount64()+5500;
-        u_long nonblocking=1;
-        if(ioctlsocket(listener,FIONBIO,&nonblocking))return;
-        const TcpIo io{cancel.value};
-        while(io.wait(listener,POLLRDNORM,deadline)){
+        SocketIo io(listener,cancel.value,FD_ACCEPT|FD_CLOSE);
+        while(io.wait(FD_ACCEPT,deadline)){
             Endpoint remote{};int len=sizeof(remote);
             Net client(accept(listener,reinterpret_cast<sockaddr*>(&remote),&len));
             if(client.s==INVALID_SOCKET){
@@ -122,7 +120,8 @@ struct Flow {
                 return;
             }
             if(!samePeer(remote,peer))continue;
-            closesocket(listener.s);listener.s=INVALID_SOCKET;
+            io.detach();
+            listener.close();
             forwardTls(client,counts,cancel.value);break;
         }
     }
@@ -159,7 +158,7 @@ struct Flow {
                     packet->joinReader(channel,io);
                 }catch(...){Count(counts.skipped);}
                 api.Close(channel);channel=INVALID_HANDLE_VALUE;
-                if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+                listener.close();
                 done=true;
             });
         }catch(...){done=true;finish();return false;}

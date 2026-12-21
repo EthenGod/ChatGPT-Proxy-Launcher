@@ -10,6 +10,7 @@ struct Kernel {
     HANDLE h{};
     explicit Kernel(HANDLE v=nullptr):h(v){}
     Kernel(const Kernel&)=delete;
+    Kernel& operator=(const Kernel&)=delete;
     ~Kernel(){if (h && h!=INVALID_HANDLE_VALUE) CloseHandle(h);}
 };
 enum Target { Sky=1, Meet=2 };
