@@ -324,7 +324,7 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"options"] = Options(loaded.options);
         state[L"defaultDirectory"] = Json(paths.defaultDirectory);
         state[L"preferences"] = Preferences(isolated);
-        if (isolated || FindResourceW(nullptr, MAKEINTRESOURCEW(104), RT_RCDATA)) {
+        if (setup::chatroute::Available(isolated)) {
             const auto entry = setup::chatroute::Registration(paths);
             state[L"chatRoute"] = Json(GetFileAttributesW(entry.c_str()) != INVALID_FILE_ATTRIBUTES);
         }

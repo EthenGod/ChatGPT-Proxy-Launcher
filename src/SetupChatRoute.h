@@ -5,6 +5,7 @@
 #include "../extensions/chatroute/Probe.h"
 #include <shlobj.h>
 #include <wincrypt.h>
+#include <string_view>
 
 namespace setup::chatroute {
 using automation::IoError;
@@ -13,6 +14,10 @@ inline constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
 
 inline std::wstring Registration(const Paths& paths) {
     return Join(Join(paths.defaultDirectory, automation::contract::RegistryFolder), std::wstring(Id) + L".json");
+}
+
+inline bool Available(bool isolated) {
+    return isolated || FindResourceW(nullptr, MAKEINTRESOURCEW(104), RT_RCDATA) != nullptr;
 }
 
 inline std::string Asset(WORD id, bool isolated) {
@@ -36,6 +41,18 @@ inline void Preflight(USHORT port, bool udp) {
     struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
     if (!route::Socks(port)) throw IoError(WSAECONNREFUSED);
     if (udp && !route::UdpAvailable(port)) throw IoError(WSAEOPNOTSUPP);
+}
+
+// Only the layout emitted by PackageKey belongs to the setup removal button.
+inline bool ManagedFolder(std::wstring_view name) {
+    constexpr size_t hex = 24;
+    if (name.size() < hex + 5 || name.size() > hex + 9 || name[hex] != L'-' ||
+        name.substr(0, hex).find_first_not_of(L"0123456789abcdef") != name.npos) return false;
+    const auto suffix = name.substr(name.size() - 3);
+    if (suffix != L"-nn" && suffix != L"-rn" && suffix != L"-nq" && suffix != L"-rq") return false;
+    const auto port = name.substr(hex + 1, name.size() - hex - 4);
+    return port.front() != L'0' && port.find_first_not_of(L"0123456789") == port.npos &&
+        (port.size() < 5 || port <= L"65535");
 }
 
 // Keep each build and port choice immutable. An active instance may still use
@@ -87,6 +104,7 @@ struct PackageFile {
 };
 
 inline void Configure(const Paths& paths, const Json& request, bool isolated, uint32_t& commit) {
+    if (!Available(isolated)) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
     request.Fields({L"remove", L"port", L"rtc", L"quic"});
     const bool remove = request.At(L"remove").Bool();
     const auto port = static_cast<USHORT>(request.At(L"port").Integer(remove ? 0 : 1, remove ? 0 : 65535));
@@ -106,12 +124,12 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     automation::UserLock lock;
     if (const auto error = lock.AcquireForSetup(paths, isolated)) throw IoError(error);
     automation::CheckPlainPath(registration);
-    auto updateRegistry = [&](const std::wstring& manifest) {
+    auto updateRegistry = [&](const std::wstring& manifest, const std::string* expected) {
         auto warnings = Json::Array();
         bool saved = false;
         try {
             chain::RegistryCommand(remove ? L"companion-remove" : L"companion-register", paths,
-                manifest, remove ? Id : L"", Json::Object(), false, saved, warnings);
+                manifest, remove ? Id : L"", Json::Object(), false, saved, warnings, expected);
         } catch (...) {
             // Creating dependency warnings may fail after the record changed.
             if (!saved) throw;
@@ -120,12 +138,14 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     };
     if (remove) {
         // Never remove a same-ID installation imported from another package.
-        const auto current = automation::ParseJson(automation::ReadBytes(registration));
+        const auto bytes = automation::ReadBytes(registration);
+        const auto current = automation::ParseJson(bytes);
         const auto manifest = automation::FullPath(current.At(L"manifestPath").String());
         const auto directory = automation::ParentPath(manifest);
-        if (automation::ParentPath(directory) != root || manifest != Join(directory, L"companion.json"))
+        if (automation::ParentPath(directory) != root || manifest != Join(directory, L"companion.json") ||
+            !ManagedFolder(std::wstring_view(directory).substr(root.size() + 1)))
             throw IoError(ERROR_ALREADY_EXISTS);
-        updateRegistry(L"");
+        updateRegistry(L"", &bytes);
         return;
     }
     if (GetFileAttributesW(registration.c_str()) != INVALID_FILE_ATTRIBUTES) throw IoError(ERROR_ALREADY_EXISTS);
@@ -153,7 +173,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
     const auto files = {&program, &dll, &license, &entry, &presentation};
     for (auto* file : files) file->Publish();
-    updateRegistry(entry.path);
+    updateRegistry(entry.path, nullptr);
     for (auto* file : files) file->created = false;
 }
 } // namespace setup::chatroute

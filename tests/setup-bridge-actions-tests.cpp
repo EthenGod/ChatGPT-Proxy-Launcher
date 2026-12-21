@@ -328,6 +328,11 @@ int wmain(int argc, wchar_t** argv) {
         }
         {
             const auto reg = setup::Join(registry, L"io.github.ethengod.chatroute.json");
+            constexpr PCWSTR prefix = L"0123456789abcdef01234567-";
+            for (const auto suffix : {L"1-nn", L"65535-rq", L"7890-nq", L"123-rn"})
+                REQUIRE(setup::chatroute::ManagedFolder(std::wstring(prefix) + suffix));
+            for (const auto suffix : {L"0-nn", L"01-rq", L"65536-nq", L"8080-qq", L"-rn", L"x-rn"})
+                REQUIRE(!setup::chatroute::ManagedFolder(std::wstring(prefix) + suffix));
             auto add = automation::ParseJson(R"({"remove":false,"port":1080,"rtc":true,"quic":false})");
             auto remove = automation::ParseJson(R"({"remove":true,"port":0,"rtc":false,"quic":false})");
             auto bad = add;
@@ -362,6 +367,16 @@ int wmain(int argc, wchar_t** argv) {
             installed[L"manifestPath"] = Json(setup::Join(root, L"foreign.json"));
             Put(reg, automation::WriteJson(installed));
             REQUIRE(call(SETUP_CHATROUTE, remove) == ERROR_ALREADY_EXISTS && !commit);
+            // A manually registered package may also be inside the ChatRoute root.
+            const auto manual = setup::Join(paths.defaultDirectory, L"ChatRoute\\manual");
+            REQUIRE(CreateDirectoryW(manual.c_str(), nullptr));
+            const auto manualFile = setup::Join(manual, L"companion.json");
+            Put(manualFile, definitionBytes);
+            installed[L"manifestPath"] = Json(manualFile);
+            const auto imported = automation::WriteJson(installed);
+            Put(reg, imported);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(automation::ReadBytes(reg) == imported);
             Put(reg, recordBytes);
             REQUIRE(call(SETUP_CHATROUTE, remove) == 0 && commit == 1);
             REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1 && automation::ReadBytes(reg) == recordBytes);

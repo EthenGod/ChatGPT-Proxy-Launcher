@@ -138,11 +138,14 @@ fn main() {
         let file = path.display().to_string().replace('\\', "\\\\");
         route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
     };
-    resource(107, root.join("extensions/chatroute/companion.json"));
-    if env::var_os("CHATGPT_CHATROUTE_PACKAGE").is_some() || cfg!(feature = "test-harness") {
+    // A developer's package path must never put a live worker in an isolated UI.
+    let package =
+        env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
+    if package.is_some() || cfg!(all(feature = "test-harness", not(feature = "ui-prototype"))) {
+        resource(107, root.join("extensions/chatroute/companion.json"));
         resource(108, root.join("extensions/chatroute/companion.ui.json"));
     }
-    if let Some(dir) = env::var_os("CHATGPT_CHATROUTE_PACKAGE") {
+    if let Some(dir) = package {
         let dir = PathBuf::from(dir);
         assert!(dir.is_absolute(), "Expected an absolute package directory");
         resource(104, dir.join("ChatRoute.exe"));

@@ -49,7 +49,7 @@ struct Session {
     DWORD quicPort;
     RtcCounts quic[2];
 };
-enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed, HostLost };
+enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed };
 inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }
 inline void Set(Session& s, State state) { InterlockedExchange(&s.state,state); }
 // Do not mistake a sleeping machine for a hung worker after resume.
