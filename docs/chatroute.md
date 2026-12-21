@@ -126,11 +126,19 @@ python tests/probe-chatroute-transport.py $test --port 1080 --v2
 ```
 
 - **回环**　上表六种内核共七个入口都通过。两个 WebRTC 客户端分别发送 440 Hz 和 660 Hz 合成音。接收端核对解码后的频率和 36 帧测试图案，要求至少变化三次。没有采集麦克风或屏幕。QUIC v1、v2 分别核对 4096 字节的双向传输。
-- **公网**　换用允许公网 UDP 的隔离 SOCKS5 入口。第二条命令加 `--public google`、`--public cloudflare` 或 `--public adguard`。只访问所选服务的固定 IPv4 地址和 UDP 443。核对服务证书、HTTP/3 状态和 `example.com` 的 DNS 应答。加 `--v2` 强制 v2。加 `--timing` 另测握手和 20 次 QUIC PING 的确认耗时。确认耗时包含对端处理，不能当作语音延迟。
+- **公网**　换用允许公网 UDP 的隔离 SOCKS5 入口。第二条命令加 `--public google`、`--public cloudflare` 或 `--public adguard`。默认连接所选服务的 IPv4 地址和 UDP 443。Google 和 Cloudflare 还支持加 `--ipv6` 指定各自的固定 IPv6 地址。核对服务证书、HTTP/3 状态和 `example.com` 的 DNS 应答。加 `--v2` 强制 v2。加 `--timing` 另测握手和 20 次 QUIC PING 的确认耗时。确认耗时包含对端处理，不能当作语音延迟。
 - **延迟对照**　把 `--timing` 换成 `--baseline`，其余参数不变。该组仍走同一个本机 SOCKS5 端口，省去 ChatRoute 数据包测试程序。按转发、对照、对照、转发的顺序重复，分别比较握手、确认耗时中位数和第 95 百分位。两组都用了本机适配器，测试不包含真实驱动、语音识别和生成回答的时间。
 - **结果**　隔离 AnyTLS 出口通过三家服务的 v1 测试。强制 v2 时，AdGuard 连续两次通过，Google 未协商到共同版本，Cloudflare 当次没有回包。测试把指定数据送进扩展转发代码，不能证明应用实际发起了 QUIC。
 - **实机**　不开 TUN 和系统代理，临时用现有驱动转发。Skydive 两次都出现 WebRTC 双向流量。语音可用，接通和对话仍有明显延迟。第二轮在记事本中更改测试数字，Skydive 两次都读对，回答约需 4 到 5 秒。该结果只说明画面可更新，无法从计数判断每类数据走哪条连接。[Skydive](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) 可见屏幕内容，复测前先隐藏私人窗口和通知，结束后停止任务并静音。
-- **边界**　两轮均有部分 HTTPS 握手未入选。Meetings 原生程序有 HTTPS 回包，但页面仍提示设备暂不支持。未观察到两个应用命中 QUIC，也未确认 Meetings 的 UDP、公网 IPv6 或 TURN 分配。不能保证所有流量经过扩展。
+- **边界**　两轮均有部分 HTTPS 握手未入选。Meetings 原生程序有 HTTPS 回包，但页面仍提示设备暂不支持。未观察到两个应用命中 QUIC，也未确认 Meetings 的 UDP或 TURN 分配。不能保证所有流量经过扩展。
+
+### 单独复测 IPv6
+
+1. 先查本机是否有可用的公网 IPv6 地址和默认路由。回环通不代表有公网路由。代理也可能通过 IPv4 入口提供 IPv6 出口。
+2. 让隔离的 SOCKS5 入口只允许本机 `::1` 和 `127.0.0.1`。在上面的本机 QUIC 测试加 `--ipv6`。六种内核的七个入口均完成了 IPv6 双向传输。这里模拟驱动收发，使用真实的 IPv6 回环套接字、进程归属检查和 SOCKS5 IPv6 目标。
+3. 切到允许公网的测试入口。分别用 `--public google` 和 `--public cloudflare` 验证 IPv4，再分别加 `--ipv6` 和 `--ipv6 --baseline`。使用 [Google](https://developers.google.com/speed/public-dns/docs/using) 和 [Cloudflare](https://developers.cloudflare.com/1.1.1.1/ip-addresses/) 公布的地址。只有 HTTP/3 状态和 DNS 应答都通过才算该出口可用。
+
+一次隔离测试中，本机没有公网 IPv6 路由。两个目标的 IPv4 对照通过，IPv6 的 TLS 握手提前断开。IPv6 QUIC 经过扩展和只走 SOCKS5 都没有收到回包。这个结果无法证明其他线路的 IPv6 能力。真实应用的公网 IPv6 仍待验证。
 
 ### 单独检查代理出口
 

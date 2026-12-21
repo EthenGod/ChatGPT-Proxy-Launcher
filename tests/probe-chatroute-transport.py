@@ -16,6 +16,7 @@ import time
 LOCAL = "127.0.0.1"
 PUBLIC = {"google": ("8.8.8.8", "dns.google"), "cloudflare": ("1.1.1.1", "cloudflare-dns.com"),
           "adguard": ("94.140.14.14", "dns.adguard-dns.com")}
+V6 = {"google": "2001:4860:4860::8888", "cloudflare": "2606:4700:4700::1111"}
 
 
 @contextlib.asynccontextmanager
@@ -24,21 +25,26 @@ async def baseline(args, client, server, target):
     helpers = runpy.run_path(str(Path(__file__).with_name("probe-chatroute.py")))
     header = bytes(3) + helpers["address"](target, server)
     loop = asyncio.get_running_loop()
-    with helpers["udp_relay"](args.port) as relay, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as gate:
-        gate.bind((LOCAL, 0))
-        gate.connect((LOCAL, client))
+    with helpers["udp_relay"](args.port) as relay, socket.socket(args.family, socket.SOCK_DGRAM) as gate:
+        gate.bind((args.local, 0))
+        gate.connect((args.local, client))
         gate.setblocking(False)
         relay.setblocking(False)
+        sent = received = 0
 
         async def forward():
+            nonlocal sent
             while True:
                 await loop.sock_sendall(relay, header + await loop.sock_recv(gate, 8192))
+                sent += 1
 
         async def receive():
+            nonlocal received
             while True:
                 data = await loop.sock_recv(relay, 8192 + len(header))
                 if data.startswith(header):
                     await loop.sock_sendall(gate, data[len(header):])
+                    received += 1
 
         async with asyncio.TaskGroup() as group:
             up, down = group.create_task(forward()), group.create_task(receive())
@@ -47,6 +53,7 @@ async def baseline(args, client, server, target):
             finally:
                 up.cancel()
                 down.cancel()
+                print(f"SOCKS-only sent={sent} received={received}", flush=True)
 
 
 @contextlib.asynccontextmanager
@@ -57,14 +64,17 @@ async def bridge(args, client, server, mode, target=LOCAL):
         return
     gateway_type = runpy.run_path(str(Path(__file__).with_name("probe-chatroute-ice.py")))["Gateway"]
     gate, adapter = await asyncio.get_running_loop().create_datagram_endpoint(
-        lambda: gateway_type(client, server, socket.inet_aton(target)), local_addr=(LOCAL, 0))
+        lambda: gateway_type(client, server, socket.inet_pton(args.family, target)), local_addr=(args.local, 0))
     gateway = gate.get_extra_info("sockname")[1]
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            str(args.binary), mode, str(args.port), str(server), str(gateway),
+            str(args.binary), mode, str(args.port), str(server), str(gateway), *(["--ipv6"] if args.ipv6 else []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
-        adapter.worker = int(await asyncio.wait_for(proc.stdout.readline(), 3))
+        port = (await asyncio.wait_for(proc.stdout.readline(), 3)).strip()
+        if not port.isdigit() or not 0 < int(port) <= 65535:
+            raise RuntimeError("Packet fixture did not open its loopback port")
+        adapter.worker = int(port)
         yield gateway, adapter.worker
     finally:
         gate.close()
@@ -157,27 +167,30 @@ async def quic(args):
     try:
         if args.public:
             ip, host = PUBLIC[args.public]
+            if args.ipv6:
+                ip = V6[args.public]
             dest, mode = 443, "--quic-" + args.public
             cfg = QuicConfiguration(is_client=True, server_name=host, alpn_protocols=["h3"])
         else:
-            ip, host, mode = LOCAL, "localhost", "--quic-loop"
+            ip, host, mode = args.local, "localhost", "--quic-loop"
             key, cert, trust = loop_certificate()
             alpn = ["chatroute-test"]
             server = QuicConfiguration(is_client=False, certificate=cert, private_key=key,
                                        alpn_protocols=alpn, supported_versions=versions)
-            service = await serve(LOCAL, 0, configuration=server,
+            service = await serve(args.local, 0, configuration=server,
                                   stream_handler=lambda r, w: asyncio.create_task(echo(r, w)))
             dest = service._transport.get_extra_info("sockname")[1]
             cfg = QuicConfiguration(is_client=True, server_name=host, cadata=trust, alpn_protocols=alpn)
         cfg.supported_versions = versions
         client = (Http3 if args.public else QuicConnectionProtocol)(QuicConnection(configuration=cfg))
         udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-            lambda: client, local_addr=(LOCAL, 0))
+            lambda: client, local_addr=(args.local, 0))
         async with bridge(args, udp.get_extra_info("sockname")[1], dest, mode, ip) as (gate, _):
             try:
                 async with asyncio.timeout(11):
                     start = time.perf_counter()
-                    client.connect((LOCAL, gate))
+                    # Windows asyncio's proactor needs a full IPv6 sockaddr for UDP.
+                    client.connect((args.local, gate, 0, 0) if args.ipv6 else (args.local, gate))
                     await client.wait_connected()
                     handshake = (time.perf_counter() - start) * 1000
                     if args.public:
@@ -323,6 +336,7 @@ def main():
     parser.add_argument("--port", type=int, required=True, help="Local SOCKS5 port")
     parser.add_argument("--public", choices=PUBLIC)
     parser.add_argument("--v2", action="store_true")
+    parser.add_argument("--ipv6", action="store_true", help="QUIC to ::1 or a pinned IPv6 DNS endpoint")
     parser.add_argument("--timing", action="store_true", help="time QUIC setup and 20 PING acknowledgements")
     parser.add_argument("--baseline", action="store_true", help="compare QUIC via the same SOCKS5 port alone")
     parser.add_argument("--media", action="store_true", help="synthetic WebRTC audio and screen on loopback")
@@ -330,13 +344,21 @@ def main():
     args.binary = args.binary.resolve(strict=True)
     if not 1 <= args.port <= 65535 or args.binary.name.lower() != "packet-tests.exe":
         parser.error("Expected packet-tests.exe and a valid proxy port")
-    if args.media and (args.public or args.v2 or args.timing or args.baseline):
+    if args.media and (args.public or args.v2 or args.timing or args.baseline or args.ipv6):
         parser.error("Use --media on its own")
+    if args.ipv6 and args.public and args.public not in V6:
+        parser.error("IPv6 public tests support google and cloudflare only")
+    args.local = "::1" if args.ipv6 else LOCAL
+    args.family = socket.AF_INET6 if args.ipv6 else socket.AF_INET
     if args.baseline:
         args.timing = True
     try:
         asyncio.run(media(args) if args.media else quic(args))
     except (TimeoutError, OSError, RuntimeError, EOFError, ValueError, ExceptionGroup) as error:
+        while isinstance(error, ExceptionGroup) and len(error.exceptions) == 1:
+            error = error.exceptions[0]
+        if isinstance(error, TimeoutError):
+            raise SystemExit("FAIL timed out waiting for a response") from None
         raise SystemExit(f"FAIL {type(error).__name__}: {error}") from None
 
 

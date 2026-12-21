@@ -60,9 +60,10 @@ int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return BenchOwner() ? 0 : 1;
-    if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || argc==5) {
+    const bool v6=argc==6 && !strcmp(argv[5],"--ipv6");
+    if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || argc==5 || v6) {
         USHORT ports[3]{};
-        for(int i=2;i<argc;++i){
+        for(int i=2;i<(v6?5:argc);++i){
             char* end{};
             auto port=strtoul(argv[i],&end,10);
             if (*end || !port || port>65535) return 2;
@@ -76,7 +77,8 @@ int main(int argc,char** argv) {
         else if (!strcmp(argv[1],"--quic-cloudflare")) mode=Fixture::Cloudflare;
         else if (!strcmp(argv[1],"--quic-adguard")) mode=Fixture::AdGuard;
         else return 2;
-        return IceLoop(ports[0],ports[1],ports[2],mode) ? 0 : 1;
+        if (v6 && (mode==Fixture::Ice || mode==Fixture::AdGuard)) return 2;
+        return IceLoop(ports[0],ports[1],ports[2],mode,v6) ? 0 : 1;
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true)) return 1;

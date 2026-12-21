@@ -93,12 +93,12 @@ bool CheckRtcFamily(bool v6) {
     CHECK(quicInitial(initial,1200)); // token and coalesced packets
     return true;
 }
-bool bindLocal(SOCKET s,Endpoint& ep) {
+bool bindLocal(SOCKET s,Endpoint& ep,bool v6=false) {
     IN_ADDR host{};
     host.s_addr=htonl(INADDR_LOOPBACK);
-    ep=endpoint(AF_INET,&host,0);
+    ep=v6 ? endpoint(AF_INET6,&in6addr_loopback,0) : endpoint(AF_INET,&host,0);
     auto sa=reinterpret_cast<sockaddr*>(&ep);
-    int n=sizeof(sockaddr_in);
+    int n=v6?sizeof(sockaddr_in6):sizeof(sockaddr_in);
     return !bind(s,sa,n) && !getsockname(s,sa,&n);
 }
 bool BenchOwner() {
@@ -154,24 +154,28 @@ struct TestChannel {
     }
 };
 enum class Fixture { Ice, Quic, Google, Cloudflare, AdGuard };
-// The simulated packet source is local. Public tests pin one IPv4 endpoint,
+// The simulated packet source is local. Public tests pin one IP endpoint,
 // independent of packet bytes, and send only through the local SOCKS5 port.
-bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode) {
+bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode,bool v6) {
     WSADATA ws{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&ws));
     struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
-    Net device(socket(AF_INET,SOCK_DGRAM,0));
+    Net device(socket(v6?AF_INET6:AF_INET,SOCK_DGRAM,0));
     Endpoint app{};
-    CHECK(bindLocal(device,app));
-    Endpoint gateway=app,peer=app;
+    CHECK(bindLocal(device,app,v6));
+    Endpoint gateway=endpoint(app.si_family,ipOf(app),htons(bridge));
+    Endpoint peer=endpoint(app.si_family,ipOf(app),htons(dest));
     if (mode==Fixture::Google || mode==Fixture::Cloudflare || mode==Fixture::AdGuard) {
         CHECK(dest==443);
-        const char* ip=mode==Fixture::Google ? "8.8.8.8" : mode==Fixture::AdGuard ? "94.140.14.14" : "1.1.1.1";
-        CHECK(inet_pton(AF_INET,ip,&peer.Ipv4.sin_addr)==1);
+        if (v6) {
+            const char* ip=mode==Fixture::Google ? "2001:4860:4860::8888" : "2606:4700:4700::1111";
+            CHECK(inet_pton(AF_INET6,ip,&peer.Ipv6.sin6_addr)==1);
+        } else {
+            const char* ip=mode==Fixture::Google ? "8.8.8.8" : mode==Fixture::AdGuard ? "94.140.14.14" : "1.1.1.1";
+            CHECK(inet_pton(AF_INET,ip,&peer.Ipv4.sin_addr)==1);
+        }
     }
-    gateway.Ipv4.sin_port=htons(bridge);
-    peer.Ipv4.sin_port=htons(dest);
-    CHECK(!connect(device,reinterpret_cast<sockaddr*>(&gateway),sizeof(sockaddr_in)));
+    CHECK(!connect(device,reinterpret_cast<sockaddr*>(&gateway),v6?sizeof(sockaddr_in6):sizeof(sockaddr_in)));
     printf("%u\n",static_cast<unsigned>(ntohs(portOf(app))));
     fflush(stdout);
     RtcFlow flow;
@@ -180,16 +184,19 @@ bool IceLoop(USHORT socks,USHORT dest,USHORT bridge,Fixture mode) {
     WSAPOLLFD fd{device.s,POLLRDNORM,0};
     CHECK(WSAPoll(&fd,1,3500)==1);
     const int length=recv(device,reinterpret_cast<char*>(pkt->raw),sizeof(pkt->raw),0);
-    CHECK(length>28 && (mode==Fixture::Ice ? rtcRequest(pkt->raw+28,length-28) :
-        quicInitial(pkt->raw+28,length-28)));
+    const int head=v6?48:28;
+    CHECK(length>head && (mode==Fixture::Ice ? rtcRequest(pkt->raw+head,length-head) :
+        quicInitial(pkt->raw+head,length-head)));
     pkt->n=length;
     pkt->addr.Outbound=TRUE;
+    pkt->addr.IPv6=v6;
     pkt->parse();
     api.RecvEx=TestChannel::read;
     api.Send=[](HANDLE channel,const VOID* b,UINT n,UINT*,const WINDIVERT_ADDRESS* addr)->BOOL {
-        if (addr->Outbound || n<=28) return FALSE;
-        const int size=static_cast<int>(n-28);
-        return send(reinterpret_cast<SOCKET>(channel),static_cast<const char*>(b)+28,size,0)==size;
+        const UINT offset=addr->IPv6?48:28;
+        if (addr->Outbound || n<=offset) return FALSE;
+        const int size=static_cast<int>(n-offset);
+        return send(reinterpret_cast<SOCKET>(channel),static_cast<const char*>(b)+offset,size,0)==size;
     };
     Kernel live(OpenProcess(SYNCHRONIZE,FALSE,GetCurrentProcessId()));
     CHECK(live.h);

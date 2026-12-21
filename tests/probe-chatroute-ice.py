@@ -23,20 +23,25 @@ class Gateway(asyncio.DatagramProtocol):
         self.server = server
         self.worker = None
         self.destination = destination
+        self.local = "::1" if len(destination) == 16 else LOCAL
 
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, addr):
-        if addr[0] != LOCAL or self.worker is None or len(data) > 8192:
+        if addr[0] != self.local or self.worker is None or len(data) > 8192:
             return
         if addr[1] == self.client:
             size = 8 + len(data)
-            header = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 20 + size, 1, 0, 64, 17, 0,
-                                 IP, self.destination, self.worker, self.server, size, 0)
-            self.transport.sendto(header + data, (LOCAL, self.worker))
+            if self.local == LOCAL:
+                header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + size, 1, 0, 64, 17, 0, IP, self.destination)
+            else:
+                header = struct.pack("!IHBB16s16s", 6 << 28, size, 17, 64,
+                                     socket.inet_pton(socket.AF_INET6, self.local), self.destination)
+            header += struct.pack("!HHHH", self.worker, self.server, size, 0)
+            self.transport.sendto(header + data, (self.local, self.worker, *addr[2:]))
         elif addr[1] == self.worker:
-            self.transport.sendto(data, (LOCAL, self.client))
+            self.transport.sendto(data, (self.local, self.client, *addr[2:]))
 
 
 async def exercise(binary, port, a, b):
