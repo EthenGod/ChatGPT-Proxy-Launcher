@@ -60,7 +60,7 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\proxy-tests.obj /Fe:work\prox
 if errorlevel 1 exit /b %errorlevel%
 work\proxy-tests.exe
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\tls-route-tests.obj /Fe:work\tls-route-tests.exe tests\tls-route-tests.cpp ws2_32.lib
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\tls-route-tests.obj /Fe:work\tls-route-tests.exe tests\tls-route-tests.cpp ws2_32.lib iphlpapi.lib
 if errorlevel 1 exit /b %errorlevel%
 work\tls-route-tests.exe
 if errorlevel 1 exit /b %errorlevel%

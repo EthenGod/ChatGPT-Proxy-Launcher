@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "Relay.h"
+#include "Endpoints.h"
 #include "TargetPins.h"
-#include <iphlpapi.h>
 #include <bcrypt.h>
 #include <appmodel.h>
 #include <vector>
@@ -45,23 +44,6 @@ std::vector<BYTE> userSid(HANDLE process){
     std::vector<BYTE> out(GetLengthSid(sid));
     if(!CopySid(static_cast<DWORD>(out.size()),out.data(),sid))return {};
     return out;
-}
-DWORD tcpOwner(DWORD a,USHORT p,DWORD b,USHORT q){
-    thread_local std::vector<BYTE> rows(16384);
-    for(int i=0;i<4;i++){
-        DWORD n=static_cast<DWORD>(rows.size());
-        auto rc=GetExtendedTcpTable(rows.data(),&n,FALSE,AF_INET,TCP_TABLE_OWNER_PID_CONNECTIONS,0);
-        if(rc==ERROR_INSUFFICIENT_BUFFER && n<=16*1024*1024){rows.resize(n+4096);continue;}
-        if(rc!=NO_ERROR)break;
-        auto table=reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(rows.data());
-        for(DWORD k=0;k<table->dwNumEntries;k++){
-            const auto& t=table->table[k];
-            if(t.dwLocalAddr==a && t.dwRemoteAddr==b && t.dwLocalPort==p && t.dwRemotePort==q &&
-               (t.dwState==MIB_TCP_STATE_SYN_SENT || t.dwState==MIB_TCP_STATE_ESTAB))return t.dwOwningPid;
-        }
-        break;
-    }
-    return 0;
 }
 int authorized(DWORD pid){
     if(!pid || pid==GetCurrentProcessId())return 0;

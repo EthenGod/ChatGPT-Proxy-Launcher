@@ -38,17 +38,18 @@ struct Api {
 struct Packet {
     unsigned char raw[65536]; UINT n{};
     WINDIVERT_ADDRESS addr{};
-    PWINDIVERT_IPHDR ip{};PWINDIVERT_TCPHDR tcp{};
+    PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
     bool read(HANDLE h){
         if(!api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
-        ip=nullptr;tcp=nullptr;
-        api.HelperParsePacket(raw,n,&ip,nullptr,nullptr,nullptr,nullptr,&tcp,nullptr,nullptr,nullptr,nullptr,nullptr);
+        ip=nullptr;ip6=nullptr;tcp=nullptr;
+        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,nullptr,nullptr,nullptr,nullptr,nullptr);
         return true;
     }
     void reflect(USHORT proxy){
         if(tcp->DstPort==htons(443))tcp->DstPort=proxy;
         else tcp->SrcPort=htons(443);
-        std::swap(ip->SrcAddr,ip->DstAddr);
+        if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
+        else std::swap(ip->SrcAddr,ip->DstAddr);
         addr.Outbound=FALSE;
         api.HelperCalcChecksums(raw,n,&addr,0);
     }
@@ -60,7 +61,7 @@ struct Flow {
     std::atomic<bool> done{true};
     std::thread worker;
     HANDLE channel{INVALID_HANDLE_VALUE};
-    sockaddr_in local{},peer{};
+    Endpoint local{},peer{};
     Net listener;
     void finish(){
         if(worker.joinable())worker.join();
@@ -69,11 +70,11 @@ struct Flow {
     }
     void forward(Packet& packet){
         while(packet.read(channel)){
-            if(packet.ip && packet.tcp)packet.reflect(local.sin_port);
+            if((packet.ip || packet.ip6) && packet.tcp)packet.reflect(portOf(local));
             packet.sendTo(channel);
         }
     }
-    void waitClient(){
+    void waitClient(Counts& counts){
         ULONGLONG deadline=GetTickCount64()+5500;
         while(!ending && GetTickCount64()<deadline){
             fd_set reads;FD_ZERO(&reads);FD_SET(listener.s,&reads);
@@ -81,35 +82,39 @@ struct Flow {
             int rc=select(0,&reads,nullptr,nullptr,&tv);
             if(rc<0)break;
             if(!rc)continue;
-            sockaddr_in remote{};int len=sizeof(remote);
+            Endpoint remote{};int len=sizeof(remote);
             Net client(accept(listener,reinterpret_cast<sockaddr*>(&remote),&len));
-            if(client.s==INVALID_SOCKET || remote.sin_addr.s_addr!=peer.sin_addr.s_addr ||
-               remote.sin_port!=peer.sin_port)continue;
+            if(client.s==INVALID_SOCKET || !samePeer(remote,peer))continue;
             closesocket(listener.s);listener.s=INVALID_SOCKET;
-            forwardTls(client);break;
+            forwardTls(client,counts);break;
         }
     }
-    bool start(Packet& pkt){
+    bool start(Packet& pkt,Counts& counts){
         finish();
         std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
         if(!packet)return false;
-        local={};local.sin_family=AF_INET;local.sin_addr.s_addr=pkt.ip->SrcAddr;
-        peer.sin_addr.s_addr=pkt.ip->DstAddr;peer.sin_port=pkt.tcp->SrcPort;
-        if(!listenHere(listener,local)){finish();return false;}
-        char a[INET_ADDRSTRLEN],b[INET_ADDRSTRLEN],filter[384];
-        inet_ntop(AF_INET,&local.sin_addr,a,sizeof(a));inet_ntop(AF_INET,&peer.sin_addr,b,sizeof(b));
-        auto p=ntohs(peer.sin_port);
-        sprintf_s(filter,"outbound and ip and tcp and ip.SrcAddr == %s and ip.DstAddr == %s and "
+        const char* family=pkt.ip6?"ipv6":"ip";
+        local=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->SrcAddr,0) : endpoint(AF_INET,&pkt.ip->SrcAddr,0);
+        peer=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->DstAddr,pkt.tcp->SrcPort)
+                     : endpoint(AF_INET,&pkt.ip->DstAddr,pkt.tcp->SrcPort);
+        if(!listenAt(listener,local)){finish();return false;}
+        char a[INET6_ADDRSTRLEN],b[INET6_ADDRSTRLEN],filter[384];
+        if(!inet_ntop(local.si_family,pkt.ip6 ? pkt.ip6->SrcAddr : &pkt.ip->SrcAddr,a,sizeof(a)) ||
+           !inet_ntop(peer.si_family,pkt.ip6 ? pkt.ip6->DstAddr : &pkt.ip->DstAddr,b,sizeof(b))){
+            finish();return false;
+        }
+        const unsigned p=ntohs(portOf(peer));
+        sprintf_s(filter,"outbound and %s and tcp and %s.SrcAddr == %s and %s.DstAddr == %s and "
             "((tcp.SrcPort == %u and tcp.DstPort == 443) or (tcp.SrcPort == %u and tcp.DstPort == %u))",
-            a,b,p,ntohs(local.sin_port),p);
+            family,family,a,family,b,p,static_cast<unsigned>(ntohs(portOf(local))),p);
         channel=api.Open(filter,WINDIVERT_LAYER_NETWORK,105,WINDIVERT_FLAG_NO_INSTALL);
         if(channel==INVALID_HANDLE_VALUE){finish();return false;}
         done=false;
         try{
-            worker=std::thread([this, packet=std::move(packet)]{
+            worker=std::thread([this, &counts, packet=std::move(packet)]{
                 try{
                     std::thread io(&Flow::forward,this,std::ref(*packet));
-                    try { waitClient(); } catch(...) { ending=true; }
+                    try { waitClient(counts); } catch(...) { ending=true; }
                     Sleep(120);
                     api.Shutdown(channel,WINDIVERT_SHUTDOWN_RECV);
                     io.join();
@@ -119,23 +124,26 @@ struct Flow {
                 done=true;
             });
         }catch(...){done=true;finish();return false;}
-        pkt.reflect(local.sin_port);
+        pkt.reflect(portOf(local));
         return true;
     }
 };
-void watch(HANDLE h,Packet& packet){
+void watch(HANDLE h,Packet& packet,Session& session){
     std::array<Flow,16> flows;
     while(packet.read(h)){
         try{
-            if(!ending && packet.ip && packet.tcp){
-                auto a=packet.ip->SrcAddr,b=packet.ip->DstAddr;
+            if(!ending && (packet.ip || packet.ip6) && packet.tcp){
                 auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
-                auto owner=tcpOwner(a,p,b,q);
+                const auto a=packet.ip6 ? endpoint(AF_INET6,packet.ip6->SrcAddr,p) : endpoint(AF_INET,&packet.ip->SrcAddr,p);
+                const auto b=packet.ip6 ? endpoint(AF_INET6,packet.ip6->DstAddr,q) : endpoint(AF_INET,&packet.ip->DstAddr,q);
+                auto owner=tcpOwner(a,b);
                 int app=authorized(owner);
-                if(app && tcpOwner(a,p,b,q)==owner){
+                if(app && tcpOwner(a,b)==owner){
+                    auto& counts=session.targets[app-1];
+                    Count(packet.ip6 ? counts.ipv6 : counts.ipv4);
                     auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
                     // Never redirect a connection without a functioning exact-tuple handler.
-                    if(slot!=flows.end())slot->start(packet);
+                    if(slot==flows.end() || !slot->start(packet,counts)) Count(counts.skipped);
                 }
             }
         }catch(...){ending=true;}
@@ -147,14 +155,16 @@ void watch(HANDLE h,Packet& packet){
 }
 // Only empty, outbound initial SYNs. Payload packets are matched by
 // separate four-tuples created after both PID and binary verification.
-constexpr char filterSyn[]="outbound and ip and tcp and !loopback and tcp.DstPort == 443 and "
-        "tcp.Syn and !tcp.Ack and tcp.PayloadLength == 0 and ip.DstAddr >= 1.0.0.0 and "
+constexpr char filterSyn[]="outbound and tcp and !loopback and tcp.DstPort == 443 and "
+        "tcp.Syn and !tcp.Ack and tcp.PayloadLength == 0 and "
+        "((ipv6 and ipv6.SrcAddr >= 2000:: and ipv6.SrcAddr < 4000:: and "
+        "ipv6.DstAddr >= 2000:: and ipv6.DstAddr < 4000::) or (ip and ip.DstAddr >= 1.0.0.0 and "
         "ip.DstAddr < 224.0.0.0 and (ip.DstAddr < 127.0.0.0 or ip.DstAddr >= 128.0.0.0) and "
         "(ip.DstAddr < 10.0.0.0 or ip.DstAddr >= 11.0.0.0) and "
         "(ip.DstAddr < 172.16.0.0 or ip.DstAddr >= 172.32.0.0) and "
         "(ip.DstAddr < 192.168.0.0 or ip.DstAddr >= 192.169.0.0) and "
         "(ip.DstAddr < 169.254.0.0 or ip.DstAddr >= 169.255.0.0) and "
-        "(ip.DstAddr < 100.64.0.0 or ip.DstAddr >= 100.128.0.0)";
+        "(ip.DstAddr < 100.64.0.0 or ip.DstAddr >= 100.128.0.0)))";
 } // namespace route::relay
 
 namespace route {
@@ -174,7 +184,7 @@ int Serve(Session& session,HANDLE owner,USHORT port){
     HANDLE h=api.Open(filterSyn,WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
     try {
-        std::thread monitor(watch,h,std::ref(*packet));
+        std::thread monitor(watch,h,std::ref(*packet),std::ref(session));
         Pulse(session);
         Set(session,Online);
         while(!ending && !Stopped(session) && WaitForSingleObject(owner,300)==WAIT_TIMEOUT)

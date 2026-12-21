@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Only synthetic TLS bytes and loopback IPv4. No driver, process inspection or elevation.
+// Synthetic TLS over IPv4/IPv6 loopback. No driver, external peers or elevation.
 namespace {
 using namespace route::relay;
 void ExpectBytes(SOCKET socket, const std::string& expected) {
@@ -10,25 +10,35 @@ void ExpectBytes(SOCKET socket, const std::string& expected) {
 void SendBytes(SOCKET socket, std::string bytes) {
     CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), true));
 }
-void LoopbackCase(const std::string& host, bool deny) {
+void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     Net local, proxy;
-    CHECK(listenHere(local, address));
-    Net app(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-    CHECK(timeout(app) && !connect(app, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
-    Net client(accept(local, nullptr, nullptr));
+    auto dest = v6 ? endpoint(AF_INET6,&in6addr_loopback,0) : endpoint(AF_INET,&address.sin_addr,0);
+    CHECK(listenAt(local, dest));
+    Net app(socket(dest.si_family, SOCK_STREAM, IPPROTO_TCP));
+    const auto length = static_cast<int>(v6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in));
+    CHECK(timeout(app) && !connect(app, reinterpret_cast<sockaddr*>(&dest), length));
+    Endpoint remote{}, source{};
+    int size = sizeof(remote);
+    Net client(accept(local, reinterpret_cast<sockaddr*>(&remote), &size));
     CHECK(client.s != INVALID_SOCKET);
-    address.sin_port = 0;
+    size = sizeof(source);
+    CHECK(!getsockname(app,reinterpret_cast<sockaddr*>(&source),&size));
+    CHECK(samePeer(remote,source) && !samePeer(remote,dest));
+    CHECK(tcpOwner(source,dest)==GetCurrentProcessId());
+    CHECK(!tcpOwner(source,source));
     CHECK(listenHere(proxy, address));
     proxyPort = address.sin_port;
     const auto hello = Record(Message(Name(host)));
-    std::thread worker([&] { forwardTls(client); shutdown(client, SD_BOTH); });
+    route::Counts counts{};
+    std::thread worker([&] { forwardTls(client, counts); shutdown(client, SD_BOTH); });
     SendBytes(app, hello);
     WSAPOLLFD fd{proxy, POLLRDNORM, 0};
     if (host == "other.invalid") {
         worker.join();
+        CHECK(counts.accepted==1 && counts.rejected==1 && !counts.upstream && !counts.response);
         CHECK(WSAPoll(&fd, 1, 50) == 0);
         return;
     }
@@ -41,6 +51,7 @@ void LoopbackCase(const std::string& host, bool deny) {
     if (deny) {
         SendBytes(upstream, "\5\5\0\1"s);
         worker.join();
+        CHECK(counts.accepted==1 && !counts.rejected && !counts.upstream && !counts.response);
         char byte;
         CHECK(recv(upstream, &byte, 1, 0) == 0);
         return;
@@ -51,8 +62,11 @@ void LoopbackCase(const std::string& host, bool deny) {
     ExpectBytes(app, "response\0"s);
     SendBytes(app, "request\0"s);
     ExpectBytes(upstream, "request\0"s);
+    SendBytes(upstream, "again"s);
+    ExpectBytes(app, "again"s);
     shutdown(app, SD_SEND);
     worker.join();
+    CHECK(counts.accepted==1 && !counts.rejected && counts.upstream==1 && counts.response==1);
 }
 int LoopbackTests() {
     WSADATA data{};
@@ -61,8 +75,11 @@ int LoopbackTests() {
     LoopbackCase("ab.chatgpt.com", false);
     LoopbackCase("chatgpt.com", true);
     LoopbackCase("other.invalid", false);
+    LoopbackCase("chatgpt.com", false, true);
+    LoopbackCase("ab.chatgpt.com", true, true);
+    LoopbackCase("other.invalid", false, true);
     WSACleanup();
-    puts("PASS ChatRoute loopback: SOCKS5 domains, unchanged hello, duplex relay, refusal and unknown SNI.");
+    puts("PASS ChatRoute loopback: IPv4/IPv6 PID, SOCKS5 domains, duplex relay, counters, refusal and unknown SNI.");
     return 0;
 }
 }

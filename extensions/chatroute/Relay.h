@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <string>
 #include "../../tests/TlsRoute.h"
+#include "Session.h"
 
 namespace route::relay {
 
@@ -69,7 +70,8 @@ bool connectProxy(SOCKET s,std::string_view host){
     if(msg[3]==3 && transfer(s,msg,1,false))bytes=static_cast<unsigned char>(msg[0]);
     return bytes>0 && transfer(s,msg,bytes+2,false);
 }
-void forwardTls(SOCKET client){
+void forwardTls(SOCKET client,Counts& counters){
+    Count(counters.accepted);
     if(!timeout(client))return;
     tlsroute::Hello hello;
     tlsroute::Result r{tlsroute::State::More};
@@ -86,9 +88,11 @@ void forwardTls(SOCKET client){
         r=hello.Feed({buf+used,static_cast<size_t>(n)});
         used+=n;
     }
-    if(r.state!=tlsroute::State::Selected)return;
+    if(r.state!=tlsroute::State::Selected){ Count(counters.rejected); return; }
     Net upstream(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));
     if(!timeout(upstream)||!connectProxy(upstream,r.host)||!transfer(upstream,buf,used,true))return;
+    Count(counters.upstream);
+    bool responded=false;
     while(!ending){
         fd_set reads;FD_ZERO(&reads);FD_SET(client,&reads);FD_SET(upstream.s,&reads);
         timeval tv{0,250000};
@@ -99,6 +103,7 @@ void forwardTls(SOCKET client){
             if(n<=0)return;
             bool inbound=from==upstream.s;
             if(!transfer(inbound?client:upstream.s,buf,n,true))return;
+            if(inbound && !responded){ Count(counters.response); responded=true; }
         }
     }
 }

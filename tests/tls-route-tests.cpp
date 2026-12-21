@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "TlsRoute.h"
-#include "../extensions/chatroute/Relay.h"
+#include "../extensions/chatroute/Endpoints.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>

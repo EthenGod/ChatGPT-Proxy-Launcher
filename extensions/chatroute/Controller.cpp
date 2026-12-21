@@ -10,6 +10,7 @@
 #include <bcrypt.h>
 #include <appmodel.h>
 #include <sddl.h>
+#include <cstdio>
 #include "../../src/NativeMemory.h"
 #include "Context.h"
 #include "Session.h"
@@ -237,12 +238,28 @@ int Start(Context& c) {
     while (WaitForSingleObject(child.value,400)==WAIT_TIMEOUT && Healthy(s) && ChatOpen(host)) {}
     return 0;
 }
+int Stats(Session& session) {
+    char buffer[512];
+    HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!output || output==INVALID_HANDLE_VALUE) return 2;
+    for (int i=0; i<2; ++i) {
+        const auto& c=session.targets[i];
+        const auto n=sprintf_s(buffer,
+            "%s ipv4=%ld ipv6=%ld accepted=%ld rejected=%ld upstream=%ld response=%ld skipped=%ld\n",
+            i ? "meetings" : "skydive", c.ipv4,c.ipv6,c.accepted,c.rejected,c.upstream,c.response,c.skipped);
+        DWORD written=0;
+        if (n<=0 || !WriteFile(output,buffer,static_cast<DWORD>(n),&written,nullptr) ||
+            written!=static_cast<DWORD>(n)) return 2;
+    }
+    return 0;
+}
 int Main(int argc, wchar_t** argv) {
     if (argc==3 && !wcscmp(argv[1],L"--worker")) return Worker(argv[2]);
-    if (argc==2 && (!wcscmp(argv[1],L"--stop") || !wcscmp(argv[1],L"--status"))) {
+    if (argc==2 && (!wcscmp(argv[1],L"--stop") || !wcscmp(argv[1],L"--status") || !wcscmp(argv[1],L"--stats"))) {
         Shared shared(false);
         Handle owner;
         if (!shared.data || !Controller(*shared.data,owner)) return 3;
+        if (!wcscmp(argv[1],L"--stats")) return Stats(*shared.data);
         if (!wcscmp(argv[1],L"--status"))
             return Healthy(*shared.data) && Socks(static_cast<USHORT>(shared.data->port)) ? 0 : 4;
         InterlockedExchange(&shared.data->stop,1);

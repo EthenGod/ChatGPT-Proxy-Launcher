@@ -3,6 +3,11 @@
 #include <windows.h>
 
 namespace route {
+// One set per verified target. No endpoint, payload, or account information.
+struct Counts {
+    volatile LONG ipv4, ipv6, accepted, rejected, upstream, response, skipped;
+};
+inline void Count(volatile LONG& n) { InterlockedIncrement(&n); }
 // Shared only inside the user's Windows session. No paths, credentials,
 // command lines or protocol tokens cross the elevation boundary.
 struct Session {
@@ -11,6 +16,7 @@ struct Session {
     LONG64 nonce;
     volatile LONG stop, state, worker;
     alignas(8) volatile LONG64 heartbeat;
+    Counts targets[2];
 };
 enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed, HostLost };
 inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }

@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$SkydiveExe,
     [Parameter(Mandatory)][string]$MeetingsExe,
     [Parameter(Mandatory)][ValidateRange(1,65535)][int]$SocksPort,
-    [switch]$RequestElevation
+    [switch]$RequestElevation,
+    [switch]$TestPackets
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -43,6 +44,16 @@ try {
     $compile = "call tools\msvc-env.cmd && cl /nologo @tools\msvc-common.rsp /O2 /MT /guard:cf /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\ /Fe:$folder\package\ChatRoute.exe extensions\chatroute\Controller.cpp extensions\chatroute\Worker.cpp src\AutomationJson.cpp src\AutomationIO.cpp /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib"
     & cmd.exe /d /c $compile | Out-Host
     if ($LASTEXITCODE) { throw "ChatRoute build failed ($LASTEXITCODE)" }
+    if ($TestPackets) {
+        $testSdk = Join-Path $build 'sdk'
+        $null = [IO.Directory]::CreateDirectory($testSdk)
+        Copy-Item -LiteralPath (Join-Path $runtime 'WinDivert.dll') -Destination $testSdk
+        $testCompile = "call tools\msvc-env.cmd && cl /nologo @tools\msvc-common.rsp /O2 /MT /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\ /Fe:$folder\packet-tests.exe tests\chatroute-packets.cpp $folder\AutomationJson.obj $folder\AutomationIO.obj /link ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib"
+        & cmd.exe /d /c $testCompile | Out-Host
+        if ($LASTEXITCODE) { throw "Packet test build failed ($LASTEXITCODE)" }
+        & (Join-Path $build 'packet-tests.exe') | Out-Host
+        if ($LASTEXITCODE) { throw "Packet tests failed ($LASTEXITCODE)" }
+    }
 } finally { Pop-Location }
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'companion.json') -Encoding utf8 -Raw | ConvertFrom-Json
 $manifest.config.socksPort = $SocksPort
