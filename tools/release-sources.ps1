@@ -216,6 +216,7 @@ $files = @(
     'tests/chatroute-loopback.h'
     'tests/chatroute-packets.cpp'
     'tests/chatroute-rtc.h'
+    'tests/chatroute-stress.h'
     'tests/chatroute-tests.h'
     'tests/notice-catalog.h'
     'tests/notice-perf.cpp'

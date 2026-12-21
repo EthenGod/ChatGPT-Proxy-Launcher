@@ -2,6 +2,19 @@
 // Synthetic TLS over IPv4/IPv6 loopback. No driver, external peers or elevation.
 namespace {
 using namespace route::relay;
+bool timeout(SOCKET s){
+    DWORD ms=3500;
+    return !setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms)) &&
+           !setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
+}
+bool transfer(SOCKET s,char* data,int length,bool write){
+    while(length && !ending){
+        int n=write?send(s,data,length,0):recv(s,data,length,0);
+        if(n<=0)return false;
+        length-=n;data+=n;
+    }
+    return length==0;
+}
 void ExpectBytes(SOCKET socket, const std::string& expected) {
     std::string bytes(expected.size(), '\0');
     CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), false));
@@ -33,7 +46,9 @@ void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
     proxyPort = address.sin_port;
     const auto hello = Record(Message(Name(host)));
     route::Counts counts{};
-    std::thread worker([&] { forwardTls(client, counts); shutdown(client, SD_BOTH); });
+    automation::Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    CHECK(cancel);
+    std::thread worker([&] { forwardTls(client, counts, cancel.value); shutdown(client, SD_BOTH); });
     SendBytes(app, hello);
     WSAPOLLFD fd{proxy, POLLRDNORM, 0};
     if (host == "other.invalid") {
@@ -65,6 +80,13 @@ void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
     SendBytes(upstream, "again"s);
     ExpectBytes(app, "again"s);
     shutdown(app, SD_SEND);
+    char fin;
+    CHECK(recv(upstream,&fin,1,0)==0);
+    const std::string tail(65536,'f');
+    SendBytes(upstream,tail);
+    CHECK(!shutdown(upstream, SD_SEND));
+    ExpectBytes(app,tail);
+    CHECK(recv(app,&fin,1,0)==0);
     worker.join();
     CHECK(counts.accepted==1 && !counts.rejected && counts.upstream==1 && counts.response==1);
 }

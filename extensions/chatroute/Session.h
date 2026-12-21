@@ -22,7 +22,16 @@ inline bool InSession(DWORD pid) {
 struct Counts {
     volatile LONG ipv4, ipv6, accepted, rejected, upstream, response, skipped;
 };
-inline void Count(volatile LONG& n) { InterlockedIncrement(&n); }
+// Preserve the existing session layout. Never print a negative total on a
+// long-running, high-rate stream.
+inline void Count(volatile LONG& n) {
+    LONG old=n;
+    while(old<LONG_MAX) {
+        const LONG seen=InterlockedCompareExchange(&n,old+1,old);
+        if(seen==old)return;
+        old=seen;
+    }
+}
 struct RtcCounts {
     volatile LONG selected, associated, sent, received, failed;
 };
@@ -43,7 +52,12 @@ struct Session {
 enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed, HostLost };
 inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }
 inline void Set(Session& s, State state) { InterlockedExchange(&s.state,state); }
-inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,GetTickCount64()); }
+// Do not mistake a sleeping machine for a hung worker after resume.
+inline ULONGLONG ActiveMillis() {
+    ULONGLONG ticks{};
+    return QueryUnbiasedInterruptTime(&ticks) ? ticks/10000 : GetTickCount64();
+}
+inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,ActiveMillis()); }
 int Serve(Session& session, HANDLE owner, USHORT port);
 bool LibraryAvailable();
 }

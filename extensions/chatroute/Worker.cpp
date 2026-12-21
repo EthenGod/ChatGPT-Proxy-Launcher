@@ -45,11 +45,6 @@ template<UINT capacity> struct PacketBuffer {
         ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
         api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
     }
-    bool read(HANDLE h){
-        if(!api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
-        parse();
-        return true;
-    }
     void reflect(USHORT proxy){
         if(tcp->DstPort==htons(443))tcp->DstPort=proxy;
         else tcp->SrcPort=htons(443);
@@ -58,11 +53,27 @@ template<UINT capacity> struct PacketBuffer {
         addr.Outbound=FALSE;
         api.HelperCalcChecksums(raw,n,&addr,0);
     }
-    void sendTo(HANDLE h){
-        if(!api.Send(h,raw,n,nullptr,&addr))ending=true;
+    bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
+};
+struct Packet : PacketBuffer<65536> {
+    std::atomic_bool abortRead{false};
+    bool read(HANDLE h){
+        if(abortRead || !api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
+        parse();
+        return true;
+    }
+    void joinReader(HANDLE channel,std::thread& reader){
+        // Normal shutdown drains queued packets. On failure refuse new reads
+        // and cover cancellation racing with submission. This handle belongs
+        // to this reader alone. Keep it and the packet alive until the join.
+        if(!api.Shutdown(channel,WINDIVERT_SHUTDOWN_RECV)){
+            abortRead=true;
+            do { CancelIoEx(channel,nullptr); }
+            while(WaitForSingleObject(reader.native_handle(),250)==WAIT_TIMEOUT);
+        }
+        reader.join();
     }
 };
-using Packet = PacketBuffer<65536>;
 } // namespace route::relay
 #include "Rtc.h"
 namespace route::relay {
@@ -72,36 +83,44 @@ struct Flow {
     HANDLE channel{INVALID_HANDLE_VALUE};
     Endpoint local{},peer{};
     Net listener;
+    automation::Handle cancel;
+    void stop(){if(cancel)SetEvent(cancel.value);}
     void finish(){
         if(worker.joinable())worker.join();
+        cancel.Reset();
         if(channel!=INVALID_HANDLE_VALUE){api.Close(channel);channel=INVALID_HANDLE_VALUE;}
         if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
     }
     void forward(Packet& packet){
         while(packet.read(channel)){
             if((packet.ip || packet.ip6) && packet.tcp)packet.reflect(portOf(local));
-            packet.sendTo(channel);
+            if(!packet.sendTo(channel))break;
         }
+        stop();
     }
     void waitClient(Counts& counts){
-        ULONGLONG deadline=GetTickCount64()+5500;
-        while(!ending && GetTickCount64()<deadline){
-            fd_set reads;FD_ZERO(&reads);FD_SET(listener.s,&reads);
-            timeval tv{0,200000};
-            int rc=select(0,&reads,nullptr,nullptr,&tv);
-            if(rc<0)break;
-            if(!rc)continue;
+        const auto deadline=GetTickCount64()+5500;
+        u_long nonblocking=1;
+        if(ioctlsocket(listener,FIONBIO,&nonblocking))return;
+        const TcpIo io{cancel.value};
+        while(io.wait(listener,POLLRDNORM,deadline)){
             Endpoint remote{};int len=sizeof(remote);
             Net client(accept(listener,reinterpret_cast<sockaddr*>(&remote),&len));
-            if(client.s==INVALID_SOCKET || !samePeer(remote,peer))continue;
+            if(client.s==INVALID_SOCKET){
+                if(WSAGetLastError()==WSAEWOULDBLOCK)continue;
+                return;
+            }
+            if(!samePeer(remote,peer))continue;
             closesocket(listener.s);listener.s=INVALID_SOCKET;
-            forwardTls(client,counts);break;
+            forwardTls(client,counts,cancel.value);break;
         }
     }
     bool start(Packet& pkt,Counts& counts){
         finish();
         std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
         if(!packet)return false;
+        cancel.Reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        if(!cancel)return false;
         const char* family=pkt.ip6?"ipv6":"ip";
         local=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->SrcAddr,0) : endpoint(AF_INET,&pkt.ip->SrcAddr,0);
         peer=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->DstAddr,pkt.tcp->SrcPort)
@@ -123,11 +142,11 @@ struct Flow {
             worker=std::thread([this, &counts, packet=std::move(packet)]{
                 try{
                     std::thread io(&Flow::forward,this,std::ref(*packet));
-                    try { waitClient(counts); } catch(...) { ending=true; }
-                    Sleep(120);
-                    api.Shutdown(channel,WINDIVERT_SHUTDOWN_RECV);
-                    io.join();
-                }catch(...){ending=true;}
+                    try { waitClient(counts); } catch(...) { stop(); }
+                    // Allow the final FIN to pass unless shutdown was requested.
+                    WaitForSingleObject(cancel.value,120);
+                    packet->joinReader(channel,io);
+                }catch(...){Count(counts.skipped);}
                 api.Close(channel);channel=INVALID_HANDLE_VALUE;
                 if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
                 done=true;
@@ -140,6 +159,7 @@ struct Flow {
 void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
+    unsigned sendFailures=0;
     while(packet.read(h)){
         bool consumed=false;
         try{
@@ -184,12 +204,18 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 }
             }
         }catch(...){ending=true;}
-        if(!consumed)packet.sendTo(h);
+        if(!consumed){
+            // A single route can disappear. If the shared channel itself
+            // cannot return traffic, stop capturing other programs' packets.
+            if(packet.sendTo(h))sendFailures=0;
+            else if(GetLastError()==ERROR_INVALID_HANDLE || ++sendFailures>=3)break;
+        }
         for(auto& f:flows)if(f.done)f.finish();
         if(rtcPort || quicPort)for(auto& f:streams)if(f.done)f.finish();
     }
     ending=true;
     if(rtcPort || quicPort) stopUdp();
+    for(auto& f:flows)f.stop();
     for(auto& f:streams)f.finish();
     for(auto& f:flows)f.finish();
 }
@@ -251,8 +277,7 @@ int Serve(Session& session,HANDLE owner,USHORT port){
             Pulse(session);
         Set(session,Closing);
         ending=true;
-        api.Shutdown(h,WINDIVERT_SHUTDOWN_RECV);
-        monitor.join();
+        packet->joinReader(h,monitor);
     } catch(...) {
         Set(session,DriverFailed);
         api.Close(h);

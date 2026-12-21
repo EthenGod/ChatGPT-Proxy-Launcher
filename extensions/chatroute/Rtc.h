@@ -207,7 +207,11 @@ struct RtcFlow {
                 WSANETWORKEVENTS ev{};
                 if (WSAEnumNetworkEvents(proxy.data,data.h,&ev) || (ev.lNetworkEvents&FD_CLOSE)) return false;
                 const int n=recv(proxy.data,reinterpret_cast<char*>(wire),static_cast<int>(rtcMax)+peer.length,0);
-                if (n<0 && WSAGetLastError()!=WSAEWOULDBLOCK) return false;
+                if (n<0) {
+                    const int error=WSAGetLastError();
+                    // A truncated datagram is discarded. Do not tear down the association.
+                    if (error!=WSAEWOULDBLOCK && error!=WSAEMSGSIZE) return false;
+                }
                 const auto size=peer.reply(wire,n,reply,addr);
                 if (size) {
                     if (!owned()) return true;
@@ -219,10 +223,7 @@ struct RtcFlow {
             // A busy relay must not starve the lower-priority outbound event.
             if (wake==WAIT_OBJECT_0+4 || WaitForSingleObject(read.event.h,0)==WAIT_OBJECT_0) {
                 if (!read.finish()) return false;
-                if (!owned()) {
-                    packet.sendTo(channel);
-                    return true;
-                }
+                if (!owned()) return packet.sendTo(channel);
                 if (!peer.sendPacket(proxy.data,packet)) return false;
                 Count(counts.sent);
                 deadline=GetTickCount64()+idleMs;

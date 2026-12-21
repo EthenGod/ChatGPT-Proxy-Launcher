@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Real TCP sockets on loopback. Neither WinDivert nor a user proxy is involved.
+#include <psapi.h>
+#include <chrono>
+namespace {
+using Clock = std::chrono::steady_clock;
+struct Snapshot {
+    DWORD handles{};
+    PROCESS_MEMORY_COUNTERS_EX mem{};
+    ULONG64 cycles{};
+    Snapshot() {
+        const auto process=GetCurrentProcess();
+        CHECK(GetProcessHandleCount(process,&handles));
+        CHECK(GetProcessMemoryInfo(process,reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),sizeof(mem)));
+        CHECK(QueryProcessCycleTime(process,&cycles));
+    }
+    void print(const char* phase) const {
+        printf("%s handles=%lu privateKiB=%zu workingKiB=%zu\n",phase,handles,
+            mem.PrivateUsage/1024,mem.WorkingSetSize/1024);
+    }
+};
+struct TcpPair {
+    Net app,server,client;
+    route::Counts counts{};
+    automation::Handle cancel{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    std::thread thread;
+    void open(SOCKET proxy,bool v6,bool stall=false) {
+        Net listener;
+        IN_ADDR v4{}; v4.s_addr=htonl(INADDR_LOOPBACK);
+        Endpoint local=v6 ? endpoint(AF_INET6,&in6addr_loopback,0) : endpoint(AF_INET,&v4,0);
+        CHECK(listenAt(listener,local));
+        app.s=socket(local.si_family,SOCK_STREAM,0);
+        CHECK(timeout(app) && !connect(app,reinterpret_cast<sockaddr*>(&local),
+              v6?sizeof(sockaddr_in6):sizeof(sockaddr_in)));
+        client.s=accept(listener,nullptr,nullptr);
+        CHECK(client.s!=INVALID_SOCKET && cancel);
+        thread=std::thread([this]{forwardTls(client,counts,cancel.value);shutdown(client,SD_BOTH);});
+        auto hello=Record(Message(Name("chatgpt.com")));
+        SendBytes(app,hello);
+        WSAPOLLFD fd{proxy,POLLRDNORM,0};
+        CHECK(WSAPoll(&fd,1,4000)==1);
+        server.s=accept(proxy,nullptr,nullptr);
+        CHECK(timeout(server));
+        ExpectBytes(server,"\5\1\0"s);
+        if(stall)return;
+        SendBytes(server,"\5\0"s);
+        ExpectBytes(server,"\5\1\0\3"s+Field("chatgpt.com",1)+"\1\xbb"s);
+        SendBytes(server,"\5\0\0\1\x7f\0\0\1\0\1"s);
+        ExpectBytes(server,hello);
+    }
+    void join(DWORD limit=2000) {
+        CHECK(WaitForSingleObject(thread.native_handle(),limit)==WAIT_OBJECT_0);
+        thread.join();
+    }
+    void exchange(const std::string& data) {
+        SendBytes(app,data);
+        ExpectBytes(server,data);
+        SendBytes(server,data);
+        ExpectBytes(app,data);
+    }
+    void close() {
+        shutdown(app,SD_SEND);
+        shutdown(server,SD_SEND);
+        join();
+        CHECK(counts.accepted==1 && counts.upstream==1 && counts.response==1 && !counts.rejected);
+    }
+};
+void TestGroup(SOCKET proxy,bool measure) {
+    TcpPair flows[16];
+    const std::string data(16384,'q');
+    for(size_t i=0;i<std::size(flows);++i) {
+        flows[i].open(proxy,i%2!=0);
+        flows[i].exchange(data);
+    }
+    if(measure) {
+        Sleep(1500);
+        Snapshot idle;
+        idle.print("idle");
+        Sleep(5000);
+        const auto quiet=Snapshot().cycles-idle.cycles;
+        const auto start=Clock::now();
+        const auto active=Snapshot().cycles;
+        for(int n=0;n<64;++n) for(auto& f:flows)f.exchange(data);
+        const auto cycles=Snapshot().cycles-active;
+        const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        printf("idle5s_cycles=%llu duplex32MiB_cycles=%llu elapsed_ms=%.2f\n",quiet,cycles,ms);
+    }
+    for(auto& f:flows)f.close();
+}
+void FailureCases(SOCKET proxy) {
+    {
+        TcpPair f;
+        f.open(proxy,false,true);
+        // Partial SOCKS replies must not buy the peer another full timeout.
+        SendBytes(f.server,"\5\0"s);
+        ExpectBytes(f.server,"\5\1\0\3"s+Field("chatgpt.com",1)+"\1\xbb"s);
+        SendBytes(f.server,"\5\0\0\3\x20"s);
+        Sleep(1600);
+        SendBytes(f.server,"a"s);
+        f.join(3000);
+        CHECK(!f.counts.upstream);
+    }
+    {
+        TcpPair f;
+        f.open(proxy,true,true);
+        CHECK(SetEvent(f.cancel.value));
+        f.join();
+        CHECK(!f.counts.upstream);
+    }
+    {
+        TcpPair f;
+        f.open(proxy,false);
+        linger rst{1,0};
+        CHECK(!setsockopt(f.server,SOL_SOCKET,SO_LINGER,reinterpret_cast<char*>(&rst),sizeof(rst)));
+        CHECK(!closesocket(f.server.s));
+        f.server.s=INVALID_SOCKET;
+        f.join();
+    }
+    {
+        TcpPair f;
+        f.open(proxy,false);
+        u_long enabled=1;
+        CHECK(!ioctlsocket(f.app,FIONBIO,&enabled));
+        std::string blob(65536,'p');
+        for(int i=0;i<256;++i){
+            const int n=send(f.app,blob.data(),static_cast<int>(blob.size()),0);
+            if(n<0){CHECK(WSAGetLastError()==WSAEWOULDBLOCK);break;}
+        }
+        CHECK(SetEvent(f.cancel.value));
+        f.join();
+    }
+    {
+        TcpPair idle[16];
+        for(auto& f:idle)f.open(proxy,false);
+        Sleep(1200);
+        for(auto& f:idle)CHECK(SetEvent(f.cancel.value));
+        for(auto& f:idle)f.join();
+    }
+    puts("PASS partial SOCKS deadline, cancellation, proxy reset, stalled reader and idle stop");
+}
+int StressRelay(unsigned rounds,unsigned seconds=0) {
+    WSADATA data{};
+    CHECK(!WSAStartup(MAKEWORD(2,2),&data));
+    {
+        Net proxy;
+        sockaddr_in addr{};
+        addr.sin_family=AF_INET;
+        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        CHECK(listenHere(proxy,addr));
+        proxyPort=addr.sin_port;
+        TestGroup(proxy,false);
+        const Snapshot warm;
+        warm.print("warm");
+        if(rounds)FailureCases(proxy);
+        if(seconds) {
+            const auto until=Clock::now()+std::chrono::seconds(seconds);
+            // Keep sessions alive across repeated idle/active transitions. Recycle
+            // the group each minute so resources are checked after every teardown.
+            const std::string block(4096,'s');
+            while(Clock::now()<until) {
+                {
+                    TcpPair group[16];
+                    for(size_t i=0;i<std::size(group);++i)group[i].open(proxy,i%2!=0);
+                    for(int i=0;i<30;++i){
+                        for(auto& f:group)f.exchange(block);
+                        if(Clock::now()>=until)break;
+                        Sleep(2000);
+                    }
+                    for(auto& f:group)f.close();
+                }
+                const Snapshot sample;
+                sample.print("soak");fflush(stdout);
+                CHECK(sample.handles<=warm.handles+2 && sample.mem.PrivateUsage<=warm.mem.PrivateUsage+4*1024*1024);
+            }
+        } else if(!rounds) TestGroup(proxy,true);
+        for(unsigned i=0;i<rounds;++i) {
+            TestGroup(proxy,false);
+            if(i%16==15)Snapshot().print("batch");
+        }
+        const Snapshot end;
+        end.print("end");
+        CHECK(end.handles<=warm.handles+2);
+        CHECK(end.mem.PrivateUsage<=warm.mem.PrivateUsage+4*1024*1024);
+    }
+    WSACleanup();
+    if(seconds)printf("PASS ChatRoute %u seconds of loopback soak\n",seconds);
+    else printf("PASS ChatRoute %u groups of 16 IPv4/IPv6 relays\n",rounds?rounds:1);
+    return 0;
+}
+}

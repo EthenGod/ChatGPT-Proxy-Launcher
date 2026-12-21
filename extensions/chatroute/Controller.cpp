@@ -70,20 +70,19 @@ bool ChatOpen(Handle& process) {
 #ifdef CHATROUTE_FIXTURE
     return GetFileAttributesW(Env(L"ROUTE_TEST_HOST").c_str())!=INVALID_FILE_ATTRIBUTES && !process;
 #else
-    DWORD status=0;
-    if (process && GetExitCodeProcess(process.value,&status) && status==STILL_ACTIVE) return true;
+    if (process && WaitForSingleObject(process.value,0)==WAIT_TIMEOUT) return true;
     process.Reset();
     Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
     PROCESSENTRY32W entry{}; entry.dwSize=sizeof(entry);
     if (!snapshot || !Process32FirstW(snapshot.value,&entry)) return false;
     do {
         if (_wcsicmp(entry.szExeFile,L"ChatGPT.exe") || !InSession(entry.th32ProcessID)) continue;
-        Handle candidate(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ProcessID));
+        Handle candidate(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,entry.th32ProcessID));
         wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH]{};
         UINT32 n=ARRAYSIZE(family);
         if (candidate && GetPackageFamilyName(candidate.value,&n,family)==ERROR_SUCCESS &&
             !_wcsicmp(family,L"OpenAI.Codex_2p2nqsd0c76g0") && SameUser(candidate.value) &&
-            GetExitCodeProcess(candidate.value,&status) && status==STILL_ACTIVE) {
+            WaitForSingleObject(candidate.value,0)==WAIT_TIMEOUT) {
             std::swap(process.value,candidate.value);
             return true;
         }
@@ -141,7 +140,7 @@ PCWSTR UdpFailure(DWORD rtcPort,DWORD quicPort) {
 }
 bool Healthy(Session& s) {
     const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
-    return !Stopped(s) && s.state==Online && beat>0 && GetTickCount64()-static_cast<ULONGLONG>(beat)<2500;
+    return !Stopped(s) && s.state==Online && beat>0 && ActiveMillis()-static_cast<ULONGLONG>(beat)<2500;
 }
 #ifndef CHATROUTE_FIXTURE
 bool Elevated() {

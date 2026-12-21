@@ -61,8 +61,17 @@ int Request() {
 }
 
 #include "chatroute-loopback.h"
+#include "chatroute-stress.h"
 
 int main(int argc, char** argv) {
+    if (argc == 3 && View(argv[1]) == "--soak") {
+        const View arg(argv[2]);
+        if (arg.empty() || arg.size()>6 || arg.find_first_not_of("0123456789")!=View::npos) return 2;
+        const unsigned seconds=std::strtoul(argv[2],nullptr,10);
+        return seconds && seconds<=604800 ? StressRelay(0,seconds) : 2;
+    }
+    if (argc == 2 && View(argv[1]) == "--stress") return StressRelay(64);
+    if (argc == 2 && View(argv[1]) == "--bench-tcp") return StressRelay(0);
     if (argc == 2 && View(argv[1]) == "--loopback") return LoopbackTests();
     if (argc == 2 && View(argv[1]) == "--socks-request") return Request();
     if (argc != 1) return 2;

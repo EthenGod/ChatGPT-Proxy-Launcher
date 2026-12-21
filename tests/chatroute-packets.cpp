@@ -55,7 +55,109 @@ static bool CheckFamily(bool v6) {
     CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) && tcp->Checksum);
     return true;
 }
+static bool CheckOwnerRows() {
+    OwnerRows rows(8192,1024*1024);
+    DWORD need=1024*1024;
+    unsigned calls=0;
+    auto table=[&](BYTE* bytes,DWORD* size) -> DWORD {
+        ++calls;
+        if(*size<need){*size=need;return ERROR_INSUFFICIENT_BUFFER;}
+        DWORD n=(need-4)/16;
+        memcpy(bytes,&n,sizeof(n));
+        return NO_ERROR;
+    };
+    CHECK(rows.read(16,table) && rows.capacity==need && calls==2);
+    need=4096;
+    for(int i=0;i<32;++i)CHECK(rows.read(16,table));
+    CHECK(rows.capacity==1024*1024);
+    CHECK(rows.read(16,table) && rows.capacity==8192);
+    need=1024*1024+1;
+    CHECK(!rows.read(16,table) && rows.capacity==8192);
+    calls=0;
+    CHECK(!rows.read(16,[&](BYTE*,DWORD* size) -> DWORD {
+        ++calls; ++*size;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }) && calls==4);
+    CHECK(!rows.read(16,[](BYTE* bytes,DWORD*) -> DWORD {
+        memset(bytes,0xff,sizeof(DWORD));
+        return NO_ERROR;
+    }));
+    return true;
+}
+static bool CheckFailures() {
+    volatile LONG n=LONG_MAX-1;
+    route::Count(n);
+    route::Count(n);
+    CHECK(n==LONG_MAX);
+    route::Session session{};
+    route::Pulse(session);
+    CHECK(session.heartbeat>0 && static_cast<ULONGLONG>(session.heartbeat)<=route::ActiveMillis());
+
+    Flow failed,other;
+    failed.cancel.Reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    other.cancel.Reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    CHECK(failed.cancel && other.cancel);
+    auto packet=std::make_unique<Packet>();
+    const auto recv=api.Recv;
+    const auto send=api.Send;
+    api.Recv=[](HANDLE,void*,UINT,UINT*,WINDIVERT_ADDRESS*) -> BOOL {return FALSE;};
+    failed.forward(*packet);
+    CHECK(!ending && WaitForSingleObject(failed.cancel.value,0)==WAIT_OBJECT_0);
+    CHECK(ResetEvent(failed.cancel.value));
+    api.Recv=[](HANDLE,void*,UINT,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {*size=0; return TRUE;};
+    api.Send=[](HANDLE,const void*,UINT,UINT*,const WINDIVERT_ADDRESS*) -> BOOL {
+        SetLastError(ERROR_NETWORK_UNREACHABLE);
+        return FALSE;
+    };
+    failed.forward(*packet);
+    CHECK(!ending && WaitForSingleObject(failed.cancel.value,0)==WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(other.cancel.value,0)==WAIT_TIMEOUT);
+    static int attempts;
+    attempts=0;
+    api.Recv=[](HANDLE,void*,UINT,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {
+        *size=0;
+        return attempts<10;
+    };
+    api.Send=[](HANDLE,const void*,UINT,UINT*,const WINDIVERT_ADDRESS*) -> BOOL {
+        SetLastError(ERROR_NETWORK_UNREACHABLE);
+        return ++attempts==3;
+    };
+    watch(INVALID_HANDLE_VALUE,*packet,session,0,0);
+    api.Recv=recv;
+    api.Send=send;
+    CHECK(ending && attempts==6);
+    ending=false;
+    return true;
+}
 #include "chatroute-rtc.h"
+static bool CheckReaderStop() {
+    WSADATA ws{};
+    CHECK(!WSAStartup(MAKEWORD(2,2),&ws));
+    struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
+    Net input(socket(AF_INET,SOCK_DGRAM,0));
+    Endpoint address{};
+    CHECK(bindLocal(input,address));
+    Kernel signal(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    CHECK(signal.h);
+    auto packet=std::make_unique<Packet>();
+    HANDLE channel=reinterpret_cast<HANDLE>(input.s);
+    OVERLAPPED ov{};
+    ov.hEvent=signal.h;
+    DWORD size{};
+    CHECK(!ReadFile(channel,packet->raw,sizeof(packet->raw),&size,&ov) && GetLastError()==ERROR_IO_PENDING);
+    const auto shutdown=api.Shutdown;
+    api.Shutdown=[](HANDLE,WINDIVERT_SHUTDOWN) -> BOOL {return FALSE;};
+    DWORD result=0;
+    std::thread reader([&]{
+        if(WaitForSingleObject(signal.h,2000)!=WAIT_OBJECT_0)CancelIoEx(channel,&ov);
+        if(!GetOverlappedResult(channel,&ov,&size,TRUE))result=GetLastError();
+    });
+    auto begin=GetTickCount64();
+    packet->joinReader(channel,reader);
+    api.Shutdown=shutdown;
+    CHECK(GetTickCount64()-begin<1800 && result==ERROR_OPERATION_ABORTED && packet->abortRead);
+    return true;
+}
 int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!route::LibraryAvailable()) return 1;
@@ -82,7 +184,7 @@ int main(int argc,char** argv) {
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
-        !CheckLifetime()) return 1;
+        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckReaderStop()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

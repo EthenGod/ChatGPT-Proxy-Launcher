@@ -2,7 +2,7 @@
 #pragma once
 #include "Relay.h"
 #include <iphlpapi.h>
-#include <vector>
+#include <memory>
 
 namespace route::relay {
 using Endpoint = SOCKADDR_INET;
@@ -41,60 +41,82 @@ inline bool listenAt(Net& server, Endpoint& local) {
         !setsockopt(server,IPPROTO_IPV6,IPV6_V6ONLY,reinterpret_cast<char*>(&yes),sizeof(yes)) &&
         !bind(server,addr,len) && !getsockname(server,addr,&len) && !listen(server,2);
 }
+// Each worker owns its scratch space. A table can grow between Windows
+// calls. Never copy stale rows, cache PIDs or retain a one-off peak forever.
+struct OwnerRows {
+    const DWORD floor,limit;
+    DWORD capacity=0, small=0;
+    std::unique_ptr<BYTE[]> data;
+    OwnerRows(DWORD initial,DWORD maximum):floor(initial),limit(maximum){}
+    template<class Query> bool read(DWORD stride,Query query) {
+        DWORD next=capacity && small<32 ? capacity : floor;
+        for(int i=0;i<4;++i) {
+            if(next!=capacity) {
+                data.reset(new(std::nothrow) BYTE[next]);
+                capacity=data ? next : 0;
+                small=0;
+                if(!data)return false;
+            }
+            DWORD size=capacity;
+            const auto rc=query(data.get(),&size);
+            if(rc==NO_ERROR) {
+                // All four Windows tables start with dwNumEntries. The size
+                // argument alone need not reflect actual use on success.
+                DWORD count;
+                memcpy(&count,data.get(),sizeof(count));
+                if(count>(capacity-sizeof(count))/stride)return false;
+                small=capacity>floor*4 && count*stride<capacity/4 ? small+1 : 0;
+                return true;
+            }
+            if(rc!=ERROR_INSUFFICIENT_BUFFER || size<=capacity || size>limit)return false;
+            next=std::min(limit,size+4096);
+        }
+        return false;
+    }
+};
 inline DWORD tcpOwner(const Endpoint& from, const Endpoint& to) {
     if (from.si_family != to.si_family || (from.si_family != AF_INET && from.si_family != AF_INET6)) return 0;
-    thread_local std::vector<BYTE> rows(16384);
-    for (int attempt=0; attempt<4; ++attempt) {
-        DWORD size = static_cast<DWORD>(rows.size());
-        auto rc = GetExtendedTcpTable(rows.data(), &size, FALSE, from.si_family,
-                                      TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        if (rc == ERROR_INSUFFICIENT_BUFFER && size <= 16*1024*1024) {
-            rows.resize(size+4096);
-            continue;
+    thread_local OwnerRows rows(16384,16*1024*1024);
+    const auto stride=from.si_family==AF_INET6 ? sizeof(MIB_TCP6ROW_OWNER_PID) : sizeof(MIB_TCPROW_OWNER_PID);
+    if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
+        return GetExtendedTcpTable(data,size,FALSE,from.si_family,TCP_TABLE_OWNER_PID_CONNECTIONS,0);
+    }))return 0;
+    if (from.si_family == AF_INET6) {
+        const auto table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(rows.data.get());
+        for (DWORD k=0; k<table->dwNumEntries; ++k) {
+            const auto& t = table->table[k];
+            if (t.dwLocalPort == portOf(from) && t.dwRemotePort == portOf(to) &&
+                !t.dwLocalScopeId && !t.dwRemoteScopeId &&
+                !memcmp(t.ucLocalAddr, &from.Ipv6.sin6_addr, 16) &&
+                !memcmp(t.ucRemoteAddr, &to.Ipv6.sin6_addr, 16) &&
+                (t.dwState == MIB_TCP_STATE_SYN_SENT || t.dwState == MIB_TCP_STATE_ESTAB))
+                return t.dwOwningPid;
         }
-        if (rc != NO_ERROR) return 0;
-        if (from.si_family == AF_INET6) {
-            const auto table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(rows.data());
-            for (DWORD k=0; k<table->dwNumEntries; ++k) {
-                const auto& t = table->table[k];
-                if (t.dwLocalPort == portOf(from) && t.dwRemotePort == portOf(to) &&
-                    !t.dwLocalScopeId && !t.dwRemoteScopeId &&
-                    !memcmp(t.ucLocalAddr, &from.Ipv6.sin6_addr, 16) &&
-                    !memcmp(t.ucRemoteAddr, &to.Ipv6.sin6_addr, 16) &&
-                    (t.dwState == MIB_TCP_STATE_SYN_SENT || t.dwState == MIB_TCP_STATE_ESTAB))
-                    return t.dwOwningPid;
-            }
-        } else {
-            const auto table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(rows.data());
-            for (DWORD k=0; k<table->dwNumEntries; ++k) {
-                const auto& t = table->table[k];
-                if (t.dwLocalAddr == from.Ipv4.sin_addr.s_addr && t.dwRemoteAddr == to.Ipv4.sin_addr.s_addr &&
-                    t.dwLocalPort == portOf(from) && t.dwRemotePort == portOf(to) &&
-                    (t.dwState == MIB_TCP_STATE_SYN_SENT || t.dwState == MIB_TCP_STATE_ESTAB))
-                    return t.dwOwningPid;
-            }
+    } else {
+        const auto table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(rows.data.get());
+        for (DWORD k=0; k<table->dwNumEntries; ++k) {
+            const auto& t = table->table[k];
+            if (t.dwLocalAddr == from.Ipv4.sin_addr.s_addr && t.dwRemoteAddr == to.Ipv4.sin_addr.s_addr &&
+                t.dwLocalPort == portOf(from) && t.dwRemotePort == portOf(to) &&
+                (t.dwState == MIB_TCP_STATE_SYN_SENT || t.dwState == MIB_TCP_STATE_ESTAB))
+                return t.dwOwningPid;
         }
-        break;
     }
     return 0;
 }
 // UDP has no remote tuple in the Windows table. Refuse shared ports, even
 // with a wildcard binding. Look up every send and reply to catch port reuse.
 inline DWORD udpOwner(const Endpoint& local) {
-    thread_local std::vector<BYTE> rows(8192);
+    thread_local OwnerRows rows(8192,1024*1024);
     DWORD owner=0;
     for (const auto family : {AF_INET,AF_INET6}) {
         if (local.si_family==AF_INET6 && family==AF_INET) continue;
-        DWORD n=static_cast<DWORD>(rows.size());
-        auto rc=GetExtendedUdpTable(rows.data(),&n,FALSE,family,UDP_TABLE_OWNER_PID,0);
-        if (rc==ERROR_INSUFFICIENT_BUFFER && n<=1024*1024) {
-            rows.resize(n+4096);
-            n=static_cast<DWORD>(rows.size());
-            rc=GetExtendedUdpTable(rows.data(),&n,FALSE,family,UDP_TABLE_OWNER_PID,0);
-        }
-        if (rc!=NO_ERROR) return 0;
+        const auto stride=family==AF_INET ? sizeof(MIB_UDPROW_OWNER_PID) : sizeof(MIB_UDP6ROW_OWNER_PID);
+        if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
+            return GetExtendedUdpTable(data,size,FALSE,family,UDP_TABLE_OWNER_PID,0);
+        }))return 0;
         if (family==AF_INET) {
-            auto t=reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(rows.data());
+            auto t=reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(rows.data.get());
             for (DWORD i=0;i<t->dwNumEntries;++i) {
                 const auto& row=t->table[i];
                 if (row.dwLocalPort!=portOf(local) ||
@@ -103,7 +125,7 @@ inline DWORD udpOwner(const Endpoint& local) {
                 owner=row.dwOwningPid;
             }
         } else {
-            auto t=reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(rows.data());
+            auto t=reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(rows.data.get());
             for (DWORD i=0;i<t->dwNumEntries;++i) {
                 const auto& row=t->table[i];
                 if (row.dwLocalPort!=portOf(local)) continue;
