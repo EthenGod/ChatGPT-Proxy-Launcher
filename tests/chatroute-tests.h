@@ -36,6 +36,12 @@ struct Loopback {
                         if(mode==5) target[3]=3; // never look up an unsolicited hostname
                         send(s,target,4,0);
                         send(s,target+4,6,0);
+                        // Keep a successful UDP association alive until the probe
+                        // closes its TCP control socket. The receive timeout is bounded.
+                        if (mode==1 || mode==4) {
+                            char tail{};
+                            recv(s,&tail,1,0);
+                        }
                     }
                 }
                 closesocket(s);
