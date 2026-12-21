@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.ethengod.chatroute",
+  "name": "ChatRoute",
+  "version": "0.1.0",
+  "requires": ["ready-file-v1"],
+  "entry": {
+    "runtime": "exe",
+    "path": "ChatRoute.exe",
+    "workingDirectory": ".",
+    "arguments": ["--chain"],
+    "window": "hidden"
+  },
+  "dependsOn": [],
+  "readiness": { "mode": "signal", "timeoutMs": 30000 },
+  "retry": { "maxAttempts": 1, "safe": false },
+  "config": { "socksPort": 1080, "requestElevation": false }
+}
