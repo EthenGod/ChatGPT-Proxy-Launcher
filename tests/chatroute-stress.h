@@ -87,6 +87,47 @@ void TestGroup(SOCKET proxy,bool measure) {
     }
     for(auto& f:flows)f.close();
 }
+// Start timing only after the proxy received the SOCKS greeting. It never
+// answers, so the worker is waiting for input when cancellation arrives.
+void MeasureCancel(SOCKET proxy) {
+    std::array<double,21> times{};
+    for (auto& time:times) {
+        TcpPair f;
+        f.open(proxy,false,true);
+        Sleep(20);
+        const auto start=Clock::now();
+        CHECK(SetEvent(f.cancel.value));
+        f.join();
+        time=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        CHECK(!f.counts.upstream);
+    }
+    std::sort(times.begin(),times.end());
+    printf("cancel_us=%.1f p95_us=%.1f max_us=%.1f samples=21\n",times[10],times[19],times[20]);
+}
+void MeasureStream(SOCKET proxy) {
+    TcpPair f;
+    f.open(proxy,false);
+    std::string block(65536,'s');
+    f.exchange(block);
+    const auto start=Clock::now();
+    const auto cycles=Snapshot().cycles;
+    std::thread writer([&]{
+        for(int i=0;i<1024;++i) CHECK(transfer(f.app,block.data(),65536,true));
+        CHECK(!shutdown(f.app,SD_SEND));
+    });
+    std::string copy(block.size(),' ');
+    for(int i=0;i<1024;++i) {
+        CHECK(transfer(f.server,copy.data(),65536,false));
+        CHECK(copy==block);
+    }
+    writer.join();
+    char end;
+    CHECK(!recv(f.server,&end,1,0));
+    printf("stream64MiB_cycles=%llu elapsed_ms=%.2f\n",Snapshot().cycles-cycles,
+        std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+    CHECK(!shutdown(f.server,SD_SEND));
+    f.join();
+}
 void FailureCases(SOCKET proxy) {
     {
         TcpPair f;
@@ -138,7 +179,7 @@ void FailureCases(SOCKET proxy) {
     }
     puts("PASS partial SOCKS deadline, cancellation, proxy reset, stalled reader and idle stop");
 }
-int StressRelay(unsigned rounds,unsigned seconds=0) {
+int StressRelay(unsigned rounds,unsigned seconds=0,bool detail=false) {
     WSADATA data{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&data));
     {
@@ -172,6 +213,9 @@ int StressRelay(unsigned rounds,unsigned seconds=0) {
                 sample.print("soak");fflush(stdout);
                 CHECK(sample.handles<=warm.handles+2 && sample.mem.PrivateUsage<=warm.mem.PrivateUsage+4*1024*1024);
             }
+        } else if(detail) {
+            MeasureCancel(proxy);
+            MeasureStream(proxy);
         } else if(!rounds) TestGroup(proxy,true);
         for(unsigned i=0;i<rounds;++i) {
             TestGroup(proxy,false);

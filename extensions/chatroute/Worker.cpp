@@ -45,13 +45,24 @@ template<UINT capacity> struct PacketBuffer {
         ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
         api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
     }
-    void reflect(USHORT proxy){
-        if(tcp->DstPort==htons(443))tcp->DstPort=proxy;
-        else tcp->SrcPort=htons(443);
+    bool reflect(USHORT proxy){
+        const bool request=tcp->DstPort==htons(443);
+        auto& port=request ? tcp->DstPort : tcp->SrcPort;
+        const auto before=port;
+        port=request ? proxy : htons(443);
         if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
         else std::swap(ip->SrcAddr,ip->DstAddr);
         addr.Outbound=FALSE;
-        api.HelperCalcChecksums(raw,n,&addr,0);
+        // Address swaps preserve both sums. For an already checked, plain
+        // packet only the port changes. Offloaded checksums need the SDK.
+        if(!addr.TCPChecksum || (ip6 ? ip6->NextHdr!=IPPROTO_TCP :
+            !addr.IPChecksum || ip->HdrLength!=5 || (ntohs(ip->FragOff0)&0x3fff)))
+            return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
+        // RFC 1624 eq. 3. All three words use the same network byte order.
+        UINT sum=(tcp->Checksum ^ 0xffffu)+(before ^ 0xffffu)+port;
+        sum=(sum&0xffffu)+(sum>>16);
+        tcp->Checksum=static_cast<USHORT>(~(sum+(sum>>16)));
+        return true;
     }
     bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
 };
@@ -93,7 +104,7 @@ struct Flow {
     }
     void forward(Packet& packet){
         while(packet.read(channel)){
-            if((packet.ip || packet.ip6) && packet.tcp)packet.reflect(portOf(local));
+            if((packet.ip || packet.ip6) && packet.tcp && !packet.reflect(portOf(local)))break;
             if(!packet.sendTo(channel))break;
         }
         stop();
@@ -115,7 +126,7 @@ struct Flow {
             forwardTls(client,counts,cancel.value);break;
         }
     }
-    bool start(Packet& pkt,Counts& counts){
+    bool start(const Packet& pkt,Counts& counts){
         finish();
         std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
         if(!packet)return false;
@@ -152,7 +163,6 @@ struct Flow {
                 done=true;
             });
         }catch(...){done=true;finish();return false;}
-        pkt.reflect(portOf(local));
         return true;
     }
 };
@@ -175,6 +185,12 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                     auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
                     // Never redirect a connection without a functioning exact-tuple handler.
                     if(slot==flows.end() || !slot->start(packet,counts)) Count(counts.skipped);
+                    else if(!packet.reflect(portOf(slot->local))){
+                        // The rewritten SYN must not be sent with a bad checksum.
+                        consumed=true;
+                        slot->stop();
+                        Count(counts.skipped);
+                    }
                 }
             } else if(!ending && (rtcPort || quicPort) && packet.udp) {
                 Endpoint from{},to{};
