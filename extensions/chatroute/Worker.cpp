@@ -4,6 +4,7 @@
 #include "Session.h"
 #include "../../src/AutomationIO.h"
 #include <windivert.h>
+#include <emmintrin.h>
 
 namespace route::relay {
 
@@ -36,14 +37,79 @@ struct Api {
     }
 } api;
 #undef API
+
+// x64, at most 65536 bytes. PMADDWD sums pairs of signed words.
+// Flip the sign bit and compensate once for the 32768 bias per word.
+inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
+    if(length>=16) {
+        const auto bias=_mm_set1_epi16(SHRT_MIN),ones=_mm_set1_epi16(1);
+        auto lanes=_mm_setzero_si128();
+        sum+=(length&~15u)*16384u;
+        auto pairs=[&](const BYTE* p) {
+            const auto block=_mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            return _mm_madd_epi16(_mm_xor_si128(block,bias),ones);
+        };
+        while(length>=64) {
+            const auto a=_mm_add_epi32(pairs(bytes),pairs(bytes+16));
+            const auto b=_mm_add_epi32(pairs(bytes+32),pairs(bytes+48));
+            lanes=_mm_add_epi32(lanes,_mm_add_epi32(a,b));
+            bytes+=64;
+            length-=64;
+        }
+        while(length>=16) {
+            lanes=_mm_add_epi32(lanes,pairs(bytes));
+            bytes+=16;
+            length-=16;
+        }
+        lanes=_mm_add_epi32(lanes,_mm_srli_si128(lanes,8));
+        sum+=_mm_cvtsi128_si32(_mm_add_epi32(lanes,_mm_srli_si128(lanes,4)));
+    }
+    while(length>=2) {
+        USHORT word;
+        memcpy(&word,bytes,2);
+        sum+=word;
+        bytes+=2;
+        length-=2;
+    }
+    if(length)sum+=*bytes;
+    sum=(sum&0xffffu)+(sum>>16);
+    return static_cast<USHORT>(~(sum+(sum>>16)));
+}
+// On a plain IP packet the two addresses immediately precede the segment.
+// Include them directly without materializing or copying a pseudo-header.
+inline USHORT transportSum(BYTE* packet,UINT n,bool v6,USHORT protocol) {
+    const UINT start=v6?8:12;
+    return checksum(packet+start,n-start,htons(protocol)+htons(static_cast<USHORT>(n-(v6?40:20))));
+}
 template<UINT capacity> struct PacketBuffer {
     unsigned char raw[capacity]; UINT n{};
     WINDIVERT_ADDRESS addr{};
     PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
     PWINDIVERT_UDPHDR udp{};
+    bool plain=false;
+    bool plainTcp() {
+        if(n<40 || n>capacity)return false;
+        UINT header;
+        if(raw[0]==0x45 && raw[9]==IPPROTO_TCP) {
+            const auto v4=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
+            if(ntohs(v4->Length)!=n || (ntohs(v4->FragOff0)&0x3fff))return false;
+            header=20;
+        }else if((raw[0]>>4)==6 && raw[6]==IPPROTO_TCP && n>=60) {
+            if(ntohs(reinterpret_cast<PWINDIVERT_IPV6HDR>(raw)->Length)+40u!=n)return false;
+            header=40;
+        }else return false;
+        const auto segment=reinterpret_cast<PWINDIVERT_TCPHDR>(raw+header);
+        if(segment->HdrLength<5 || header+segment->HdrLength*4u>n)return false;
+        if(header==20)ip=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
+        else ip6=reinterpret_cast<PWINDIVERT_IPV6HDR>(raw);
+        tcp=segment;
+        return true;
+    }
     void parse() {
         ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
-        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
+        plain=plainTcp();
+        if(!plain && n<=capacity)
+            api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
     }
     bool reflect(USHORT proxy){
         const bool request=tcp->DstPort==htons(443);
@@ -53,11 +119,19 @@ template<UINT capacity> struct PacketBuffer {
         if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
         else std::swap(ip->SrcAddr,ip->DstAddr);
         addr.Outbound=FALSE;
-        // Address swaps preserve both sums. For an already checked, plain
-        // packet only the port changes. Offloaded checksums need the SDK.
-        if(!addr.TCPChecksum || (ip6 ? ip6->NextHdr!=IPPROTO_TCP :
-            !addr.IPChecksum || ip->HdrLength!=5 || (ntohs(ip->FragOff0)&0x3fff)))
-            return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
+        // Only ordinary, complete packets have a contiguous pseudo-header.
+        if(!plain)return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
+        if(ip && !addr.IPChecksum) {
+            ip->Checksum=0;
+            ip->Checksum=checksum(raw,20);
+            addr.IPChecksum=TRUE;
+        }
+        if(!addr.TCPChecksum) {
+            tcp->Checksum=0;
+            tcp->Checksum=transportSum(raw,n,ip6!=nullptr,IPPROTO_TCP);
+            addr.TCPChecksum=TRUE;
+            return true;
+        }
         // RFC 1624 eq. 3. All three words use the same network byte order.
         UINT sum=(tcp->Checksum ^ 0xffffu)+(before ^ 0xffffu)+port;
         sum=(sum&0xffffu)+(sum>>16);

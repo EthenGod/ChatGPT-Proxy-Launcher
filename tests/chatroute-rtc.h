@@ -3,7 +3,7 @@
 // Never open a WinDivert handle.
 namespace {
 constexpr BYTE binding[20]={0,1,0,0,0x21,0x12,0xa4,0x42,1,2,3,4,5,6,7,8,9,10,11,12};
-bool CheckRtcFamily(bool v6) {
+bool CheckRtcFamily(bool v6,bool measure=false) {
     const int family=v6?AF_INET6:AF_INET;
     BYTE source[16]{},dest[16]{};
     CHECK(inet_pton(family,v6?"2001:db8::1":"192.0.2.1",source)==1);
@@ -101,6 +101,43 @@ bool CheckRtcFamily(bool v6) {
     p.addr.Outbound=TRUE;
     p.parse();
     CHECK(datagram(p,a,b) && samePeer(a,app) && samePeer(b,peer));
+    // Check all accepted lengths with the in-place layout used by the relay.
+    const UINT header=v6?40:20;
+    auto payload=p.raw+header+8;
+    auto frame=payload-remote.length;
+    memcpy(frame,remote.prefix,remote.length);
+    memset(payload,0,2);
+    CHECK(remote.reply(frame,remote.length+2,p.raw,p.addr)==header+10);
+    const auto complement=p.udp->Checksum;
+    memcpy(frame,remote.prefix,remote.length);
+    memcpy(payload,&complement,2);
+    CHECK(remote.reply(frame,remote.length+2,p.raw,p.addr)==header+10 && p.udp->Checksum==0xffff);
+    for(UINT size=1;size<=rtcMax;++size) {
+        memcpy(frame,remote.prefix,remote.length);
+        payload[size-1]=static_cast<BYTE>(size*37+3);
+        const auto total=remote.reply(frame,remote.length+size,p.raw,p.addr);
+        CHECK(total==header+8+size && p.addr.UDPChecksum && p.udp->Checksum);
+        const auto udp=p.udp->Checksum;
+        const auto ip=v6 ? 0 : p.ip->Checksum;
+        CHECK(api.HelperCalcChecksums(p.raw,total,&p.addr,0) && p.udp->Checksum==udp &&
+              (v6 || (p.addr.IPChecksum && p.ip->Checksum==ip)));
+    }
+    if(measure) {
+        using Clock=std::chrono::steady_clock;
+        for(int size : {80,1200,8192}) {
+            unsigned total=0;
+            const int loops=100000;
+            const auto start=Clock::now();
+            for(int i=0;i<loops;++i) {
+                memcpy(frame,remote.prefix,remote.length);
+                payload[0]=static_cast<BYTE>(i);
+                total+=remote.reply(frame,remote.length+size,p.raw,p.addr);
+                total+=p.udp->Checksum;
+            }
+            const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count()/loops;
+            printf("udp_reply IPv%d size=%d ns=%.2f check=%u\n",v6?6:4,size,ns,total);
+        }
+    }
     return true;
 }
 bool CheckLifetime() {

@@ -45,19 +45,67 @@ static bool CheckFamily(bool v6,bool measure=false) {
     memcpy(dest,remote,width);
     CHECK(api.HelperParsePacket(p.raw,p.n,&p.ip,&p.ip6,nullptr,nullptr,nullptr,&p.tcp,nullptr,nullptr,nullptr,nullptr,nullptr));
     CHECK(p.tcp==tcp && (v6 ? p.ip6 && !p.ip : p.ip && !p.ip6));
-    p.reflect(htons(55000));
+    // Never use the ordinary-header path for truncated headers, fragments,
+    // mismatching IP lengths, option headers or IPv6 extension chains.
+    const auto original=p.n;
+    for(UINT i=0;i<original;++i) {
+        p.n=i;
+        p.parse();
+        CHECK(!p.plain);
+    }
+    p.n=original;
+    tcp->HdrLength=6;
+    p.parse();
+    CHECK(!p.plain);
+    tcp->HdrLength=5;
+    if(v6) {
+        p.raw[6]=IPPROTO_FRAGMENT;
+        p.parse();
+        CHECK(!p.plain);
+        p.raw[6]=IPPROTO_TCP;
+    } else {
+        for(BYTE flag : {BYTE{0x20},BYTE{0x01}}) {
+            p.raw[6]=flag;
+            p.parse();
+            CHECK(!p.plain);
+        }
+        p.raw[6]=0;
+        p.raw[0]=0x46;
+        p.parse();
+        CHECK(!p.plain);
+        p.raw[0]=0x45;
+    }
+    p.parse();
+    CHECK(p.plain && p.reflect(htons(55000)));
     CHECK(!p.addr.Outbound && !memcmp(source,remote,width) && !memcmp(dest,local,width));
     CHECK(tcp->SrcPort==htons(54123) && tcp->DstPort==htons(55000) && tcp->Checksum);
     p.addr.Outbound=TRUE;
     memcpy(source,local,width); memcpy(dest,remote,width);
     tcp->SrcPort=htons(55000); tcp->DstPort=htons(54123);
     p.addr.TCPChecksum=0;
-    p.reflect(htons(55000));
+    CHECK(p.reflect(htons(55000)));
     CHECK(!p.addr.Outbound && !memcmp(source,remote,width) && !memcmp(dest,local,width));
     CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) && tcp->Checksum);
+    // Compare the ordinary header pointers and the checksum against the SDK.
+    // Exercise every vector tail, odd lengths, TCP options and long carry chains.
+    for(UINT size=static_cast<UINT>(header+20);size<=header+256;++size) {
+        p.n=size;
+        if(v6) p.ip6->Length=htons(static_cast<USHORT>(size-header));
+        else p.ip->Length=htons(static_cast<USHORT>(size));
+        tcp->HdrLength=size>=header+60 ? 15 : 5;
+        memset(p.raw+header+20,0xff,size-header-20);
+        p.addr.IPChecksum=p.addr.TCPChecksum=0;
+        p.parse();
+        CHECK(p.tcp==tcp && p.reflect(htons(55000)) && p.addr.TCPChecksum);
+        const auto sum=tcp->Checksum;
+        const auto ipSum=v6 ? 0 : p.ip->Checksum;
+        CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0) && sum==tcp->Checksum &&
+              (v6 || ipSum==p.ip->Checksum));
+    }
+    tcp->HdrLength=5;
     // Changing direction by swapping the ports preserves the TCP checksum.
     // Compare both directions against an independent full SDK calculation.
-    for (UINT size : {60u,61u,1500u,16384u,65535u}) {
+    for (UINT size : {60u,61u,63u,64u,65u,119u,120u,121u,1500u,16384u,65535u}) {
         p.n=size;
         if(v6) p.ip6->Length=htons(static_cast<USHORT>(size-40));
         else p.ip->Length=htons(static_cast<USHORT>(size));
@@ -68,28 +116,33 @@ static bool CheckFamily(bool v6,bool measure=false) {
             p.addr.Outbound=TRUE;
             p.parse();
             std::swap(p.tcp->SrcPort,p.tcp->DstPort);
-            p.reflect(port);
+            return p.reflect(port);
         };
         const unsigned checks=size==60 ? 2*65535 : 128;
         for (unsigned i=0;i<checks;++i) {
             if(i%5==3) {p.addr.TCPChecksum=0;tcp->Checksum=0;}
             if(!v6 && i%7==4) {p.addr.IPChecksum=0;p.ip->Checksum=0;}
-            step(htons(static_cast<USHORT>(1+i/2)));
+            CHECK(step(htons(static_cast<USHORT>(1+i/2))));
             const auto expected=tcp->Checksum;
             const auto ipSum=v6 ? 0 : p.ip->Checksum;
             CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0));
             CHECK(tcp->Checksum==expected && (v6 || p.ip->Checksum==ipSum));
         }
-        if(!measure || size==61) continue;
-        using Clock=std::chrono::steady_clock;
-        const int loops=size>=16384 ? 20000 : 200000;
-        const auto port=htons(55000);
-        const auto start=Clock::now();
-        for(int i=0;i<loops;++i)step(port);
-        const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count()/loops;
-        printf("parse_reflect IPv%d size=%u ns=%.2f\n",v6?6:4,size,ns);
-        const auto sum=tcp->Checksum;
-        CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0) && tcp->Checksum==sum);
+        if(!measure || (size>60 && size<1500)) continue;
+        for (bool valid : {true,false}) {
+            using Clock=std::chrono::steady_clock;
+            const int loops=size>=16384 ? 20000 : 200000;
+            const auto port=htons(55000);
+            const auto start=Clock::now();
+            for(int i=0;i<loops;++i) {
+                if(!valid) p.addr.TCPChecksum=p.addr.IPChecksum=0;
+                step(port);
+            }
+            const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count()/loops;
+            printf("parse_reflect IPv%d size=%u valid=%d ns=%.2f\n",v6?6:4,size,valid,ns);
+            const auto sum=tcp->Checksum;
+            CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0) && tcp->Checksum==sum);
+        }
     }
     return true;
 }
@@ -200,7 +253,8 @@ int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return BenchOwner() ? 0 : 1;
-    if (argc==2 && !strcmp(argv[1],"--bench-packet")) return CheckFamily(false,true) && CheckFamily(true,true) ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-packet")) return CheckFamily(false,true) && CheckFamily(true,true) &&
+        CheckRtcFamily(false,true) && CheckRtcFamily(true,true) ? 0 : 1;
     const bool v6=argc==6 && !strcmp(argv[5],"--ipv6");
     if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || argc==5 || v6) {
         USHORT ports[3]{};

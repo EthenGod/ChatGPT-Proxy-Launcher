@@ -116,13 +116,18 @@ struct RtcPeer {
             ip->Version=4; ip->HdrLength=5; ip->Protocol=IPPROTO_UDP; ip->TTL=64;
             ip->Length=htons(static_cast<USHORT>(size+header));
             ip->SrcAddr=remote.Ipv4.sin_addr.s_addr; ip->DstAddr=local.Ipv4.sin_addr.s_addr;
+            ip->Checksum=checksum(packet,20);
+            addr.IPChecksum=TRUE;
         }
         auto udp=reinterpret_cast<PWINDIVERT_UDPHDR>(packet+header);
         udp->SrcPort=portOf(remote); udp->DstPort=portOf(local);
         udp->Length=htons(static_cast<USHORT>(size));
         if (wire+length!=packet+header+8) memcpy(udp+1,wire+length,size-8);
+        const auto sum=transportSum(packet,header+size,v6,IPPROTO_UDP);
+        udp->Checksum=sum ? sum : 0xffff; // UDP reserves zero for an absent checksum.
+        addr.UDPChecksum=TRUE;
         addr.Outbound=FALSE;
-        return api.HelperCalcChecksums(packet,header+size,&addr,0) ? header+size : 0;
+        return header+size;
     }
 };
 
