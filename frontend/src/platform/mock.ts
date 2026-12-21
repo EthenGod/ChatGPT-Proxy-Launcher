@@ -1,4 +1,5 @@
 import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
+import verifiedSnapshot from '../../../src/VerifiedPrograms.json'
 import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
 import chatRouteManifest from '../../../extensions/chatroute/companion.json'
 import { version as setupVersion } from '../../package.json'
@@ -139,6 +140,7 @@ export class MockSetupService implements PreviewSetupService {
     this.snapshot.chatRoute = !remove
     this.programs = this.programs.filter(p => p.id !== chatRouteId)
     if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
+      verification: 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + verifiedSnapshot.commit + '/catalog.json',
       display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
       path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
   }

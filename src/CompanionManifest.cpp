@@ -37,8 +37,8 @@ Policy ReadPolicy(const std::wstring& root) {
     if (feedback != L"quiet" && feedback != L"notify") throw Invalid("invalid-feedback");
     return {budget, feedback == L"notify"};
 }
-bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order, RegistrationJson registration, ManifestPathFilter canRead) {
-    records = ReadRegistry(root, registration, canRead);
+bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order, RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots) {
+    records = ReadRegistry(root, registration, canRead, snapshots);
     return SortEntries(records, order);
 }
 namespace {
@@ -87,15 +87,15 @@ void ApplyOverrides(Entry& e, const Json& overrides) {
 }
 int CompareVersion(const std::wstring& left, const std::wstring& right) { const auto a = Version(left), b = Version(right); return a == b ? 0 : a < b ? -1 : 1; }
 void ValidateOverrides(const Json& overrides) { Entry value; ApplyOverrides(value, overrides); }
-Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead) {
+Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
     if (overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool()) {
         Entry e; e.id = id; e.manifestPath = automation::FullPath(manifest); ApplyOverrides(e, overrides); return e;
     }
-    auto entry = ReadManifest(manifest, overrides, canRead);
+    auto entry = ReadManifest(manifest, overrides, canRead, snapshot);
     if (entry.id != id) throw Invalid("manifest-id-changed");
     return entry;
 }
-Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead) {
+Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
     // Relative entries stay inside the package. Only the manifest and explicit host can select a drive.
     const auto absolutePath = [canRead](const std::wstring& path) {
         auto full = automation::FullPath(path);
@@ -103,7 +103,7 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
         return full;
     };
     Entry e; e.manifestPath = absolutePath(file);
-    const auto j = automation::ParseJson(automation::ReadBytes(e.manifestPath));
+    auto j = automation::ParseJson(automation::ReadBytes(e.manifestPath));
     j.Fields({L"schemaVersion", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
     if (j.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
     e.id = j.At(L"id").String(128); if (!ValidId(e.id)) throw Invalid("invalid-id");
@@ -178,9 +178,10 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
     if (j.Has(L"config")) e.config = j.At(L"config");
     ApplyOverrides(e, overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
+    if (snapshot) *snapshot = std::move(j);
     return e;
 }
-std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration, ManifestPathFilter canRead) {
+std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots) {
     const auto folder = Join(root, rules::RegistryFolder); automation::CheckPlainPath(folder);
     std::vector<Record> records;
     WIN32_FIND_DATAW data{}; HANDLE raw = FindFirstFileW(Join(folder, L"*.json").c_str(), &data);
@@ -198,7 +199,8 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
             r.json.Fields({L"schemaVersion", L"managedBy", L"id", L"manifestPath", L"overrides"});
             if (r.json.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::RegistrySchema) throw Invalid("unsupported-schema-version");
             if (r.json.At(L"managedBy").String() != rules::ManagedBy || r.json.At(L"id").String() != r.id) throw Invalid("foreign-registration");
-            r.entry = ReadRegisteredEntry(r.id, r.json.At(L"manifestPath").String(), r.json.At(L"overrides"), canRead);
+            auto snapshot = snapshots && snapshots->count(r.id) ? &snapshots->at(r.id) : nullptr;
+            r.entry = ReadRegisteredEntry(r.id, r.json.At(L"manifestPath").String(), r.json.At(L"overrides"), canRead, snapshot);
         } catch (const Invalid& ex) { r.error = automation::FromUtf8(ex.what()); }
         catch (const automation::IoError&) { r.error = L"read-failed"; }
         if (registration == RegistrationJson::Discard) r.json = Json{};

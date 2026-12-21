@@ -3,6 +3,7 @@ param([string]$PackageDirectory, [hashtable]$SourceHashes)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $projectRoot = Split-Path $PSScriptRoot
+& (Join-Path $PSScriptRoot 'verified-catalog-tests.ps1')
 function Require([bool]$Value, [string]$Message) { if (!$Value) { throw $Message } }
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 

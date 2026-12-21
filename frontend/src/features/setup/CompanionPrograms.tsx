@@ -5,6 +5,7 @@ import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert
 import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import type { translator } from '../../i18n'
+import { isAdapted } from './contract'
 import type { ListedProgram, ProgramLink, ProgramList, SetupService } from './contract'
 import { useDelayedLoading } from './SetupSkeleton'
 import { nativeIssue, type ErrorInfo } from './errors'
@@ -31,9 +32,13 @@ function ProgramIcon({ program }: { program: ListedProgram }) {
 }
 
 type StatusProps = { status: ListedProgram['status']; t: Translate }
-function AdaptedBadge({ status, t }: StatusProps) {
-  if (status !== 'adapted' && status !== 'adapted-disabled' && status !== 'dependency-blocked') return null
-  return <span className="program-badge"><BadgeCheck size={13} aria-hidden="true" /><span ref={observeTextReflow} data-motion-text>{t('ui.programs.adapted')}</span></span>
+function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) {
+  const adapted = isAdapted(program.status)
+  const level = !adapted ? 'unadapted' : program.verification ? 'verified' : 'adapted'
+  return <span className="program-badge" data-level={level}>
+    {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
+    <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
+  </span>
 }
 function ProgramState({ status, t }: StatusProps) {
   if (status === 'disabled' || status === 'adapted-disabled') return <span className="program-state" data-motion-text>{t('ui.programs.disabled')}</span>
@@ -85,7 +90,7 @@ function animateListChange(container: HTMLElement, before: ListLayout) {
   }
 }
 
-export function ProgramDetails({ program, t, service }: { program: ListedProgram; t: Translate; service: SetupService }) {
+export function ProgramDetails({ program, t, service, onChanged }: { program: ListedProgram; t: Translate; service: SetupService; onChanged: () => void }) {
   const display = program.display
   const [opening, setOpening] = useState(false)
   const [message, setMessage] = useState('')
@@ -94,12 +99,15 @@ export function ProgramDetails({ program, t, service }: { program: ListedProgram
     if (!service.openProgramLink) { setMessage(t('ui.location.preview')); return }
     setOpening(true)
     setMessage('')
-    try { await service.openProgramLink(program.id, field, url) }
-    catch { setMessage(t('ui.programs.linkfailed')) }
-    finally { setOpening(false) }
+    try {
+      await service.openProgramLink(program.id, field, url, !!program.verification)
+    } catch (cause) {
+      if (program.verification && nativeIssue(cause).nativeError === 1237) onChanged()
+      else setMessage(t('ui.programs.linkfailed'))
+    } finally { setOpening(false) }
   }
   return <div className="program-details">
-    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong><AdaptedBadge status={program.status} t={t} /></div>
+    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong><ProgramBadge program={program} t={t} /></div>
     <ProgramState status={program.status} t={t} />
     {display?.description && <p className="program-description" dir="auto" ref={observeTextReflow}>{display.description}</p>}
     {display && <dl className="program-author">
@@ -107,11 +115,11 @@ export function ProgramDetails({ program, t, service }: { program: ListedProgram
       <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
     </dl>}
     <dl className="program-properties">
-      {display && (['projectUrl', 'issuesUrl'] as const).map(field => {
-        const url = display[field]
+      {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
+        const url = field === 'verification' ? program.verification : display?.[field]
         return url && <div key={field}><dt>
           <Button className="text-button program-link" disabled={opening} aria-describedby={field} onClick={() => void visit(field, url)}>
-            {t(field === 'projectUrl' ? 'ui.programs.project' : 'ui.programs.issues')}<ArrowUpRight size={14} aria-hidden="true" />
+            {t(field === 'verification' ? 'ui.programs.verification' : field === 'projectUrl' ? 'ui.programs.project' : 'ui.programs.issues')}<ArrowUpRight size={14} aria-hidden="true" />
           </Button></dt><dd id={field} dir="ltr" ref={observeTextReflow}>{url}</dd></div>
       })}
       {display && <div><dt>{t('ui.programs.id')}</dt><dd dir="ltr">{program.id}</dd></div>}
@@ -124,7 +132,8 @@ export function ProgramDetails({ program, t, service }: { program: ListedProgram
   </div>
 }
 
-export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onEnabled, onError }: {
+export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: {
+  onRefresh: (entries: ListedProgram[]) => void
   onEnabled: (key: string, revision: string, enabled: boolean) => void
   service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
   reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onDetails: (program: ListedProgram) => void; onError: (error: ErrorInfo) => void
@@ -148,10 +157,14 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       lastRevision.current = revision
       setList(result)
       setIssue(null)
-    }).catch(cause => { if (current) setIssue(nativeIssue(cause)) })
-      .finally(() => { if (current) setPending(false) })
+      onRefresh(result.entries)
+    }).catch(cause => {
+      if (!current) return
+      setIssue(nativeIssue(cause))
+      onRefresh([])
+    }).finally(() => { if (current) setPending(false) })
     return () => { current = false }
-  }, [service, active, revision, request])
+  }, [service, active, revision, request, onRefresh])
   useEffect(() => {
     if (!active || locked || pending) return
     window.addEventListener('focus', refresh)
@@ -179,15 +192,22 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
 
   const entries = useMemo(() => {
     if (!list) return []
-    if (!list.entries.some(program => program.display)) return list.entries
-    return list.entries.map(program => {
-      if (!program.display) return program
-      const display = { ...program.display }
-      const translated = display.translations?.[language]
-      display.description = translated?.description ?? display.description
-      return { ...program, display, name: translated?.displayName ?? display.displayName ?? program.name }
-    }).sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id))
-  }, [list, language])
+    const hasDisplay = list.entries.some(program => program.display)
+    if (!hasDisplay && !issue) return list.entries
+    const rows = list.entries.map(program => {
+      if (!program.display && !(issue && program.verification)) return program
+      const row = { ...program }
+      // A failed refresh may keep the previous rows, but cannot confirm their files.
+      if (issue) delete row.verification
+      if (program.display) {
+        const translated = program.display.translations?.[language]
+        row.name = translated?.displayName ?? program.display.displayName ?? program.name
+        if (translated?.description != null) row.display = { ...program.display, description: translated.description }
+      }
+      return row
+    })
+    return hasDisplay ? rows.sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id)) : rows
+  }, [list, language, issue])
   return <section ref={section} className="programs-group" aria-labelledby="programs-title">
     <div ref={observeWrappedRow} className="programs-heading">
       <div className="programs-label"><h2 ref={observeTextReflow} id="programs-title">{t('ui.programs')}</h2>{help}</div>
@@ -209,7 +229,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
               <Button className="program-row"
                 disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
                 <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
-                  <AdaptedBadge status={program.status} t={t} /></span>
+                  <ProgramBadge program={program} t={t} /></span>
                 <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
               </Button>} />
             {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}

@@ -64,7 +64,8 @@ inline std::wstring IconPath(const std::wstring& base, const std::wstring& name)
 }
 
 // Only return bounded presentation fields. Never pass the raw document to a view.
-inline Json Read(const Entry& entry, const std::wstring& isolatedRoot, setup::LinkIcon& icon) {
+inline Json Read(const Entry& entry, const std::wstring& isolatedRoot, setup::LinkIcon& icon,
+    std::string* snapshot = nullptr) {
     auto out = Json::Object();
     out[L"version"] = Json(entry.version);
     try {
@@ -74,7 +75,8 @@ inline Json Read(const Entry& entry, const std::wstring& isolatedRoot, setup::Li
         const auto file = manifest.substr(0, dot > base.size() ? dot : manifest.npos) + L".ui.json";
         if (!isolatedRoot.empty()) automation::CheckPathUnderRoot(file, isolatedRoot);
         if (!SmallFile(file, MaxBytes)) return out;
-        const auto source = automation::ParseJson(automation::ReadBytes(file, MaxBytes), MaxBytes);
+        auto bytes = automation::ReadBytes(file, MaxBytes);
+        const auto source = automation::ParseJson(bytes, MaxBytes);
         if (source.At(L"schemaVersion").Integer(1, 1) != 1 || source.At(L"id").String(128) != entry.id) return out;
         Labels(source, out);
         CopyText(source, out, L"developer", 100);
@@ -100,6 +102,7 @@ inline Json Read(const Entry& entry, const std::wstring& isolatedRoot, setup::Li
                 out[L"icon"] = Json(name);
             else icon.path = IconPath(base, name);
         }
+        if (snapshot && icon.path.empty()) *snapshot = std::move(bytes);
     } catch (const automation::Invalid&) {
         // Malformed, mismatched or unreadable artwork must not disable a program.
     } catch (const automation::IoError&) {}

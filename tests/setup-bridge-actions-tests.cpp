@@ -9,6 +9,7 @@
 #include <thread>
 #include <stdexcept>
 #include <cstdio>
+#include <chrono>
 
 static int syntheticCommit = -1;
 static bool failAfterCommit = false;
@@ -181,6 +182,27 @@ int wmain(int argc, wchar_t** argv) {
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-alias")) return CheckRootPair(argv[2], argv[3], true, argv[4]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-siblings")) return CheckRootPair(argv[2], argv[3], false, argv[4]);
         if (argc != 3) return 2;
+        const bool benchmark = !wcscmp(argv[1], L"--benchmark-verification");
+        if (benchmark || !wcscmp(argv[1], L"--verify-package")) {
+            const auto& catalog = setup::programs::EmbeddedCatalog();
+            Json snapshot;
+            const auto entry = chain::ReadManifest(setup::Join(argv[2], L"companion.json"), Json::Object(), nullptr, &snapshot);
+            setup::LinkIcon icon;
+            std::string labels;
+            chain::display::Read(entry, argv[2], icon, &labels);
+            const auto& build = catalog.programs.at(entry.id).at(entry.version);
+            const auto check = [&] { return setup::programs::MatchesBuild(build, entry, Json::Object(), snapshot, labels, argv[2]); };
+            REQUIRE(check());
+            if (benchmark) {
+                using namespace std::chrono;
+                const auto start = steady_clock::now();
+                for (int i = 0; i < 300; ++i) REQUIRE(check());
+                printf("300 full package checks: %lld us\n", static_cast<long long>(
+                    duration_cast<microseconds>(steady_clock::now() - start).count()));
+            }
+            puts("PASS verified package (read only)");
+            return 0;
+        }
         if (!wcscmp(argv[1], L"--check-redirected-import")) return CheckRedirectedImport(argv[2]);
         const auto root = setup::Join(argv[1], L"bridge-actions-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
@@ -356,6 +378,109 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(std::count_if(entries.begin(), entries.end(), [](const auto& row) {
                 return row.At(L"id").String() == L"io.github.ethengod.chatroute" && row.At(L"status").String() == L"adapted";
             }) == 1);
+            // Matching ID, version and presentation cannot authenticate the inert test files.
+            REQUIRE(std::none_of(entries.begin(), entries.end(), [](const auto& row) { return row.Has(L"verification"); }));
+            // Keep these tests valid if the public catalog revokes this build or version.
+            const auto fixture = setup::chatroute::Asset(104, true);
+            const auto digest = Json(setup::programs::Sha256(fixture));
+            const auto originalManifest = automation::ParseJson(setup::chatroute::Asset(107, true));
+            auto build = Json::Object();
+            for (const auto key : {L"id", L"name", L"version"}) build[key] = originalManifest.At(key);
+            build[L"entry"] = originalManifest.At(L"entry").At(L"path");
+            build[L"manifestSha256"] = Json(setup::programs::Sha256(automation::WriteJson(originalManifest)));
+            build[L"displaySha256"] = Json(setup::programs::Sha256(setup::chatroute::Asset(108, true)));
+            build[L"files"] = Json::Object();
+            build[L"files"][L"sdk/WinDivert.dll"] = digest;
+            build[L"entrySha256"] = digest;
+            const auto resource = setup::chatroute::Asset(109, false);
+            REQUIRE(!setup::programs::ApprovedCatalog(resource).url.empty());
+            REQUIRE(setup::programs::ApprovedCatalog(resource + " ").url.empty());
+            REQUIRE(setup::programs::ApprovedCatalog(resource.substr(0, resource.size() - 1)).url.empty());
+            auto edited = resource;
+            const auto commitAt = edited.find("\"commit\":\"") + 10;
+            REQUIRE(commitAt < edited.size());
+            edited[commitAt] = edited[commitAt] == 'a' ? 'b' : 'a';
+            REQUIRE(setup::programs::ApprovedCatalog(edited).url.empty());
+            auto snapshot = automation::ParseJson(resource);
+            auto& items = snapshot[L"catalog"][L"programs"].array;
+            items = {build};
+            auto catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(!catalog.url.empty() && catalog.url == setup::programs::EmbeddedCatalog().url);
+            const auto verified = [&]() {
+                ProgramList programs;
+                std::vector<std::wstring> targets;
+                ListRegistered(paths.defaultDirectory, programs, targets, root, catalog);
+                return programs.entries.array.size() == 1 && programs.entries.array[0].Has(L"verification") &&
+                    programs.entries.array[0].At(L"verification").String() == catalog.url;
+            };
+            REQUIRE(verified());
+            auto change = installed;
+            change[L"overrides"][L"enabled"] = Json(false);
+            Put(reg, automation::WriteJson(change));
+            REQUIRE(verified());
+            change[L"overrides"][L"arguments"] = Json::Array();
+            Put(reg, automation::WriteJson(change));
+            REQUIRE(!verified());
+            Put(reg, recordBytes);
+            const auto base = automation::ParentPath(package);
+            const auto exe = setup::Join(base, L"ChatRoute.exe");
+            const auto dll = setup::Join(base, L"sdk\\WinDivert.dll");
+            const auto ui = setup::Join(base, L"companion.ui.json");
+            const auto labels = automation::ReadBytes(ui);
+            {
+                automation::Handle writer(CreateFileW(dll.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+                REQUIRE(writer && !verified());
+            }
+            {
+                automation::Handle locked;
+                REQUIRE(setup::programs::MatchesFile(exe, base, digest.String(), locked));
+                automation::Handle writer(CreateFileW(exe.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+                REQUIRE(!writer && GetLastError() == ERROR_SHARING_VIOLATION);
+            }
+            items[0][L"files"] = Json::Object();
+            catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(!verified());
+            items = {build};
+            catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(verified());
+            Put(exe, "substituted"); REQUIRE(!verified()); Put(exe, fixture);
+            Put(dll, "substituted"); REQUIRE(!verified()); Put(dll, fixture);
+            auto spoof = automation::ParseJson(labels);
+            spoof[L"verification"] = Json(catalog.url);
+            spoof[L"developer"] = Json(L"Other");
+            Put(ui, automation::WriteJson(spoof)); REQUIRE(!verified()); Put(ui, labels);
+            const auto original = automation::ReadBytes(package);
+            auto changed = definition;
+            changed[L"config"][L"socksPort"] = Json::Number(8123);
+            Put(package, automation::WriteJson(changed)); REQUIRE(verified());
+            changed[L"config"][L"socksPort"] = Json::Number(65536);
+            Put(package, automation::WriteJson(changed)); REQUIRE(!verified());
+            changed = definition;
+            changed[L"entry"][L"arguments"] = Json::Array();
+            Put(package, automation::WriteJson(changed)); REQUIRE(!verified());
+            changed = definition;
+            changed[L"version"] = Json(L"999.0.1");
+            Put(package, automation::WriteJson(changed)); REQUIRE(!verified());
+            Put(package, original); REQUIRE(verified());
+            items.clear();
+            catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(!verified());
+            items = {build, build};
+            catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(!verified());
+            items = {build};
+            snapshot[L"commit"] = Json(L"main");
+            catalog = setup::programs::LoadCatalog(snapshot);
+            REQUIRE(!verified());
+            auto link = Json::Object();
+            link[L"id"] = Json(setup::chatroute::Id);
+            link[L"field"] = Json(L"verification");
+            link[L"url"] = Json(setup::programs::EmbeddedCatalog().url + L"?changed");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, link) == ERROR_RETRY);
+            link[L"url"] = Json(setup::programs::EmbeddedCatalog().url);
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, link) == ERROR_RETRY);
             REQUIRE(call(SETUP_CHATROUTE, add) == ERROR_ALREADY_EXISTS && !commit);
             REQUIRE(automation::ReadBytes(reg) == recordBytes);
             const auto definitionBytes = automation::ReadBytes(package);
@@ -435,6 +560,9 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(imageOf(L"Example Tool").find(L"iVBORw0KGgo") == 0 && imageOf(L"Example Tool") != exeImage);
             auto open = automation::ParseJson(R"({"id":"org.example.tool","field":"issuesUrl","url":"https://example.org/tool/issues"})");
             REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0 && !commit);
+            open[L"requireVerified"] = Json(true);
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
+            open[L"requireVerified"] = Json(false);
             open[L"field"] = Json(L"projectUrl");
             REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
             open[L"url"] = display.At(L"projectUrl");

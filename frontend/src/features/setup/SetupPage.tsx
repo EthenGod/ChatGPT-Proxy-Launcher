@@ -85,6 +85,16 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const [advanced, setAdvanced] = useState(showPrograms)
   const revealPrograms = useRef(showPrograms)
   const [inspectedProgram, setInspectedProgram] = useState<ListedProgram | null>(null)
+  // A focus refresh can finish while the user is reading a verified program's details.
+  const checkInspectedProgram = useCallback((entries: ListedProgram[]) => {
+    setInspectedProgram(previous => {
+      if (!previous?.verification) return previous
+      const row = entries.find(entry => entry.id === previous.id)
+      return row && row.verification === previous.verification && row.revision === previous.revision &&
+        row.path === previous.path && row.status === previous.status && row.display?.version === previous.display?.version
+        ? previous : null
+    })
+  }, [])
   const [result, setResult] = useState<SaveResult | null>(null)
   const [notice, setNotice] = useState<OperationIssue | null>(null)
   const [routePort, setRoutePort] = useState('')
@@ -598,6 +608,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                     ? 'setup.fallback.directhint' : options.fallback === 'stop' ? 'setup.fallback.stophint' : 'setup.fallback.appidhint')}</span>
                 </div>
                 <CompanionPrograms service={service} language={resolved} active={advanced} revision={programRevision} locked={locked}
+                  onRefresh={checkInspectedProgram}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
                   onEnabled={setProgramEnabled} onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
               </div>
@@ -646,7 +657,13 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {(dialog === 'program' ? samplePrograms.map(program => ({ path: program.path, name: program.name })) : (service.picker?.directories ?? []).map(path => ({ path, name: path })))
           .map(item => <Radio.Root className="picker-item" key={item.path} value={item.path}><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.name}</span></Radio.Root>)}
       </RadioGroup>}
-      {dialog === 'program-details' && inspectedProgram && <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service} />}
+      {dialog === 'program-details' && (inspectedProgram
+        ? <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
+          onChanged={() => {
+            setInspectedProgram(current => current === inspectedProgram ? null : current)
+            setProgramRevision(previous => previous + 1)
+          }} />
+        : <p className="program-advice" role="status">{t('ui.programs.changed')}</p>)}
       {dialog === 'result' && result && <>
         {result.warnings?.map(key => <p ref={observeTextReflow} key={key}>{t(key)}</p>)}
         {!saved || !!result.nativeError || !!result.conflictDirectory ? errorDetails(result) : result.detail && <p ref={observeTextReflow} className="error-detail">{result.detail}</p>}

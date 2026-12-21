@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
+import { isAdapted } from '../features/setup/contract'
 import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, ProgramDisplay, Detection } from '../features/setup/contract'
 import type { MessageKey } from '../i18n'
 import catalog from '../../../locales/zh-CN.json'
@@ -46,9 +47,12 @@ export function parseProgramList(value: unknown): ProgramList {
     ids.add(row.id)
     const icon = typeof row.icon === 'number' && Number.isInteger(row.icon) ? icons[row.icon] : undefined
     const display = row.status === 'ordinary' ? undefined : parseDisplay(row.display)
+    const verification = isAdapted(row.status)
+      && typeof row.verification === 'string' && /^https:\/\/github\.com\/EthenGod\/ChatGPT-Launcher-Verified-Programs\/blob\/[a-f0-9]{40}\/catalog\.json$/.test(row.verification)
+      ? row.verification : undefined
     const revision = typeof row.revision === 'string' && /^(?:reg:[0-9a-f]{64}|(?:on|off):\d{1,20}:\d{1,20}:\d{1,20})$/.test(row.revision) ? row.revision : undefined
     return { id: row.id, name: row.name, path: row.path, arguments: row.arguments, status: row.status as ListedProgram['status'],
-      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }) }
+      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }), ...(verification && { verification }) }
   })
   return { entries, incomplete: list.incomplete }
 }
@@ -91,7 +95,7 @@ export function createSetupService(): DesktopSetupService {
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     setProgramEnabled: (key, revision, enabled) => call<void>('set_program_enabled', { key, revision, enabled }),
-    openProgramLink: (id, field, url) => call<void>('open_program_link', { id, field, url }),
+    openProgramLink: (id, field, url, requireVerified) => call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified }),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }

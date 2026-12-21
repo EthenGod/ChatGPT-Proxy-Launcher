@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Only -ReviewFile computes a new pin, from an independently reviewed local copy.
+# Downloads can never approve themselves or change the trusted digest.
+[CmdletBinding(DefaultParameterSetName='Sync')]
+param(
+    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
+    [Parameter(ParameterSetName='Sync')][switch]$Check,
+    [Parameter(ParameterSetName='Review', Mandatory)][string]$ReviewFile
+)
+$ErrorActionPreference = 'Stop'
+$repo = 'EthenGod/ChatGPT-Launcher-Verified-Programs'
+$Commit = $Commit.ToLowerInvariant()
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+function Get-CatalogDigest([byte[]]$Bytes) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+}
+function Read-PublicCatalog {
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
+    $handler.UseDefaultCredentials = $false
+    $handler.CheckCertificateRevocationList = $true
+    $client = [Net.Http.HttpClient]::new($handler)
+    try {
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('ChatGPT-Launcher-Maintenance/1.0')
+        $client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github.raw+json')
+        $client.Timeout = [TimeSpan]::FromSeconds(20)
+        $client.MaxResponseContentBufferSize = 60000
+        $url = "https://api.github.com/repos/$repo/contents/catalog.json?ref=$Commit"
+        $response = $client.GetAsync($url).GetAwaiter().GetResult()
+        try {
+            if ([int]$response.StatusCode -ne 200) { throw "Unexpected HTTP status $([int]$response.StatusCode)" }
+            return ,$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        } finally { $response.Dispose() }
+    } finally { $client.Dispose() }
+}
+if ($ReviewFile) {
+    $source = Get-Item -LiteralPath $ReviewFile
+    if ($source.Length -gt 60000) { throw 'Catalog too large' }
+    $bytes = [IO.File]::ReadAllBytes($source.FullName)
+} else {
+    $bytes = Read-PublicCatalog
+}
+# Preserve every byte including whitespace. The pin covers both the commit and catalog.
+$json = $utf8.GetString($bytes)
+$snapshot = $utf8.GetBytes('{"commit":"' + $Commit + '","catalog":' + [char]10 + $json + '}' + [char]10)
+$pin = Get-CatalogDigest $snapshot
+if (!$ReviewFile) {
+    $header = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\src\VerifiedPrograms.h'))
+    if (!$header.Contains('inline constexpr wchar_t SnapshotSha256[] = L"' + $pin + '";')) {
+        throw 'Unapproved catalog or commit. Snapshot unchanged.'
+    }
+}
+$doc = $json | ConvertFrom-Json
+if ($doc.schemaVersion -ne 1 -or $doc.programs -isnot [array] -or $doc.programs.Count -gt 128) { throw 'Invalid catalog' }
+$seen = @{}
+foreach ($item in $doc.programs) {
+    $key = "$($item.id)@$($item.version)"
+    if ($seen.ContainsKey($key) -or $item.id -cnotmatch '^(?=.{3,128}$)(?=.*\.)[a-z][a-z0-9]*([.-][a-z0-9]+)+$' -or
+        !$item.name -or !$item.developer -or $item.projectUrl -notmatch '^https://' -or $item.source -notmatch '^https://' -or
+        $item.version -notmatch '^(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$' -or $item.entry -notmatch '^[\w -]+\.exe$' -or
+        $item.files -isnot [pscustomobject] -or @($item.files.psobject.Properties).Count -gt 8) { throw 'Invalid or duplicate program' }
+    $seen[$key] = $true
+    foreach ($digest in @($item.entrySha256, $item.displaySha256, $item.manifestSha256)) {
+        if ($digest -isnot [string] -or $digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid program digest' }
+    }
+    foreach ($file in $item.files.psobject.Properties) {
+        if ($file.Name.Contains('..') -or $file.Name.Length -gt 256 -or $file.Name -notmatch '^([\w-]+/)*[\w-][\w.-]*$' -or $file.Value -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid dependency' }
+    }
+}
+if ($ReviewFile) {
+    Write-Output "Review only. SnapshotSha256 = $pin"
+    return
+}
+$path = Join-Path $PSScriptRoot '..\src\VerifiedPrograms.json'
+if ($Check) {
+    if ((Get-CatalogDigest ([IO.File]::ReadAllBytes($path))) -cne $pin) { throw 'Local snapshot differs from the approved catalog' }
+} else {
+    $temp = "$path.$([Guid]::NewGuid().ToString('N')).tmp"
+    $file = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $file.Write($snapshot, 0, $snapshot.Length); $file.Flush($true) } finally { $file.Dispose() }
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace($temp, $path, [NullString]::Value) }
+    else { [IO.File]::Move($temp, $path) }
+}
+Write-Output "$repo@$Commit ($($seen.Count))"

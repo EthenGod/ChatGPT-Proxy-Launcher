@@ -182,11 +182,12 @@ async fn open_program_link(
     id: String,
     field: String,
     url: String,
+    require_verified: bool,
 ) -> Result<(), BridgeError> {
     let _: serde_json::Value = action(
         &state,
         Action::OpenProgramLink,
-        serde_json::json!({"id":id,"field":field,"url":url}),
+        serde_json::json!({"id":id,"field":field,"url":url,"requireVerified":require_verified}),
         owner(&window)?,
     )
     .await?;

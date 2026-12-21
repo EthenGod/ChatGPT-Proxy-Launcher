@@ -1,4 +1,5 @@
-use std::{env, fs, path::PathBuf};
+use sha2::{Digest, Sha256};
+use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
     assert_eq!(
@@ -10,6 +11,16 @@ fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.parent().unwrap().parent().unwrap();
     let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let catalog_path = root.join("src/VerifiedPrograms.json");
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(fs::read(&catalog_path).unwrap()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    let pin = format!("inline constexpr wchar_t SnapshotSha256[] = L\"{digest}\";");
+    assert!(
+        include_str!("../../src/VerifiedPrograms.h").contains(&pin),
+        "Unapproved verification catalog. Check the reviewed commit and digest."
+    );
     let version_header = fs::read_to_string(root.join("src/AppVersion.h")).unwrap();
     assert!(
         version_header.contains(&format!("#define APP_RELEASE_VERSION \"{version}\"")),
@@ -133,11 +144,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CHATGPT_CHATROUTE_PACKAGE");
     let mut route_rc = String::new();
     let mut resource = |id, path: PathBuf| {
-        assert!(path.is_file(), "Missing ChatRoute asset {id}");
+        assert!(path.is_file(), "Missing setup resource {id}");
         println!("cargo:rerun-if-changed={}", path.display());
         let file = path.display().to_string().replace('\\', "\\\\");
         route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
     };
+    resource(109, catalog_path);
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
