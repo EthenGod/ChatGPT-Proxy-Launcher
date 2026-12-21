@@ -6,8 +6,9 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 
 - 需要**已运行的 WinDivert 2.2**、同一用户的管理员授权、可信的本机免认证 SOCKS5 或混合端口。只有 HTTP 端口时不能用。扩展不安装驱动，不改系统代理、TUN、hosts 或防火墙。Windows 可能提示网络访问并生成入站规则。不要给公网放行。
 - 链式 v1 先创建 ChatGPT，再按依赖派发扩展。首次启动会有等待授权的时间。**已经发出的请求不受影响**。等就绪后再打开 Skydive 或刷新 Meetings。仅激活已有 ChatGPT 窗口时可能不派发扩展。
-- 代理范围限于当前用户和会话中，核验过的 `Skydive.exe` 和 `ChatGPT Meetings.exe` 新建的 IPv4 TCP 443 连接。仅转发 TLS 握手里可见的 `chatgpt.com` 和 `ab.chatgpt.com`。按域名向代理请求连接，不解密 TLS，不记录会话内容。
-- 不负责 DNS、IPv6、UDP、QUIC、WebRTC、通话、屏幕共享或其他域名。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
+- 代理范围限于当前用户和会话中，核验过的 `Skydive.exe` 和 `ChatGPT Meetings.exe` 新建的 TCP 443 连接。只转发 TLS 握手里可见的 `chatgpt.com` 和 `ab.chatgpt.com`。按域名向代理请求连接，不解密 TLS，不记录会话内容。
+- 支持 IPv4。实验性支持源和目标都在 `2000::/3` 范围内的 IPv6 连接。两种地址都通过 IPv4 回环连接代理，由代理按域名选择出口。没有 IPv6 路由时，应用可能连初始包都发不出。不能据此获得 IPv6 出口。
+- 不负责 DNS、UDP、QUIC、WebRTC、通话、屏幕共享或其他域名。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
 - 驱动会先检查符合地址条件的出站 TCP 443 初始空 SYN。其他程序也可能增加建连延迟。先查连接归属，再核对进程和文件。首次命中时读取目标文件，之后只缓存仍存活的进程。每次最多同时处理 16 条连接。每条使用独立的本地监听和两个工作线程。监听绑定原始本机网卡地址，只接收与预期远端地址和端口一致的连接。
 - 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、文件更新、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
 
@@ -54,17 +55,33 @@ if ($item.Count -ne 1 -or !$item[0].valid -or !$item[0].enabled) { throw 'Check 
 | 就绪 | 普通权限的控制进程确认 ChatGPT、驱动句柄、转发进程心跳和本机代理握手后提交 `ready`。就绪不代表业务联网成功。 |
 | 重复派发 | 同一会话、同一路径和端口的健康实例返回 `already-running`，附原控制进程的 PID 和创建时间。端口变化时先停旧实例。 |
 | 查看当前状态 | 将上面 `Start-Process` 中的参数换成 `--status`。0 表示心跳和本机代理正常，3 表示未找到可核验的本包实例，4 表示尚未就绪或不可用。 |
+| 查看分项计数 | 在 PowerShell 运行 `& $exe --stats | Out-String`。结果只写标准输出。按程序分别统计，退出即清空。 |
 | 立即停止 | 用原包执行 `--stop`。0 表示控制进程已退出，3 表示未找到实例，4 表示等待超时。正在转发的连接会断开。正常情况下，完全退出 ChatGPT 后两个进程会自行退出。 |
 | 停用或恢复 | 用[配置请求](automation-usage.md#配置停用和移除)将 `overrides.enabled` 设为 `false` 或 `true`。请求会替换整份覆盖项。若覆盖 `config`，完整保留整数 `socksPort` 和布尔值 `requestElevation`。保留唯一入口参数 `--chain`。 |
 | 移除 | 执行 `Invoke-CglLocal @('companion', 'remove', '--id', $id)`。停用和移除只影响以后派发。若要立即退出，先用原包停止。迁移到新包时先停旧包，再显式指定 `--replace` 重新注册，并复查列表和覆盖项。 |
 
 `proxy-unavailable` 先检查 SOCKS5 端口。遇到 `permission-denied` 或 `elevation-cancelled`，核对清单和授权。遇到 `driver-unavailable` 或 `library-invalid`，核对现有驱动和 SDK。遇到 `instance-busy` 或 `config-conflict`，检查原包是否仍在运行。`chat-unavailable` 表示未找到当前用户的桌面应用。`worker-timeout` 或 `worker-not-ready` 表示转发进程未按时就绪。不要反复启动 ChatGPT。
 
+## 如何判断是否接通
+
+`ipv4` 和 `ipv6` 统计核验通过的初始包，重传可能重复计数。`skipped` 表示没有空位或本地转发准备失败。`accepted` 表示本地已接到连接，`rejected` 表示没有得到支持的 TLS 握手。`upstream` 表示代理接受连接且首批数据已发出，`response` 表示至少有一段返回数据转交给了程序。收到 TLS 报错也可能增加该计数。计数只用于排查，不能作为登录、业务成功或所有流量已代理的证据。
+
+Meetings 页面出现“无法检查”时，先核对原生程序的计数和 Python 的代理配置。如果已提示设备暂不支持，请查看 [OpenAI 的 Meetings 平台说明](https://help.openai.com/en/articles/20001546-the-meetings-plugin-in-chatgpt)。当前说明将 Windows 列为即将支持。代理不能替设备开通新建笔记。日历连接不代表开放了笔记权限。
+
 ## 验证边界
 
 常规测试不加载驱动，不弹 UAC，不注册到实际部署。运行 `tests\test-build.cmd` 后可分别复查。
 
 - `work\chain-tests.exe "%CD%\work" --chatroute` 用真实注册接口和调度器，转发进程使用替身。覆盖就绪、复用、配置冲突、拒绝、超时、提前退出、停用、移除和宿主退出。
-- `work\tls-route-tests.exe --loopback` 用真实转发函数和本地模拟 SOCKS5 服务检查域名、双向字节、拒绝和未知域名。无参数时只检查握手解析。
+- `work\tls-route-tests.exe --loopback` 用 IPv4 和 IPv6 回环套接字、真实转发函数和模拟 SOCKS5 服务，检查进程归属、域名、双向字节、计数和拒绝。无参数时只检查握手解析。
+- 单独构建时加 `-TestPackets`，用 SDK 的用户态函数检查合成的双栈数据包、地址排除和双向转发。无需驱动权限。测试工具留在构建目录，包内不带它。IPv6 公网流量仍需在有路由的设备上验证。
 - [早期独立试验](launcher-review.md#不开-tun-的分项验证)观察到 Skydive 可用、Meetings 仅部分可用。链式扩展也已在隔离注册目录配合正在运行的 ChatGPT 做过短时验证。真实转发进程就绪、再次派发复用、移除注册后继续工作、显式停止均通过。观察到经过代理的 HTTPS 回包。两个页面能加载，Meetings 仍提示无法检查可用性。未验证从冷启动开始的第一条请求。
 - 复测时分别核对连接归属、代理选路及回包、已保存任务、日历和笔记可用性。Meetings 插件可从原生程序读取缓存的资格判断，账号上下文或客户端版本不匹配时也可能未决。单凭日历状态不能判断笔记是否可用。验证完停止扩展。只处理本次实验新增且路径和创建事件都匹配的防火墙规则。
+
+### 单独检查代理出口
+
+可选的[联网探针](../tests/probe-chatroute.py)需要 Python 3、PowerShell 7 和支持 QUIC 的 .NET。手动运行 `python tests/probe-chatroute.py --port 1080`，端口换成本地 SOCKS5 端口。它通过代理连接 Google DNS、Cloudflare STUN 和 TURN 服务及 ChatGPT 的公开入口。它不接触登录态，不使用麦克风，也不打开驱动。常规测试不会运行它。逐行查看结果，退出码只表示探测流程能否运行。
+
+- 相同服务分别用 IPv4 和 IPv6 地址做 TLS 握手，保留域名和证书校验。
+- 通过 [SOCKS5 UDP 转发](https://www.rfc-editor.org/rfc/rfc1928.html)发送 STUN 请求，用 .NET 做 QUIC 握手并核对协商的 `h3`。UDP 协商成功不保证有回包。
+- 使用 TCP 443 对 TURN 服务做 TLS 和 STUN Binding 测试。通过只说明这段连接可用，未验证中继分配、媒体传输或应用能否自动回退。[OpenAI 的语音网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)列出了 UDP 3478 和 TCP 443。禁用 QUIC 不能强制 WebRTC 走代理。
