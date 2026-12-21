@@ -12,6 +12,7 @@ pub enum Action {
     OpenLocation = 6,
     Preferences = 7,
     ListPrograms = 8,
+    ChatRoute = 9,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -66,6 +67,8 @@ pub struct McpSettings {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_route: Option<bool>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSettings>,
     pub schema_version: u32,

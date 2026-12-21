@@ -298,6 +298,44 @@ int wmain(int argc, wchar_t** argv) {
         const auto folder = setup::Join(paths.defaultDirectory, companions::Folder);
         const auto registry = setup::Join(paths.defaultDirectory, automation::contract::RegistryFolder);
         REQUIRE(CreateDirectoryW(registry.c_str(), nullptr));
+        {
+            const auto reg = setup::Join(registry, L"io.github.ethengod.chatroute.json");
+            auto add = automation::ParseJson(R"({"remove":false,"port":1080,"rtc":true,"quic":false})");
+            auto remove = automation::ParseJson(R"({"remove":true,"port":0,"rtc":false,"quic":false})");
+            auto bad = add;
+            bad[L"path"] = Json(root);
+            REQUIRE(call(SETUP_CHATROUTE, bad) != 0 && !commit);
+            for (int port : {0, 65536}) {
+                bad = add; bad[L"port"] = Json::Number(port);
+                REQUIRE(call(SETUP_CHATROUTE, bad) != 0 && !commit);
+            }
+            REQUIRE(GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
+            REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1);
+            auto recordBytes = automation::ReadBytes(reg);
+            auto installed = automation::ParseJson(recordBytes);
+            const auto package = installed.At(L"manifestPath").String();
+            const auto definition = automation::ParseJson(automation::ReadBytes(package));
+            const auto& config = definition.At(L"config");
+            REQUIRE(config.At(L"socksPort").Integer(1,65535) == 1080 && config.At(L"rtcSocksPort").Integer(0,65535) == 1080);
+            REQUIRE(config.At(L"quicSocksPort").Integer(0,65535) == 0 && config.At(L"requestElevation").Bool());
+            REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0);
+            const auto& entries = reply.At(L"entries").array;
+            REQUIRE(std::count_if(entries.begin(), entries.end(), [](const auto& row) {
+                return row.At(L"id").String() == L"io.github.ethengod.chatroute" && row.At(L"status").String() == L"adapted";
+            }) == 1);
+            REQUIRE(call(SETUP_CHATROUTE, add) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(automation::ReadBytes(reg) == recordBytes);
+            installed[L"manifestPath"] = Json(setup::Join(root, L"foreign.json"));
+            Put(reg, automation::WriteJson(installed));
+            REQUIRE(call(SETUP_CHATROUTE, remove) == ERROR_ALREADY_EXISTS && !commit);
+            Put(reg, recordBytes);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == 0 && commit == 1);
+            REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1 && automation::ReadBytes(reg) == recordBytes);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == 0 && commit == 1);
+            Put(package, "different file");
+            REQUIRE(call(SETUP_CHATROUTE, add) != 0 && !commit);
+            REQUIRE(automation::ReadBytes(package) == "different file" && GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
+        }
         const auto manifest = setup::Join(root, L"tool.json");
         auto spec = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.tool","name":"Example Tool","version":"1.0.0","requires":[],"entry":{"runtime":"exe","path":"tool.exe"},"readiness":{"mode":"exit-code"}})");
         Put(manifest, automation::WriteJson(spec));

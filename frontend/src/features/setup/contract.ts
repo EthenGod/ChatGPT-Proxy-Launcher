@@ -16,6 +16,8 @@ export interface ProgramEntry { name: string; path: string; arguments: string }
 export type ProgramStatus = 'ordinary' | 'adapted' | 'adapted-disabled' | 'disabled' | 'invalid' | 'unavailable' | 'dependency-blocked'
 export interface ListedProgram extends ProgramEntry { id: string; status: ProgramStatus; icon?: string }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
+export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean }
+export const chatRouteId = 'io.github.ethengod.chatroute'
 export interface Validation {
   valid: boolean; arguments: string; errors: Partial<Record<keyof SetupOptions, MessageKey>>; detail?: string; nativeError?: number
 }
@@ -35,6 +37,7 @@ interface SetupActions {
   detectPort(protocol: string, host: string): Promise<Detection>
   save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
+  configureChatRoute?(options: ChatRouteOptions): Promise<void>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>
 }
 export interface DesktopSetupService extends SetupActions {

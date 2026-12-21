@@ -94,6 +94,8 @@ To add or improve a translation, see the [community translation guide](docs/tran
 
 ### Open plugins or other programs after ChatGPT
 
+If your setup tool includes ChatRoute, open **Proxy → Add ChatRoute**. Check the local SOCKS5 or mixed port and confirm. WinDivert 2.2 must already be running. ChatRoute requests administrator access at the next launch. Remove it from the same row. [Scope and limitations (Chinese)](docs/chatroute.md#通过配置器添加)
+
 1. Open the setup tool and expand **Advanced settings**. **Companion programs** lists entries in the startup folder and registered extensions. **Protocol v1** means the extension has a valid manifest. Click an entry to view its full name, path and launch arguments. Click Refresh after adding or removing files in the folder.
 2. Click **Add program…**, select the file you normally use to start the plugin, and click **Open**. Supported types are listed below. The tool creates a shortcut, or copies the file if it is already a shortcut. It does not move the original or overwrite an existing file of the same name.
 3. Adding a program takes effect immediately. For first use or an upgrade, also click **Deploy and save** at the bottom, or **Save changes** if already deployed. Programs then open when ChatGPT starts through this tool's desktop shortcut or sign-in startup. Opening ChatGPT from its official icon does not trigger them.

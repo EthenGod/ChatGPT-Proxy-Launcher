@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "SetupCommandLine.h"
+#include "CompanionManifest.h"
+#include "../extensions/chatroute/Probe.h"
+#include <shlobj.h>
+#include <wincrypt.h>
+
+namespace setup::chatroute {
+using automation::IoError;
+using automation::Json;
+inline constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
+
+inline std::wstring Registration(const Paths& paths) {
+    return Join(Join(paths.defaultDirectory, automation::contract::RegistryFolder), std::wstring(Id) + L".json");
+}
+
+inline std::string Asset(WORD id, bool isolated) {
+    // Isolated roots may exercise registration but never receive a working worker or DLL.
+    if (isolated && id != 107) return "isolated ChatRoute fixture";
+    const auto module = GetModuleHandleW(nullptr);
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
+    if (!resource) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
+    const auto size = SizeofResource(module, resource);
+    const auto loaded = LoadResource(module, resource);
+    if (!loaded) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
+    const auto data = static_cast<const char*>(LockResource(loaded));
+    if (!data || !size || size > 8 * 1024 * 1024) throw IoError(ERROR_INVALID_DATA);
+    return {data, size};
+}
+
+inline void Preflight(USHORT port, bool udp) {
+    if (!route::DriverRunning()) throw IoError(ERROR_SERVICE_NOT_ACTIVE);
+    WSADATA ws{};
+    if (WSAStartup(MAKEWORD(2,2), &ws)) throw IoError(WSASYSNOTREADY);
+    struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
+    if (!route::Socks(port)) throw IoError(WSAECONNREFUSED);
+    if (udp && !route::UdpAvailable(port)) throw IoError(WSAEOPNOTSUPP);
+}
+
+// Keep each build and port choice immutable. An active instance may still use
+// its files after unregistering. Re-adding the same package reuses exact bytes.
+inline std::wstring PackageKey(const std::string& exe, USHORT port, bool rtc, bool quic) {
+    BYTE digest[32];
+    DWORD length = sizeof(digest);
+    if (!CryptHashCertificate2(L"SHA256", 0, nullptr, reinterpret_cast<const BYTE*>(exe.data()),
+            static_cast<DWORD>(exe.size()), digest, &length) || length != sizeof(digest)) throw IoError(ERROR_INVALID_DATA);
+    std::wstring key;
+    constexpr wchar_t digits[] = L"0123456789abcdef";
+    for (size_t i = 0; i < 12; ++i) {
+        key += digits[digest[i] >> 4];
+        key += digits[digest[i] & 15];
+    }
+    return key + L"-" + std::to_wstring(port) + (rtc ? L"-r" : L"-n") + (quic ? L"q" : L"n");
+}
+
+struct PackageFile {
+    std::wstring path;
+    std::string bytes;
+    automation::Handle pin;
+    bool created = false;
+    PackageFile(std::wstring file, std::string content) : path(std::move(file)), bytes(std::move(content)) {}
+    void Publish() {
+        automation::CheckPlainPath(path);
+        automation::Handle file(CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (file) {
+            try { automation::WriteBytes(file.value, bytes); }
+            catch (...) {
+                FILE_DISPOSITION_INFO discard{TRUE};
+                SetFileInformationByHandle(file.value, FileDispositionInfo, &discard, sizeof(discard));
+                throw;
+            }
+            created = true;
+            file.Reset();
+        } else if (GetLastError() != ERROR_FILE_EXISTS) throw IoError(GetLastError());
+        pin.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!pin) throw IoError(GetLastError());
+        automation::CheckFileContents(pin.value, bytes);
+    }
+    ~PackageFile() {
+        if (!created) return;
+        pin.Reset();
+        try { automation::RemoveUnchangedFile(path, bytes); } catch (...) {}
+    }
+};
+
+inline void Configure(const Paths& paths, const Json& request, bool isolated, uint32_t& commit) {
+    request.Fields({L"remove", L"port", L"rtc", L"quic"});
+    const bool remove = request.At(L"remove").Bool();
+    const auto port = static_cast<USHORT>(request.At(L"port").Integer(remove ? 0 : 1, remove ? 0 : 65535));
+    const bool rtc = request.At(L"rtc").Bool(), quic = request.At(L"quic").Bool();
+    if (remove && (rtc || quic)) throw IoError(ERROR_INVALID_PARAMETER);
+    const auto root = Join(paths.defaultDirectory, L"ChatRoute");
+    const auto registration = Registration(paths);
+    if (isolated) {
+        CheckIsolatedPath(paths, registration);
+        CheckIsolatedPath(paths, root);
+    }
+    std::string exe;
+    if (!remove) {
+        exe = Asset(104, isolated);
+        if (!isolated) Preflight(port, rtc || quic);
+    }
+    automation::UserLock lock;
+    if (const auto error = lock.AcquireForSetup(paths, isolated)) throw IoError(error);
+    automation::CheckPlainPath(registration);
+    auto updateRegistry = [&](const std::wstring& manifest) {
+        auto warnings = Json::Array();
+        bool saved = false;
+        try {
+            chain::RegistryCommand(remove ? L"companion-remove" : L"companion-register", paths,
+                manifest, remove ? Id : L"", Json::Object(), false, saved, warnings);
+        } catch (...) {
+            // Creating dependency warnings may fail after the record changed.
+            if (!saved) throw;
+        }
+        commit = saved ? 1 : 0;
+    };
+    if (remove) {
+        // Never remove a same-ID installation imported from another package.
+        const auto current = automation::ParseJson(automation::ReadBytes(registration));
+        const auto manifest = automation::FullPath(current.At(L"manifestPath").String());
+        const auto directory = automation::ParentPath(manifest);
+        if (automation::ParentPath(directory) != root || manifest != Join(directory, L"companion.json"))
+            throw IoError(ERROR_ALREADY_EXISTS);
+        updateRegistry(L"");
+        return;
+    }
+    if (GetFileAttributesW(registration.c_str()) != INVALID_FILE_ATTRIBUTES) throw IoError(ERROR_ALREADY_EXISTS);
+    const auto lookup = GetLastError();
+    if (lookup != ERROR_FILE_NOT_FOUND && lookup != ERROR_PATH_NOT_FOUND) throw IoError(lookup);
+    chain::ReadPolicy(paths.defaultDirectory);
+    auto manifest = automation::ParseJson(Asset(107, isolated));
+    if (manifest.At(L"id").String() != Id) throw IoError(ERROR_INVALID_DATA);
+    auto& config = manifest[L"config"];
+    config[L"socksPort"] = Json::Number(port);
+    config[L"rtcSocksPort"] = Json::Number(rtc ? port : 0);
+    config[L"quicSocksPort"] = Json::Number(quic ? port : 0);
+    config[L"requestElevation"] = Json(true);
+    const auto folder = Join(root, PackageKey(exe, port, rtc, quic));
+    const auto sdk = Join(folder, L"sdk");
+    PackageFile program(Join(folder, L"ChatRoute.exe"), std::move(exe));
+    PackageFile dll(Join(sdk, L"WinDivert.dll"), Asset(105, isolated));
+    PackageFile license(Join(sdk, L"LICENSE"), Asset(106, isolated));
+    PackageFile entry(Join(folder, L"companion.json"), automation::WriteJson(manifest));
+    automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
+    const auto result = SHCreateDirectoryExW(nullptr, sdk.c_str(), nullptr);
+    if (result != ERROR_SUCCESS && result != ERROR_ALREADY_EXISTS) throw IoError(result);
+    automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
+    for (auto* file : {&program, &dll, &license, &entry}) file->Publish();
+    updateRegistry(entry.path);
+    for (auto* file : {&program, &dll, &license, &entry}) file->created = false;
+}
+} // namespace setup::chatroute

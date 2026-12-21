@@ -1,3 +1,4 @@
+import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
 import { version as setupVersion } from '../../package.json'
 import { defaultFallback, type SetupOptions, type SetupSnapshot } from './types'
 import type { PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
@@ -72,6 +73,7 @@ export class MockSetupService implements PreviewSetupService {
   private snapshot: SetupSnapshot
   constructor(readonly scenario: Scenario = 'normal', private delay = 1) {
     this.snapshot = {
+      chatRoute: false,
       mcp: { local: false, meetings: false, revision: 'preview' },
       schemaVersion: 1, defaultDirectory, setupVersion, deployedVersion: scenario === 'unknown' ? '' : '1.1.2',
       deployed: !['first', 'missing'].includes(scenario), hasSettings: scenario !== 'first', validArguments: true, notice: '', payloadBytes: 1,
@@ -130,7 +132,14 @@ export class MockSetupService implements PreviewSetupService {
     return { commit: 'saved', message: this.scenario === 'warnings' ? 'ui.save.warnings' : 'setup.status.saved',
       tasks: this.scenario === 'warnings' ? ['startup', 'restart'] : [] }
   }
-  async listPrograms() {
+  async configureChatRoute({ remove }: ChatRouteOptions) {
+    await wait(0)
+    this.snapshot.chatRoute = !remove
+    this.programs = this.programs.filter(p => p.id !== chatRouteId)
+    if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
+      path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
+  }
+  async listPrograms(): Promise<ProgramList> {
     const firstRead = ++this.calls.list === 1
     await wait(100 * this.delay)
     if (firstRead && this.scenario === 'programs-error') throw { nativeError: 5, message: defaultDirectory + '\\StartupApps' }

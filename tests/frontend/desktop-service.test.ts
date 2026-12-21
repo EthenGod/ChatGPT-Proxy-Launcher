@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createSetupService, parseProgramList, parseSaveResult } from '../../frontend/src/platform/setup-service'
 import { desktopWindow } from '../../frontend/src/platform/desktop'
 import fixture from '../fixtures/setup-snapshot.json'
-import { parseOptions } from '../../frontend/src/platform/types'
+import { parseOptions, parseSnapshot } from '../../frontend/src/platform/types'
 
 const surfaces = vi.hoisted(() => ({ setTheme: vi.fn(), setBackgroundColor: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
@@ -92,6 +92,15 @@ describe('desktop command boundary', () => {
     const response = {port: '7897', source: 'Clash Verge Rev', message: 'Detected locally'}
     vi.mocked(invoke).mockResolvedValue(response)
     expect(await createSetupService().detectPort('http', '127.0.0.1')).toEqual(response)
+  })
+  it('uses the scoped ChatRoute command and requires an explicit package capability', async () => {
+    const service = createSetupService()
+    const request = { remove: false, port: 1080, rtc: true, quic: false }
+    vi.mocked(invoke).mockResolvedValueOnce(null)
+    await service.configureChatRoute!(request)
+    expect(invoke).toHaveBeenCalledWith('configure_chatroute', request)
+    expect(parseSnapshot({ ...fixture, chatRoute: false }).chatRoute).toBe(false)
+    expect(() => parseSnapshot({ ...fixture, chatRoute: 'false' })).toThrow()
   })
   it('reads the fixed companion roots and rejects ambiguous identities or badge values', async () => {
     const row = { id: 'org.example.tool', name: 'Example', path: 'tool.exe', arguments: '', status: 'adapted' }

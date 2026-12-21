@@ -1,6 +1,6 @@
 # ChatRoute 链式转发实验
 
-ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Meetings 原生程序的部分 HTTPS 连接交给本机 SOCKS5 代理。可按需开启 [WebRTC 和 QUIC 转发](#可选的-webrtc-udp-转发)。默认不构建、不注册。启动器和配置器不带转发代码、DLL 或驱动。
+ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Meetings 原生程序的部分 HTTPS 连接交给本机 SOCKS5 代理。可按需开启 [WebRTC 和 QUIC 转发](#可选的-webrtc-udp-转发)。普通构建不打包扩展。可选配置器内嵌 ChatRoute 和 WinDivert 用户态 DLL，不含驱动。启动器本体不带转发代码。
 
 ## 先确认是否适用
 
@@ -11,6 +11,16 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 - 不接管 DNS。WebRTC 和 QUIC 默认都关闭。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
 - 驱动会先检查符合地址条件的出站 TCP 443 初始空 SYN。其他程序也可能增加建连延迟。先查连接归属，再核对进程和文件。首次命中时读取目标文件，之后只缓存仍存活的进程。最多同时处理 16 条 TCP 连接。每条使用独立的本地监听和两个工作线程。监听绑定原始本机网卡地址，只接收与预期远端地址和端口一致的连接。
 - 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、文件更新、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
+
+## 通过配置器添加
+
+1. 用内含 ChatRoute 的配置器展开 **代理**。在 **Skydive 和 Meetings 代理** 一行点击 **添加 ChatRoute**。
+2. 阅读授权与代理范围。填写本机免认证 SOCKS5 或混合端口。默认只选 HTTPS。需要测试语音或 QUIC 时，分别打开 WebRTC 或 QUIC。两个选项共用该端口。
+3. 点击 **加入链式启动**。配置器只检查当前驱动服务状态、本机 SOCKS5 握手和所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。
+4. 在 **高级设置 → 附加程序** 确认 ChatRoute 已适配。下次启动器新建 ChatGPT 进程时再确认 Windows 授权。若此前已有请求失败，请在组件就绪后重新打开目标页面。
+5. 回到 **代理**，点击 **移除 ChatRoute** 可以停止以后派发。关闭普通代理开关不会移除扩展。当前实例不会被强制关闭。完全退出 ChatGPT 后再重新添加即可换端口。手动注册的包仍由原工具管理。
+
+注册只使用配置器内置的程序和清单。组件存放在默认配置目录的 `ChatRoute` 子目录，和普通启动目录分开。不同构建和端口组合分开保存。重新添加时逐字节检查文件，遇到冲突不会覆盖。移除注册会保留文件。设置中的通用代理端口只用于首次填入，之后更改不会自动改写此扩展。
 
 ## 单独构建
 
@@ -25,6 +35,8 @@ $exe = Join-Path $package 'ChatRoute.exe'
 $check = Start-Process -FilePath $exe -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
 if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCode))" }
 ```
+
+给上面的构建命令加 `-WithSetup` 可同时构建 `outputs\ChatGPTLauncherSetup.exe`。这会先运行离线包测试，再为本次构建设置 `CHATGPT_CHATROUTE_PACKAGE`。构建环境只应指定自己审核过的包。配置器内嵌该目录的 EXE、用户态 DLL 和许可证，清单使用仓库模板。普通构建不要求 SDK。目标程序更新后要重新制作带有新摘要的包。
 
 输出到新建的 `work\chatroute-…\package`。保留整个目录。长期使用前移到只有自己和管理员能写入的本地固定位置，更新上面的三个路径变量。不要将 EXE 另放入普通附加程序目录。不要分享带本机配置的包。
 

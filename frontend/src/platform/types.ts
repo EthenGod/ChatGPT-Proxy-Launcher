@@ -23,6 +23,7 @@ export interface McpSettings {
 }
 
 export interface SetupSnapshot {
+  chatRoute?: boolean
   mcp?: McpSettings
   schemaVersion: 1
   setupVersion: string
@@ -57,6 +58,7 @@ export function parseOptions(value: unknown): SetupOptions {
 /** A malformed/older native response must never become a partially valid form. */
 export function parseSnapshot(value: unknown): SetupSnapshot {
   const state = nativeRecord(value)
+  if (state.chatRoute !== undefined && typeof state.chatRoute !== 'boolean') throw new Error('Invalid ChatRoute state')
   if (state.mcp !== undefined) {
     const mcp = nativeRecord(state.mcp)
     if (typeof mcp.local !== 'boolean' || typeof mcp.meetings !== 'boolean' || typeof mcp.revision !== 'string') {

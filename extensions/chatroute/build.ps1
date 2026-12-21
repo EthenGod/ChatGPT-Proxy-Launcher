@@ -8,6 +8,7 @@ param(
     [ValidateRange(0,65535)][int]$RtcSocksPort = 0,
     [ValidateRange(0,65535)][int]$QuicSocksPort = 0,
     [switch]$RequestElevation,
+    [switch]$WithSetup,
     [switch]$TestPackets
 )
 $ErrorActionPreference = 'Stop'
@@ -46,7 +47,7 @@ try {
     $compile = "call tools\msvc-env.cmd && cl /nologo @tools\msvc-common.rsp /O2 /MT /guard:cf /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\ /Fe:$folder\package\ChatRoute.exe extensions\chatroute\Controller.cpp extensions\chatroute\Worker.cpp src\AutomationJson.cpp src\AutomationIO.cpp /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib"
     & cmd.exe /d /c $compile | Out-Host
     if ($LASTEXITCODE) { throw "ChatRoute build failed ($LASTEXITCODE)" }
-    if ($TestPackets) {
+    if ($TestPackets -or $WithSetup) {
         $testSdk = Join-Path $build 'sdk'
         $null = [IO.Directory]::CreateDirectory($testSdk)
         Copy-Item -LiteralPath (Join-Path $runtime 'WinDivert.dll') -Destination $testSdk
@@ -65,3 +66,11 @@ $manifest.config.requestElevation = [bool]$RequestElevation
 $path = Join-Path $package 'companion.json'
 [IO.File]::WriteAllText($path,($manifest | ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
 $path
+if ($WithSetup) {
+    $before = $env:CHATGPT_CHATROUTE_PACKAGE
+    try {
+        $env:CHATGPT_CHATROUTE_PACKAGE = $package
+        & (Join-Path $root 'build.cmd') | Out-Host
+        if ($LASTEXITCODE) { throw "Configuration tool build failed ($LASTEXITCODE)" }
+    } finally { $env:CHATGPT_CHATROUTE_PACKAGE = $before }
+}

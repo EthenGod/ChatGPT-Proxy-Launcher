@@ -60,6 +60,7 @@ export function createSetupService(): DesktopSetupService {
     save: async (options, mcp) => parseSaveResult(await call('save_setup', mcp ? { options, mcp } : { options })),
     chooseDirectory: async initial => (await call<{ path: string }>('choose_setup_directory', { initial })).path || null,
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
+    configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),

@@ -137,6 +137,23 @@ async fn add_setup_program(
     .await
 }
 #[tauri::command]
+async fn configure_chatroute(
+    state: tauri::State<'_, NativeState>,
+    remove: bool,
+    port: u16,
+    rtc: bool,
+    quic: bool,
+) -> Result<(), BridgeError> {
+    let _: serde_json::Value = action(
+        &state,
+        Action::ChatRoute,
+        serde_json::json!({"remove":remove,"port":port,"rtc":rtc,"quic":quic}),
+        0,
+    )
+    .await?;
+    Ok(())
+}
+#[tauri::command]
 async fn list_setup_programs(
     state: tauri::State<'_, NativeState>,
 ) -> Result<ProgramList, BridgeError> {
@@ -392,6 +409,7 @@ fn main() {
             choose_setup_directory,
             add_setup_program,
             list_setup_programs,
+            configure_chatroute,
             open_setup_location,
             set_setup_preferences
         ])

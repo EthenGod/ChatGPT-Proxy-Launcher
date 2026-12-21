@@ -117,6 +117,22 @@ foreach ($exe in @($production, $desktop)) {
     try { $noticeHash = [BitConverter]::ToString($hash.ComputeHash($noticeBytes)).Replace('-', '') }
     finally { $hash.Dispose() }
     Require ($noticeHash -eq $metadata.noticeSha256) 'Embedded notice executable differs from its own build'
+    if ($exe -eq $production -and $env:CHATGPT_CHATROUTE_PACKAGE) {
+        $files = @{
+            104 = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'ChatRoute.exe'
+            105 = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\WinDivert.dll'
+            106 = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\LICENSE'
+            107 = Join-Path $ProjectRoot 'extensions\chatroute\companion.json'
+        }
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try {
+            foreach ($id in $files.Keys) {
+                $resourceHash = [BitConverter]::ToString($hash.ComputeHash([SetupPeResource]::Read($exe, $id, 10))).Replace('-', '')
+                Require ($resourceHash -eq (Get-FileHash -LiteralPath $files[$id] -Algorithm SHA256).Hash) "ChatRoute asset mismatch $id"
+            }
+        } finally { $hash.Dispose() }
+        Write-Host 'PASS embedded ChatRoute package, pinned library, license and clean manifest'
+    }
     $pairedLauncher = if ($exe -eq $production) { $launcher } else { Join-Path $ProjectRoot 'work\ui-test-native\ChatGPTProxyLauncher.exe' }
     $expectedNotice = [BitConverter]::ToString([SetupPeResource]::Read($pairedLauncher, 104, 10)).Replace('-', '')
     Require ($expectedNotice -eq $noticeHash) 'Launcher does not recognize the embedded notice executable'

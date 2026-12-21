@@ -213,6 +213,11 @@ button svg { flex-shrink: 0; }
 .fallback-field .menu-trigger { justify-content: space-between; text-align: start; }
 .fallback-field .field-heading, .fallback-hint { color: var(--gray-11); font-size: 12px; line-height: 18px; }
 .fallback-hint { overflow-wrap: anywhere; }
+.chatroute-row { flex-wrap: wrap; gap: 6px 12px; }
+.chatroute-row .control-button { min-height: 32px; margin-inline-start: auto; padding: 4px 10px; gap: 4px; }
+.chatroute-options { display: grid; gap: 4px; }
+.chatroute-options .setting-row { padding-inline: 0; }
+.chatroute-options .field { margin-bottom: 4px; }
 .programs-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; container: companions / inline-size; }
 .programs-heading { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .programs-label, .program-actions, .program-title, .program-identity { display: flex; align-items: center; }

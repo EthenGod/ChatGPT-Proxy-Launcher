@@ -179,6 +179,7 @@ fn native_action_ids_match_the_cpp_contract() {
         ("SETUP_OPEN_LOCATION", Action::OpenLocation),
         ("SETUP_PREFERENCES", Action::Preferences),
         ("SETUP_LIST_PROGRAMS", Action::ListPrograms),
+        ("SETUP_CHATROUTE", Action::ChatRoute),
     ];
     assert_eq!(ids.len(), actions.len());
     for (name, action) in actions {

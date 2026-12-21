@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupBridge.h"
+#include "SetupChatRoute.h"
 #include "SetupCommandLine.h"
 #include "SetupNative.h"
 #include "Localization.h"
@@ -297,6 +298,10 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"options"] = Options(loaded.options);
         state[L"defaultDirectory"] = Json(paths.defaultDirectory);
         state[L"preferences"] = Preferences(isolated);
+        if (isolated || FindResourceW(nullptr, MAKEINTRESOURCEW(104), RT_RCDATA)) {
+            const auto entry = setup::chatroute::Registration(paths);
+            state[L"chatRoute"] = Json(GetFileAttributesW(entry.c_str()) != INVALID_FILE_ATTRIBUTES);
+        }
         state[L"payloadBytes"] = Json::Number(setup::EmbeddedPayload(GetModuleHandleW(nullptr)).size);
         Deliver(state, *output);
         return ERROR_SUCCESS;
@@ -395,6 +400,11 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             response[L"conflictDirectory"] = Json(result.conflictDirectory);
             response[L"nativeError"] = Json::Number(result.code);
             response[L"options"] = Options(options);
+        } else if (action == SETUP_CHATROUTE) {
+            Deliver(response, *output);
+            try { setup::chatroute::Configure(paths, request, isolated, *commit); }
+            catch (...) { setup_bridge_free(output); throw; }
+            return ERROR_SUCCESS;
         } else if (action == SETUP_LIST_PROGRAMS) {
             request.Fields({});
             response = Programs(paths, isolated);
