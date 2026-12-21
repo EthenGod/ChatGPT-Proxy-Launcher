@@ -4,6 +4,7 @@ namespace chatroute_tests {
 struct Loopback {
     SOCKET server=INVALID_SOCKET;
     std::atomic<bool> done{false}, reject{false};
+    std::atomic<int> association{0};
     std::thread thread;
     int Start() {
         WSADATA w{};
@@ -22,8 +23,21 @@ struct Loopback {
                 DWORD ms=1000;
                 setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
                 char request[3]{};
-                if (recv(s,request,3,MSG_WAITALL)==3 && !memcmp(request,"\5\1\0",3))
+                if (recv(s,request,3,MSG_WAITALL)==3 && !memcmp(request,"\5\1\0",3)) {
                     send(s,reject ? "\5\xff" : "\5\0",2,0);
+                    char target[10]{};
+                    if (!reject && recv(s,target,10,MSG_WAITALL)==10 &&
+                        !memcmp(target,"\5\3\0\1\x7f\0\0\1",8) && (target[8] || target[9])) {
+                        const auto mode=association.load();
+                        target[1]=mode==0 ? 7 : 0;
+                        if(mode==2) target[4]=10; // external relay
+                        if(mode==3) target[8]=target[9]=0;
+                        if(mode==4) memset(target+4,0,4);
+                        if(mode==5) target[3]=3; // never look up an unsolicited hostname
+                        send(s,target,4,0);
+                        send(s,target+4,6,0);
+                    }
+                }
                 closesocket(s);
             }
         });
@@ -61,6 +75,8 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(c.document.At(L"retry").At(L"maxAttempts").Integer(1,1)==1);
     REQUIRE(!c.document.At(L"config").At(L"requestElevation").Bool());
     auto& config=c.document[L"config"];
+    REQUIRE(config.At(L"rtcSocksPort").Integer(0,0)==0);
+    config.object.erase(L"rtcSocksPort"); // older overrides keep HTTPS-only behavior
     config[L"socksPort"]=Json::Number(port);
     c.Save();
     const auto host=Join(c.root,L"test-host.json");
@@ -88,6 +104,17 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     config[L"socksPort"]=Json::Number(port); config[L"extra"]=Json(true); c.Save();
     REQUIRE(check(L"failed",L"invalid-config"));
     config.object.erase(L"extra"); c.Save();
+    config[L"rtcSocksPort"]=Json::Number(65536); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config[L"rtcSocksPort"]=Json::Number(port); c.Save();
+    for(int mode:{0,2,3,5}) {
+        proxy.association=mode;
+        REQUIRE(Invoke(app,L"--check")==8);
+    }
+    REQUIRE(check(L"failed",L"rtc-proxy-unavailable"));
+    proxy.association=4;
+    REQUIRE(Invoke(app,L"--check")==0);
+    config.object.erase(L"rtcSocksPort"); c.Save();
     proxy.reject=true;
     REQUIRE(check(L"failed",L"proxy-unavailable"));
     proxy.reject=false;
@@ -105,6 +132,9 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     c.document[L"readiness"][L"timeoutMs"]=Json::Number(5000); c.Save();
     REQUIRE(check(L"ready") && Invoke(app,L"--status")==0);
     REQUIRE(check(L"already-running"));
+    config[L"rtcSocksPort"]=Json::Number(port); c.Save();
+    REQUIRE(check(L"failed",L"config-conflict"));
+    config[L"rtcSocksPort"]=Json::Number(0); c.Save();
     proxy.reject=true;
     REQUIRE(check(L"failed",L"proxy-unavailable"));
     proxy.reject=false;
@@ -120,7 +150,15 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(Invoke(app,L"--stop")==0 && Invoke(app,L"--status")==3);
     change[L"overrides"][L"enabled"]=Json(true);
     REQUIRE(c.Call(L"companion-configure",change).At(L"exitCode").Integer(0,255)==0);
+    Loopback rtc;
+    const int second=rtc.Start();
+    REQUIRE(second>0 && second!=port);
+    rtc.association=1;
+    config[L"rtcSocksPort"]=Json::Number(second); c.Save();
     REQUIRE(check(L"ready"));
+    REQUIRE(check(L"already-running") && Invoke(app,L"--status")==0);
+    rtc.association=0;
+    REQUIRE(check(L"failed",L"rtc-proxy-unavailable") && Invoke(app,L"--status")==4);
     REQUIRE(DeleteFileW(host.c_str()));
     for(int i=0;i<25 && Invoke(app,L"--status")!=3;++i) Sleep(80);
     REQUIRE(Invoke(app,L"--status")==3);

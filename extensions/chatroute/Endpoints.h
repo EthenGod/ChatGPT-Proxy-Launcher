@@ -78,4 +78,45 @@ inline DWORD tcpOwner(const Endpoint& from, const Endpoint& to) {
     }
     return 0;
 }
+// UDP has no remote tuple in the Windows table. Refuse shared ports, even
+// with a wildcard binding. Look up every send and reply to catch port reuse.
+inline DWORD udpOwner(const Endpoint& local) {
+    thread_local std::vector<BYTE> rows(8192);
+    DWORD owner=0;
+    for (const auto family : {AF_INET,AF_INET6}) {
+        if (local.si_family==AF_INET6 && family==AF_INET) continue;
+        DWORD n=static_cast<DWORD>(rows.size());
+        auto rc=GetExtendedUdpTable(rows.data(),&n,FALSE,family,UDP_TABLE_OWNER_PID,0);
+        if (rc==ERROR_INSUFFICIENT_BUFFER && n<=1024*1024) {
+            rows.resize(n+4096);
+            n=static_cast<DWORD>(rows.size());
+            rc=GetExtendedUdpTable(rows.data(),&n,FALSE,family,UDP_TABLE_OWNER_PID,0);
+        }
+        if (rc!=NO_ERROR) return 0;
+        if (family==AF_INET) {
+            auto t=reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(rows.data());
+            for (DWORD i=0;i<t->dwNumEntries;++i) {
+                const auto& row=t->table[i];
+                if (row.dwLocalPort!=portOf(local) ||
+                    (row.dwLocalAddr && row.dwLocalAddr!=local.Ipv4.sin_addr.s_addr)) continue;
+                if (owner || !row.dwOwningPid) return 0;
+                owner=row.dwOwningPid;
+            }
+        } else {
+            auto t=reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(rows.data());
+            for (DWORD i=0;i<t->dwNumEntries;++i) {
+                const auto& row=t->table[i];
+                if (row.dwLocalPort!=portOf(local)) continue;
+                // A dual-stack wildcard can overlap IPv4, including on
+                // systems where the v4 entry is not listed separately.
+                if (local.si_family==AF_INET) return 0;
+                const IN6_ADDR any{};
+                if (memcmp(row.ucLocalAddr,&any,16) && memcmp(row.ucLocalAddr,&local.Ipv6.sin6_addr,16)) continue;
+                if (owner || !row.dwOwningPid || row.dwLocalScopeId) return 0;
+                owner=row.dwOwningPid;
+            }
+        }
+    }
+    return owner;
+}
 } // namespace route::relay

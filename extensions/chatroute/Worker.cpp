@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "Targets.h"
+#include "SocksUdp.h"
 #include "Session.h"
 #include "../../src/AutomationIO.h"
 #include <windivert.h>
@@ -15,7 +16,7 @@ template<class Fn> bool resolve(Fn& fn,HMODULE lib,const char* name){
 struct Api {
     HMODULE module{};
     ~Api(){ if(module) FreeLibrary(module); }
-    API(Open);API(Close);API(Recv);API(Send);API(HelperParsePacket);
+    API(Open);API(Close);API(Recv);API(RecvEx);API(Send);API(HelperParsePacket);
     API(HelperCalcChecksums);API(Shutdown);API(HelperCompileFilter);
     bool init(){
         WCHAR path[2048];auto n=GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
@@ -29,7 +30,7 @@ struct Api {
         module=LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!module)return false;
 #define LOAD(name) resolve(name,module,"WinDivert" #name)
-        return LOAD(Open)&&LOAD(Close)&&LOAD(Recv)&&LOAD(Send)&&LOAD(HelperParsePacket)&&
+        return LOAD(Open)&&LOAD(Close)&&LOAD(Recv)&&LOAD(RecvEx)&&LOAD(Send)&&LOAD(HelperParsePacket)&&
                LOAD(HelperCalcChecksums)&&LOAD(Shutdown)&&LOAD(HelperCompileFilter);
 #undef LOAD
     }
@@ -39,10 +40,14 @@ struct Packet {
     unsigned char raw[65536]; UINT n{};
     WINDIVERT_ADDRESS addr{};
     PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
+    PWINDIVERT_UDPHDR udp{};
+    void parse() {
+        ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
+        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
+    }
     bool read(HANDLE h){
         if(!api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
-        ip=nullptr;ip6=nullptr;tcp=nullptr;
-        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,nullptr,nullptr,nullptr,nullptr,nullptr);
+        parse();
         return true;
     }
     void reflect(USHORT proxy){
@@ -57,6 +62,9 @@ struct Packet {
         if(!api.Send(h,raw,n,nullptr,&addr))ending=true;
     }
 };
+} // namespace route::relay
+#include "Rtc.h"
+namespace route::relay {
 struct Flow {
     std::atomic<bool> done{true};
     std::thread worker;
@@ -128,9 +136,11 @@ struct Flow {
         return true;
     }
 };
-void watch(HANDLE h,Packet& packet,Session& session){
+void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort){
     std::array<Flow,16> flows;
+    std::array<RtcFlow,rtcLimit> streams;
     while(packet.read(h)){
+        bool consumed=false;
         try{
             if(!ending && (packet.ip || packet.ip6) && packet.tcp){
                 auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
@@ -145,18 +155,40 @@ void watch(HANDLE h,Packet& packet,Session& session){
                     // Never redirect a connection without a functioning exact-tuple handler.
                     if(slot==flows.end() || !slot->start(packet,counts)) Count(counts.skipped);
                 }
+            } else if(!ending && rtcPort && packet.udp) {
+                Endpoint from{},to{};
+                if(datagram(packet,from,to) && rtcRequest(reinterpret_cast<BYTE*>(packet.udp+1),
+                    ntohs(packet.udp->Length)-8u)){
+                    const auto pid=udpOwner(from);
+                    // Pin the process before verifying its identity. A new owner
+                    // with a recycled PID must not inherit the old association.
+                    Kernel process(pid ? OpenProcess(SYNCHRONIZE,FALSE,pid) : nullptr);
+                    const int app=process.h ? authorized(pid) : 0;
+                    if(app && udpOwner(from)==pid && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
+                        auto& counts=session.rtc[app-1];
+                        Count(counts.selected);
+                        consumed=true; // Do not retry a selected request directly on proxy failure.
+                        const bool duplicate=std::any_of(streams.begin(),streams.end(),[&](const RtcFlow& f){
+                            return !f.done && samePeer(f.peer.local,from) && samePeer(f.peer.remote,to);
+                        });
+                        auto slot=std::find_if(streams.begin(),streams.end(),[](const RtcFlow& f){return f.done.load();});
+                        if(duplicate || slot==streams.end() || !slot->start(packet,from,to,process,pid,rtcPort,counts))
+                            Count(counts.failed);
+                    }
+                }
             }
         }catch(...){ending=true;}
-        packet.sendTo(h);
+        if(!consumed)packet.sendTo(h);
         for(auto& f:flows)if(f.done)f.finish();
+        if(rtcPort)for(auto& f:streams)if(f.done)f.finish();
     }
     ending=true;
+    for(auto& f:streams)f.finish();
     for(auto& f:flows)f.finish();
 }
-// Only empty, outbound initial SYNs. Payload packets are matched by
-// separate four-tuples created after both PID and binary verification.
-constexpr char filterSyn[]="outbound and tcp and !loopback and tcp.DstPort == 443 and "
-        "tcp.Syn and !tcp.Ack and tcp.PayloadLength == 0 and "
+// Only empty TCP SYNs by default. The optional UDP selector admits STUN
+// headers, never all traffic to UDP 443. Subsequent filters pin both endpoints.
+constexpr char destinations[]=
         "((ipv6 and ipv6.SrcAddr >= 2000:: and ipv6.SrcAddr < 4000:: and "
         "ipv6.DstAddr >= 2000:: and ipv6.DstAddr < 4000::) or (ip and ip.DstAddr >= 1.0.0.0 and "
         "ip.DstAddr < 224.0.0.0 and (ip.DstAddr < 127.0.0.0 or ip.DstAddr >= 128.0.0.0) and "
@@ -165,13 +197,23 @@ constexpr char filterSyn[]="outbound and tcp and !loopback and tcp.DstPort == 44
         "(ip.DstAddr < 192.168.0.0 or ip.DstAddr >= 192.169.0.0) and "
         "(ip.DstAddr < 169.254.0.0 or ip.DstAddr >= 169.255.0.0) and "
         "(ip.DstAddr < 100.64.0.0 or ip.DstAddr >= 100.128.0.0)))";
+std::string initialFilter(bool rtcEnabled) {
+    std::string filter="outbound and !loopback and ((tcp and tcp.DstPort == 443 and "
+        "tcp.Syn and !tcp.Ack and tcp.PayloadLength == 0)";
+    if(rtcEnabled)filter+=" or (udp and (udp.DstPort == 3478 or udp.DstPort == 443) and "
+        "udp.PayloadLength >= 20 and udp.PayloadLength <= 8192 and udp.Payload32[1] == 0x2112A442 and "
+        "(udp.Payload16[0] == 1 or udp.Payload16[0] == 3) and "
+        "(ipv6 or (ip.DstAddr < 198.18.0.0 or ip.DstAddr >= 198.20.0.0)))";
+    return filter+") and "+destinations;
+}
 } // namespace route::relay
 
 namespace route {
 bool LibraryAvailable(){
     try {
-        return relay::api.init() && relay::api.HelperCompileFilter(relay::filterSyn,WINDIVERT_LAYER_NETWORK,
-            nullptr,0,nullptr,nullptr);
+        return relay::api.init() && relay::api.HelperCompileFilter(relay::initialFilter(false).c_str(),
+            WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr) &&
+            relay::api.HelperCompileFilter(relay::initialFilter(true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
     } catch(...) { return false; }
 }
 int Serve(Session& session,HANDLE owner,USHORT port){
@@ -181,10 +223,12 @@ int Serve(Session& session,HANDLE owner,USHORT port){
     proxyPort=htons(port);
     std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
     if(!packet)return 14;
-    HANDLE h=api.Open(filterSyn,WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
+    const auto rtcPort=session.rtcPort;
+    if(rtcPort>65535)return 14;
+    HANDLE h=api.Open(initialFilter(rtcPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
     try {
-        std::thread monitor(watch,h,std::ref(*packet),std::ref(session));
+        std::thread monitor(watch,h,std::ref(*packet),std::ref(session),static_cast<USHORT>(rtcPort));
         Pulse(session);
         Set(session,Online);
         while(!ending && !Stopped(session) && WaitForSingleObject(owner,300)==WAIT_TIMEOUT)

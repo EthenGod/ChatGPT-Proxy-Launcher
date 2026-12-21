@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.ethengod.chatroute",
   "name": "ChatRoute",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "requires": ["ready-file-v1"],
   "entry": {
     "runtime": "exe",
@@ -14,5 +14,5 @@
   "dependsOn": [],
   "readiness": { "mode": "signal", "timeoutMs": 30000 },
   "retry": { "maxAttempts": 1, "safe": false },
-  "config": { "socksPort": 1080, "requestElevation": false }
+  "config": { "socksPort": 1080, "rtcSocksPort": 0, "requestElevation": false }
 }

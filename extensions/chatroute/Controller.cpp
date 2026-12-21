@@ -14,6 +14,7 @@
 #include "../../src/NativeMemory.h"
 #include "Context.h"
 #include "Session.h"
+#include "SocksUdp.h"
 
 namespace route {
 namespace {
@@ -144,6 +145,9 @@ bool Socks(USHORT port) {
     return send(s.value,"\5\1\0",3,0)==3 && recv(s.value,answer,2,MSG_WAITALL)==2 &&
            answer[0]==5 && answer[1]==0;
 }
+bool UdpAvailable(DWORD port) {
+    return !port || (port<=65535 && rtc::Association().open(static_cast<USHORT>(port)));
+}
 bool Healthy(Session& s) {
     const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
     return !Stopped(s) && s.state==Online && beat>0 && GetTickCount64()-static_cast<ULONGLONG>(beat)<2500;
@@ -201,7 +205,8 @@ int Start(Context& c) {
     if (shared.existing) {
         Handle controller;
         if (!Controller(s,controller) || !Healthy(s)) return c.Fail(L"instance-busy");
-        if (s.port!=c.port) return c.Fail(L"config-conflict");
+        if (s.port!=c.port || s.rtcPort!=c.rtcPort) return c.Fail(L"config-conflict");
+        if (!UdpAvailable(c.rtcPort)) return c.Fail(L"rtc-proxy-unavailable");
         if (!Socks(c.port) || !Healthy(s)) return c.Fail(L"proxy-unavailable");
         return c.Send(L"already-running",nullptr,s.owner,s.created) ? 0 : 1;
     }
@@ -210,8 +215,10 @@ int Start(Context& c) {
     if (!DriverRunning()) return c.Fail(L"driver-unavailable");
     if (!LibraryAvailable()) return c.Fail(L"library-invalid");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
+    if (!UdpAvailable(c.rtcPort)) return c.Fail(L"rtc-proxy-unavailable");
     if (GetTickCount64()+1500>=c.deadline) return c.Fail(L"deadline-too-short");
     s.owner=GetCurrentProcessId(); s.created=Birth(GetCurrentProcess()); s.port=c.port;
+    s.rtcPort=c.rtcPort;
     s.deadline=c.deadline-1200;
     if (!s.created || BCryptGenRandom(nullptr,reinterpret_cast<BYTE*>(&s.nonce),sizeof(s.nonce),
                                      BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0 || !s.nonce) return c.Fail(L"session-unavailable");
@@ -234,6 +241,7 @@ int Start(Context& c) {
         WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) return c.Fail(L"worker-not-ready");
     if (!ChatOpen(host)) return c.Fail(L"chat-unavailable");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
+    if (!UdpAvailable(c.rtcPort)) return c.Fail(L"rtc-proxy-unavailable");
     if (!Healthy(s) || GetTickCount64()>=s.deadline || !c.Send(L"ready")) return 1;
     while (WaitForSingleObject(child.value,400)==WAIT_TIMEOUT && Healthy(s) && ChatOpen(host)) {}
     return 0;
@@ -250,6 +258,13 @@ int Stats(Session& session) {
         DWORD written=0;
         if (n<=0 || !WriteFile(output,buffer,static_cast<DWORD>(n),&written,nullptr) ||
             written!=static_cast<DWORD>(n)) return 2;
+        if (session.rtcPort) {
+            const auto& u=session.rtc[i];
+            const auto len=sprintf_s(buffer,"%s rtcSelected=%ld rtcAssociated=%ld rtcSent=%ld rtcReceived=%ld rtcFailed=%ld\n",
+                i ? "meetings" : "skydive",u.selected,u.associated,u.sent,u.received,u.failed);
+            if (len<=0 || !WriteFile(output,buffer,static_cast<DWORD>(len),&written,nullptr) ||
+                written!=static_cast<DWORD>(len)) return 2;
+        }
     }
     return 0;
 }
@@ -261,7 +276,8 @@ int Main(int argc, wchar_t** argv) {
         if (!shared.data || !Controller(*shared.data,owner)) return 3;
         if (!wcscmp(argv[1],L"--stats")) return Stats(*shared.data);
         if (!wcscmp(argv[1],L"--status"))
-            return Healthy(*shared.data) && Socks(static_cast<USHORT>(shared.data->port)) ? 0 : 4;
+            return Healthy(*shared.data) && Socks(static_cast<USHORT>(shared.data->port)) &&
+                UdpAvailable(shared.data->rtcPort) ? 0 : 4;
         InterlockedExchange(&shared.data->stop,1);
         return WaitForSingleObject(owner.value,7000)==WAIT_OBJECT_0 ? 0 : 4;
     }
@@ -274,7 +290,8 @@ int Main(int argc, wchar_t** argv) {
         context.input[L"config"]=manifest.At(L"config");
         context.input[L"arguments"]=manifest.At(L"entry").At(L"arguments");
         context.Configure();
-        return Socks(context.port) ? 0 : 7;
+        if (!Socks(context.port)) return 7;
+        return UdpAvailable(context.rtcPort) ? 0 : 8;
     }
     if (argc!=2 || wcscmp(argv[1],L"--chain")) return 2;
     Context context;

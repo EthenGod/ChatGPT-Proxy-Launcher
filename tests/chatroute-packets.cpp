@@ -34,7 +34,7 @@ static bool CheckFamily(bool v6) {
     tcp->HdrLength=5; tcp->Syn=1; tcp->SrcPort=htons(54123); tcp->DstPort=htons(443);
     decltype(&WinDivertHelperEvalFilter) evaluate{};
     CHECK(resolve(evaluate,api.module,"WinDivertHelperEvalFilter"));
-    auto selected = [&]{ return evaluate(filterSyn,p.raw,p.n,&p.addr); };
+    auto selected = [&]{ return evaluate(initialFilter(false).c_str(),p.raw,p.n,&p.addr); };
     CHECK(selected());
     tcp->Ack=1; CHECK(!selected()); tcp->Ack=0;
     tcp->DstPort=htons(80); CHECK(!selected()); tcp->DstPort=htons(443);
@@ -55,9 +55,23 @@ static bool CheckFamily(bool v6) {
     CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) && tcp->Checksum);
     return true;
 }
-int main() {
+#include "chatroute-rtc.h"
+int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!route::LibraryAvailable() || !CheckFamily(false) || !CheckFamily(true)) return 1;
-    puts("PASS ChatRoute packet filter and bidirectional IPv4/IPv6 reflection with WinDivert helpers (offline).");
+    if (!route::LibraryAvailable()) return 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-owner")) return BenchOwner() ? 0 : 1;
+    if ((argc==3 && !strcmp(argv[1],"--rtc-loopback")) || (argc==5 && !strcmp(argv[1],"--rtc-ice"))) {
+        USHORT ports[3]{};
+        for(int i=2;i<argc;++i){
+            char* end{};
+            auto port=strtoul(argv[i],&end,10);
+            if (*end || !port || port>65535) return 2;
+            ports[i-2]=static_cast<USHORT>(port);
+        }
+        return (argc==3 ? LoopRtc(ports[0]) : IceLoop(ports[0],ports[1],ports[2])) ? 0 : 1;
+    }
+    if (argc!=1) return 2;
+    if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true)) return 1;
+    puts("PASS ChatRoute TCP and opt-in STUN/TURN IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }
