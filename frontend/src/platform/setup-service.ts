@@ -1,10 +1,35 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
-import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, Detection } from '../features/setup/contract'
+import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, ProgramDisplay, Detection } from '../features/setup/contract'
 import type { MessageKey } from '../i18n'
 import catalog from '../../../locales/zh-CN.json'
 
 const messageKey = (value: unknown): value is MessageKey => typeof value === 'string' && Object.hasOwn(catalog.strings, value)
+function parseDisplay(input: unknown): ProgramDisplay | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return
+  const data = nativeRecord(input)
+  if (typeof data.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(data.version)) return
+  const text = (value: unknown, limit: number) => typeof value === 'string' && value.trim()
+    && value.length <= limit && !/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(value) ? value : undefined
+  const labels = (source: Record<string, unknown>) => ({
+    displayName: text(source.displayName, 80), description: text(source.description, 512),
+  })
+  const display: ProgramDisplay = { version: data.version, developer: text(data.developer, 100), ...labels(data) }
+  if (data.icon === 'builtin:network' || data.icon === 'builtin:app' || data.icon === 'builtin:terminal') display.icon = data.icon
+  for (const field of ['projectUrl', 'issuesUrl'] as const) {
+    const url = text(data[field], 1024)
+    if (url && /^https:\/\/(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]+(?:[/?#][!-~]*)?$/.test(url) && !/[\\"><^{}|]/.test(url)) display[field] = url
+  }
+  if (data.translations && typeof data.translations === 'object' && !Array.isArray(data.translations)) {
+    const translations = nativeRecord(data.translations)
+    display.translations = {}
+    for (const locale of ['zh-CN', 'en-US', 'ja-JP']) {
+      const item = translations[locale]
+      if (item && typeof item === 'object' && !Array.isArray(item)) display.translations[locale] = labels(nativeRecord(item))
+    }
+  }
+  return display
+}
 export function parseProgramList(value: unknown): ProgramList {
   const list = nativeRecord(value)
   if (typeof list.incomplete !== 'boolean' || !Array.isArray(list.entries)) throw new Error('Invalid program list')
@@ -20,7 +45,10 @@ export function parseProgramList(value: unknown): ProgramList {
       || typeof row.status !== 'string' || !['ordinary', 'adapted', 'adapted-disabled', 'disabled', 'invalid', 'unavailable', 'dependency-blocked'].includes(row.status)) throw new Error('Invalid program entry')
     ids.add(row.id)
     const icon = typeof row.icon === 'number' && Number.isInteger(row.icon) ? icons[row.icon] : undefined
-    return { id: row.id, name: row.name, path: row.path, arguments: row.arguments, status: row.status as ListedProgram['status'], ...(icon && { icon }) }
+    const display = row.status === 'ordinary' ? undefined : parseDisplay(row.display)
+    const revision = typeof row.revision === 'string' && /^(?:reg:[0-9a-f]{64}|(?:on|off):\d{1,20}:\d{1,20}:\d{1,20})$/.test(row.revision) ? row.revision : undefined
+    return { id: row.id, name: row.name, path: row.path, arguments: row.arguments, status: row.status as ListedProgram['status'],
+      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }) }
   })
   return { entries, incomplete: list.incomplete }
 }
@@ -60,7 +88,10 @@ export function createSetupService(): DesktopSetupService {
     save: async (options, mcp) => parseSaveResult(await call('save_setup', mcp ? { options, mcp } : { options })),
     chooseDirectory: async initial => (await call<{ path: string }>('choose_setup_directory', { initial })).path || null,
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
+    configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
+    setProgramEnabled: (key, revision, enabled) => call<void>('set_program_enabled', { key, revision, enabled }),
+    openProgramLink: (id, field, url) => call<void>('open_program_link', { id, field, url }),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }

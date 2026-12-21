@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <thread>
+#include <stdexcept>
 #include <cstdio>
 
 static int syntheticCommit = -1;
@@ -298,6 +299,92 @@ int wmain(int argc, wchar_t** argv) {
         const auto folder = setup::Join(paths.defaultDirectory, companions::Folder);
         const auto registry = setup::Join(paths.defaultDirectory, automation::contract::RegistryFolder);
         REQUIRE(CreateDirectoryW(registry.c_str(), nullptr));
+        const auto toggle = [&](PCWSTR name, bool enabled) {
+            if (call(SETUP_LIST_PROGRAMS, Json::Object())) throw std::runtime_error("list failed");
+            for (const auto& row : reply.At(L"entries").array) {
+                if (row.At(L"name").text != name || !row.Has(L"revision")) continue;
+                auto change = Json::Object();
+                change[L"revision"] = row.At(L"revision");
+                change[L"key"] = row.At(L"revision").text.rfind(L"reg:", 0) == 0 ? row.At(L"id") : row.At(L"name");
+                change[L"enabled"] = Json(enabled);
+                return change;
+            }
+            throw std::runtime_error("toggle missing");
+        };
+        const auto parked = setup::Join(folder, companions::DisabledFolder);
+        {
+            const auto link = setup::Join(folder, L"工具.lnk");
+            const auto backup = setup::Join(parked, L"工具.lnk");
+            const auto original = automation::ReadBytes(link);
+            auto off = toggle(L"工具.lnk", false);
+            auto bad = off;
+            bad[L"key"] = Json(L"..\\工具.lnk");
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, bad) != 0 && !commit);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, off) == 0 && commit == 1);
+            REQUIRE(GetFileAttributesW(link.c_str()) == INVALID_FILE_ATTRIBUTES && automation::ReadBytes(backup) == original);
+            REQUIRE(call(SETUP_ADD_PROGRAM, pick) != 0 && !commit);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"工具.lnk", true)) == 0 && commit == 1);
+            REQUIRE(automation::ReadBytes(link) == original && automation::ReadBytes(shortcut) == original);
+        }
+        {
+            const auto reg = setup::Join(registry, L"io.github.ethengod.chatroute.json");
+            constexpr PCWSTR prefix = L"0123456789abcdef01234567-";
+            for (const auto suffix : {L"1-nn", L"65535-rq", L"7890-nq", L"123-rn"})
+                REQUIRE(setup::chatroute::ManagedFolder(std::wstring(prefix) + suffix));
+            for (const auto suffix : {L"0-nn", L"01-rq", L"65536-nq", L"8080-qq", L"-rn", L"x-rn"})
+                REQUIRE(!setup::chatroute::ManagedFolder(std::wstring(prefix) + suffix));
+            auto add = automation::ParseJson(R"({"remove":false,"port":1080,"rtc":true,"quic":false})");
+            auto remove = automation::ParseJson(R"({"remove":true,"port":0,"rtc":false,"quic":false})");
+            auto bad = add;
+            bad[L"path"] = Json(root);
+            REQUIRE(call(SETUP_CHATROUTE, bad) != 0 && !commit);
+            for (int port : {0, 65536}) {
+                bad = add; bad[L"port"] = Json::Number(port);
+                REQUIRE(call(SETUP_CHATROUTE, bad) != 0 && !commit);
+            }
+            REQUIRE(GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
+            REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1);
+            auto recordBytes = automation::ReadBytes(reg);
+            auto installed = automation::ParseJson(recordBytes);
+            const auto package = installed.At(L"manifestPath").String();
+            const auto definition = automation::ParseJson(automation::ReadBytes(package));
+            const auto& config = definition.At(L"config");
+            REQUIRE(config.At(L"socksPort").Integer(1,65535) == 1080 && config.At(L"rtcSocksPort").Integer(0,65535) == 1080);
+            REQUIRE(config.At(L"quicSocksPort").Integer(0,65535) == 0 && config.At(L"requestElevation").Bool());
+            REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0);
+            const auto& entries = reply.At(L"entries").array;
+            REQUIRE(std::count_if(entries.begin(), entries.end(), [](const auto& row) {
+                return row.At(L"id").String() == L"io.github.ethengod.chatroute" && row.At(L"status").String() == L"adapted";
+            }) == 1);
+            REQUIRE(call(SETUP_CHATROUTE, add) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(automation::ReadBytes(reg) == recordBytes);
+            const auto definitionBytes = automation::ReadBytes(package);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"ChatRoute", false)) == 0 && commit == 1);
+            REQUIRE(!automation::ParseJson(automation::ReadBytes(reg)).At(L"overrides").At(L"enabled").Bool());
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"ChatRoute", true)) == 0 && commit == 1);
+            REQUIRE(automation::ParseJson(automation::ReadBytes(reg)).At(L"overrides").At(L"enabled").Bool());
+            REQUIRE(automation::ReadBytes(package) == definitionBytes);
+            installed[L"manifestPath"] = Json(setup::Join(root, L"foreign.json"));
+            Put(reg, automation::WriteJson(installed));
+            REQUIRE(call(SETUP_CHATROUTE, remove) == ERROR_ALREADY_EXISTS && !commit);
+            // A manually registered package may also be inside the ChatRoute root.
+            const auto manual = setup::Join(paths.defaultDirectory, L"ChatRoute\\manual");
+            REQUIRE(CreateDirectoryW(manual.c_str(), nullptr));
+            const auto manualFile = setup::Join(manual, L"companion.json");
+            Put(manualFile, definitionBytes);
+            installed[L"manifestPath"] = Json(manualFile);
+            const auto imported = automation::WriteJson(installed);
+            Put(reg, imported);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(automation::ReadBytes(reg) == imported);
+            Put(reg, recordBytes);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == 0 && commit == 1);
+            REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1 && automation::ReadBytes(reg) == recordBytes);
+            REQUIRE(call(SETUP_CHATROUTE, remove) == 0 && commit == 1);
+            Put(package, "different file");
+            REQUIRE(call(SETUP_CHATROUTE, add) != 0 && !commit);
+            REQUIRE(automation::ReadBytes(package) == "different file" && GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
+        }
         const auto manifest = setup::Join(root, L"tool.json");
         auto spec = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.tool","name":"Example Tool","version":"1.0.0","requires":[],"entry":{"runtime":"exe","path":"tool.exe"},"readiness":{"mode":"exit-code"}})");
         Put(manifest, automation::WriteJson(spec));
@@ -330,6 +417,68 @@ int wmain(int argc, wchar_t** argv) {
         };
         const auto exeImage = imageOf(L"Example Tool"), typeImage = imageOf(L"ordinary.ps1");
         REQUIRE(exeImage.find(L"iVBORw0KGgo") == 0 && typeImage.find(L"iVBORw0KGgo") == 0 && exeImage != typeImage);
+        {
+            const auto ui = setup::Join(root, L"tool.ui.json");
+            PutTestIcon(setup::Join(root, L"brand.ico"));
+            auto display = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.tool","displayName":"Tool Plus","description":"Details","developer":"Author","icon":"brand.ico","projectUrl":"https://example.org/tool","issuesUrl":"https://example.org/tool/issues","translations":{"zh-CN":{"displayName":"工具","description":"说明"}}})");
+            const auto readDisplay = [&]() {
+                if (call(SETUP_LIST_PROGRAMS, Json::Object()) != 0 || reply.At(L"incomplete").Bool()) return Json{};
+                for (const auto& row : reply.At(L"entries").array)
+                    if (row.At(L"id").text == L"org.example.tool" && row.At(L"status").text == L"adapted") return row.At(L"display");
+                return Json{};
+            };
+            REQUIRE(readDisplay().At(L"version").String() == L"1.0.0");
+            Put(ui, automation::WriteJson(display));
+            auto details = readDisplay();
+            REQUIRE(details.At(L"displayName").String() == L"Tool Plus" && details.At(L"developer").String() == L"Author");
+            REQUIRE(details.At(L"translations").At(L"zh-CN").At(L"description").String() == L"说明");
+            REQUIRE(imageOf(L"Example Tool").find(L"iVBORw0KGgo") == 0 && imageOf(L"Example Tool") != exeImage);
+            auto open = automation::ParseJson(R"({"id":"org.example.tool","field":"issuesUrl","url":"https://example.org/tool/issues"})");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0 && !commit);
+            open[L"field"] = Json(L"projectUrl");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
+            open[L"url"] = display.At(L"projectUrl");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0);
+            display[L"projectUrl"] = Json(L"https://example.org/changed");
+            display[L"developer"] = Json(L"Bad\u202ename");
+            display[L"description"] = Json(std::wstring(513, L'a'));
+            display[L"icon"] = Json(L"..\\brand.ico");
+            Put(ui, automation::WriteJson(display));
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);
+            details = readDisplay();
+            REQUIRE(!details.Has(L"developer") && !details.Has(L"description") && imageOf(L"Example Tool") == exeImage);
+            for (PCWSTR url : {L"file:///app.exe", L"http://example.org", L"https://user@example.org/",
+                    L"https://example.org\\foo", L"https://127.0.0.1/", L"https://test.example:44/", L"https://x.example/\" /cmd"}) {
+                display[L"projectUrl"] = Json(url);
+                Put(ui, automation::WriteJson(display));
+                REQUIRE(!readDisplay().Has(L"projectUrl"));
+                open[L"url"] = Json(url);
+                REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_INVALID_PARAMETER);
+            }
+            display[L"id"] = Json(L"org.example.unrelated");
+            Put(ui, automation::WriteJson(display));
+            REQUIRE(readDisplay().object.size() == 1);
+            Put(ui, "not json");
+            REQUIRE(readDisplay().object.size() == 1);
+            Put(ui, std::string(8193, ' '));
+            REQUIRE(readDisplay().object.size() == 1);
+        }
+        {
+            const auto original = setup::Join(folder, L"ordinary.ps1");
+            const auto backup = setup::Join(parked, L"ordinary.ps1");
+            auto off = toggle(L"ordinary.ps1", false);
+            Put(original, "# changed after listing");
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, off) == ERROR_RETRY && !commit);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"ordinary.ps1", false)) == 0 && commit == 1);
+            const auto on = toggle(L"ordinary.ps1", true);
+            REQUIRE(listed(L"ordinary.ps1", L"disabled"));
+            Put(original, "# name taken");
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, on) != 0 && !commit);
+            REQUIRE(automation::ReadBytes(original) == "# name taken" && automation::ReadBytes(backup) == "# changed after listing");
+            REQUIRE(MoveFileW(original.c_str(), setup::Join(nested, L"saved.ps1").c_str()));
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, on) == 0 && commit == 1);
+            REQUIRE(automation::ReadBytes(original) == "# changed after listing");
+        }
         unprobedTarget = manifest;
         simulatedDrive = setup::ui::ProgramDrive::Unverified;
         REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && reply.At(L"incomplete").Bool());
@@ -346,12 +495,41 @@ int wmain(int argc, wchar_t** argv) {
         Put(policy, R"({"schemaVersion":1,"budgetMs":30000,"feedback":"quiet"})");
         auto second = spec, other = record;
         second[L"id"] = Json(L"org.example.other"); second[L"name"] = Json(L"Other Tool");
+        second[L"entry"][L"path"] = Json(L"other.exe");
+        REQUIRE(CopyFileW(target.c_str(), setup::Join(root, L"other.exe").c_str(), TRUE));
         second[L"dependsOn"] = automation::ParseJson(R"([{"id":"org.example.tool"}])");
         const auto secondManifest = setup::Join(root, L"other.json");
         Put(secondManifest, automation::WriteJson(second));
         other[L"id"] = Json(L"org.example.other"); other[L"manifestPath"] = Json(secondManifest);
         const auto secondRegistration = setup::Join(registry, L"org.example.other.json");
         Put(secondRegistration, automation::WriteJson(other));
+        {
+            const auto stale = toggle(L"Example Tool", false);
+            auto edited = record;
+            auto overrides = automation::ParseJson(R"({"arguments":["","a b","中文"],"config":{"flag":true},"timeoutMs":2000,"maxAttempts":1})");
+            edited[L"overrides"] = overrides;
+            Put(registration, automation::WriteJson(edited));
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, stale) == ERROR_RETRY && !commit);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"Example Tool", false)) == 0 && commit == 1);
+            overrides[L"enabled"] = Json(false);
+            REQUIRE(automation::WriteJson(automation::ParseJson(automation::ReadBytes(registration)).At(L"overrides")) == automation::WriteJson(overrides));
+            const auto on = toggle(L"Example Tool", true);
+            REQUIRE(listed(L"Other Tool", L"dependency-blocked") && listed(L"Example Tool", L"adapted-disabled"));
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"Other Tool", false)) == 0 && commit == 1);
+            const auto dependent = toggle(L"Other Tool", true);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, dependent) == ERROR_DEPENDENCY_NOT_FOUND && !commit);
+            // A duplicate shortcut must not be silently enabled alongside a registered extension.
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, on) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"工具.lnk", false)) == 0 && commit == 1);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, on) == 0 && commit == 1);
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, dependent) == 0 && commit == 1);
+            overrides[L"enabled"] = Json(true);
+            REQUIRE(automation::WriteJson(automation::ParseJson(automation::ReadBytes(registration)).At(L"overrides")) == automation::WriteJson(overrides));
+            REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && listed(L"Other Tool", L"adapted"));
+            REQUIRE(call(SETUP_SET_PROGRAM_ENABLED, toggle(L"工具.lnk", true)) == ERROR_ALREADY_EXISTS && !commit);
+            REQUIRE(MoveFileW(setup::Join(parked, L"工具.lnk").c_str(), setup::Join(folder, L"工具.lnk").c_str()));
+            Put(registration, automation::WriteJson(record));
+        }
         for (const auto dependency : {L"org.example.missing", L"org.example.broken"}) {
             auto needs = spec;
             auto deps = second.At(L"dependsOn");

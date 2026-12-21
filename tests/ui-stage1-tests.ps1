@@ -41,12 +41,13 @@ public static class SetupPeResource {
     [DllImport("kernel32.dll")] static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
     [DllImport("kernel32.dll")] static extern IntPtr LockResource(IntPtr resource);
     [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
-    public static byte[] Read(string path, int name, int type) {
+    public static byte[] Read(string path, int name, int type, bool optional = false) {
         // Map data only. Never run the executable or its imported code.
         IntPtr module = LoadLibraryExW(path, IntPtr.Zero, 0x22);
         if (module == IntPtr.Zero) throw new InvalidOperationException("Cannot map PE resources");
         try {
             IntPtr resource = FindResourceW(module, new IntPtr(name), new IntPtr(type));
+            if (resource == IntPtr.Zero && optional && Marshal.GetLastWin32Error() == 1814) return null;
             uint size = SizeofResource(module, resource);
             if (resource == IntPtr.Zero || size == 0 || size > 32 * 1024 * 1024) throw new InvalidOperationException("Invalid PE resource");
             IntPtr data = LockResource(LoadResource(module, resource));
@@ -117,6 +118,32 @@ foreach ($exe in @($production, $desktop)) {
     try { $noticeHash = [BitConverter]::ToString($hash.ComputeHash($noticeBytes)).Replace('-', '') }
     finally { $hash.Dispose() }
     Require ($noticeHash -eq $metadata.noticeSha256) 'Embedded notice executable differs from its own build'
+    $bundled = $exe -eq $production -and $env:CHATGPT_CHATROUTE_PACKAGE
+    if (!$bundled) {
+        $last = if ($exe -eq $desktop) { 106 } else { 108 }
+        foreach ($id in 104..$last) {
+            Require ($null -eq [SetupPeResource]::Read($exe, $id, 10, $true)) "Unexpected ChatRoute resource $id"
+        }
+    }
+    if ($bundled -or $exe -eq $desktop) {
+        $files = @{
+            107 = Join-Path $ProjectRoot 'extensions\chatroute\companion.json'
+            108 = Join-Path $ProjectRoot 'extensions\chatroute\companion.ui.json'
+        }
+        if ($bundled) {
+            $files[104] = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'ChatRoute.exe'
+            $files[105] = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\WinDivert.dll'
+            $files[106] = Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk\LICENSE'
+        }
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try {
+            foreach ($id in $files.Keys) {
+                $resourceHash = [BitConverter]::ToString($hash.ComputeHash([SetupPeResource]::Read($exe, $id, 10))).Replace('-', '')
+                Require ($resourceHash -eq (Get-FileHash -LiteralPath $files[$id] -Algorithm SHA256).Hash) "ChatRoute asset mismatch $id"
+            }
+        } finally { $hash.Dispose() }
+    }
+    Write-Host "PASS ChatRoute resource selection: bundled=$bundled, test=$($exe -eq $desktop)"
     $pairedLauncher = if ($exe -eq $production) { $launcher } else { Join-Path $ProjectRoot 'work\ui-test-native\ChatGPTProxyLauncher.exe' }
     $expectedNotice = [BitConverter]::ToString([SetupPeResource]::Read($pairedLauncher, 104, 10)).Replace('-', '')
     Require ($expectedNotice -eq $noticeHash) 'Launcher does not recognize the embedded notice executable'

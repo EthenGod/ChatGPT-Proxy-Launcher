@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <windows.h>
+#include "../../src/AutomationIO.h"
+
+namespace route {
+inline bool SameUser(HANDLE process) {
+    automation::Handle theirs, ours;
+    if (!OpenProcessToken(process,TOKEN_QUERY,&theirs.value) ||
+        !OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&ours.value)) return false;
+    alignas(void*) BYTE a[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE]{}, b[sizeof(a)]{};
+    DWORD n;
+    return GetTokenInformation(theirs.value,TokenUser,a,sizeof(a),&n) &&
+           GetTokenInformation(ours.value,TokenUser,b,sizeof(b),&n) &&
+           EqualSid(reinterpret_cast<TOKEN_USER*>(a)->User.Sid,reinterpret_cast<TOKEN_USER*>(b)->User.Sid);
+}
+inline bool InSession(DWORD pid) {
+    DWORD a,b;
+    return ProcessIdToSessionId(pid,&a) && ProcessIdToSessionId(GetCurrentProcessId(),&b) && a==b;
+}
+// One set per verified target. No endpoint, payload, or account information.
+struct Counts {
+    volatile LONG ipv4, ipv6, accepted, rejected, upstream, response, skipped;
+};
+// Preserve the existing session layout. Never print a negative total on a
+// long-running, high-rate stream.
+inline void Count(volatile LONG& n) {
+    LONG old=n;
+    while(old<LONG_MAX) {
+        const LONG seen=InterlockedCompareExchange(&n,old+1,old);
+        if(seen==old)return;
+        old=seen;
+    }
+}
+struct RtcCounts {
+    volatile LONG selected, associated, sent, received, failed;
+};
+// Shared only inside the user's Windows session. No paths, credentials,
+// command lines or protocol tokens cross the elevation boundary.
+struct Session {
+    DWORD owner, port;
+    ULONGLONG created, deadline;
+    LONG64 nonce;
+    volatile LONG stop, state, worker;
+    alignas(8) volatile LONG64 heartbeat;
+    Counts targets[2];
+    DWORD rtcPort;
+    RtcCounts rtc[2];
+    DWORD quicPort;
+    RtcCounts quic[2];
+};
+enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed };
+inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }
+inline void Set(Session& s, State state) { InterlockedExchange(&s.state,state); }
+// Do not mistake a sleeping machine for a hung worker after resume.
+inline ULONGLONG ActiveMillis() {
+    ULONGLONG ticks{};
+    return QueryUnbiasedInterruptTime(&ticks) ? ticks/10000 : GetTickCount64();
+}
+inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,ActiveMillis()); }
+int Serve(Session& session, HANDLE owner, USHORT port);
+bool LibraryAvailable();
+}

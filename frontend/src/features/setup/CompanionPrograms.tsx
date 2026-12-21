@@ -1,15 +1,16 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Tooltip } from '@base-ui/react/tooltip'
-import { AppWindow, BadgeCheck, ChevronRight, CircleAlert, FileCode2, FileJson2, FileSymlink, FileTerminal, Folder, FolderOpen, Plus, RefreshCw } from 'lucide-react'
-import { Button, Hint, HintPopup } from '../../components/controls'
+import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert, FileCode2, FileJson2, FileSymlink, FileTerminal, Folder, FolderOpen, Plus, RefreshCw } from 'lucide-react'
+import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import type { translator } from '../../i18n'
-import type { ListedProgram, ProgramList, SetupService } from './contract'
+import type { ListedProgram, ProgramLink, ProgramList, SetupService } from './contract'
 import { useDelayedLoading } from './SetupSkeleton'
 import { nativeIssue, type ErrorInfo } from './errors'
 
 type Translate = ReturnType<typeof translator>
+const builtinIcons = { 'builtin:network': Network, 'builtin:terminal': FileTerminal, 'builtin:app': AppWindow }
 const fileIcons = new Map([['exe', AppWindow], ['lnk', FileSymlink], ['ps1', FileTerminal], ['cmd', FileTerminal], ['bat', FileTerminal], ['json', FileJson2]])
 
 function ProgramHints({ children }: { children: ReactNode }) {
@@ -23,7 +24,7 @@ function ProgramIcon({ program }: { program: ListedProgram }) {
   const [failed, setFailed] = useState<string>()
   const image = program.icon && program.icon !== failed ? program.icon : undefined
   const extension = program.path.slice(program.path.lastIndexOf('.') + 1).toLowerCase()
-  const Icon = fileIcons.get(extension) ?? FileCode2
+  const Icon = program.display?.icon ? builtinIcons[program.display.icon] : fileIcons.get(extension) ?? FileCode2
   return <span className="program-icon" data-image={image ? '' : undefined} aria-hidden="true">
     {image ? <img src={image} alt="" draggable={false} onError={() => setFailed(image)} /> : <Icon size={16} />}
   </span>
@@ -84,21 +85,48 @@ function animateListChange(container: HTMLElement, before: ListLayout) {
   }
 }
 
-export function ProgramDetails({ program, t }: { program: ListedProgram; t: Translate }) {
+export function ProgramDetails({ program, t, service }: { program: ListedProgram; t: Translate; service: SetupService }) {
+  const display = program.display
+  const [opening, setOpening] = useState(false)
+  const [message, setMessage] = useState('')
+  async function visit(field: ProgramLink, url: string) {
+    if (opening) return
+    if (!service.openProgramLink) { setMessage(t('ui.location.preview')); return }
+    setOpening(true)
+    setMessage('')
+    try { await service.openProgramLink(program.id, field, url) }
+    catch { setMessage(t('ui.programs.linkfailed')) }
+    finally { setOpening(false) }
+  }
   return <div className="program-details">
     <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong><AdaptedBadge status={program.status} t={t} /></div>
     <ProgramState status={program.status} t={t} />
+    {display?.description && <p className="program-description" dir="auto" ref={observeTextReflow}>{display.description}</p>}
+    {display && <dl className="program-author">
+      {display.developer && <div><dt>{t('ui.programs.developer')}</dt><dd dir="auto">{display.developer}</dd></div>}
+      <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
+    </dl>}
     <dl className="program-properties">
+      {display && (['projectUrl', 'issuesUrl'] as const).map(field => {
+        const url = display[field]
+        return url && <div key={field}><dt>
+          <Button className="text-button program-link" disabled={opening} aria-describedby={field} onClick={() => void visit(field, url)}>
+            {t(field === 'projectUrl' ? 'ui.programs.project' : 'ui.programs.issues')}<ArrowUpRight size={14} aria-hidden="true" />
+          </Button></dt><dd id={field} dir="ltr" ref={observeTextReflow}>{url}</dd></div>
+      })}
+      {display && <div><dt>{t('ui.programs.id')}</dt><dd dir="ltr">{program.id}</dd></div>}
       <div><dt>{t('ui.programs.path')}</dt><dd ref={observeTextReflow} dir="auto">{program.path}</dd></div>
       {program.arguments && <div><dt>{t('ui.arguments')}</dt><dd ref={observeTextReflow} dir="auto">{program.arguments}</dd></div>}
     </dl>
+    {message && <p className="program-advice" role="status">{message}</p>}
     {(program.status === 'invalid' || program.status === 'unavailable') && <p ref={observeTextReflow} className="program-advice">
       {t(program.status === 'invalid' ? 'ui.programs.repair.registration' : 'ui.programs.repair.shortcut')}</p>}
   </div>
 }
 
-export function CompanionPrograms({ service, active, revision, locked, help, t, reveal, onAdd, onOpen, onDetails, onError }: {
-  service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate
+export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onEnabled, onError }: {
+  onEnabled: (key: string, revision: string, enabled: boolean) => void
+  service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
   reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onDetails: (program: ListedProgram) => void; onError: (error: ErrorInfo) => void
 }) {
   const [list, setList] = useState<ProgramList | null>(null)
@@ -109,6 +137,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const results = useRef<HTMLDivElement>(null)
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
+  const focusSwitch = useRef<string | null>(null)
   useEffect(() => {
     if (!active) return
     let current = true
@@ -131,6 +160,16 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
 
   const section = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
+    if (focusSwitch.current && !pending && !locked && (lastRevision.current === revision || issue)) {
+      if (document.activeElement === document.body) {
+        const row = Array.from(results.current?.querySelectorAll<HTMLElement>('[data-switch-key]') ?? [])
+          .find(item => item.dataset.switchKey === focusSwitch.current)
+        row?.querySelector<HTMLElement>('[role=switch]')?.focus({ preventScroll: true })
+      }
+      focusSwitch.current = null
+    }
+  }, [locked, pending, list, revision, issue])
+  useLayoutEffect(() => {
     if (previousLayout.current && results.current) animateListChange(results.current, previousLayout.current)
     previousLayout.current = null
     if (!reveal.current || (!list && !issue)) return
@@ -138,7 +177,17 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     section.current?.scrollIntoView?.({ block: 'nearest' })
   }, [reveal, list, issue])
 
-  const entries = list?.entries ?? []
+  const entries = useMemo(() => {
+    if (!list) return []
+    if (!list.entries.some(program => program.display)) return list.entries
+    return list.entries.map(program => {
+      if (!program.display) return program
+      const display = { ...program.display }
+      const translated = display.translations?.[language]
+      display.description = translated?.description ?? display.description
+      return { ...program, display, name: translated?.displayName ?? display.displayName ?? program.name }
+    }).sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id))
+  }, [list, language])
   return <section ref={section} className="programs-group" aria-labelledby="programs-title">
     <div ref={observeWrappedRow} className="programs-heading">
       <div className="programs-label"><h2 ref={observeTextReflow} id="programs-title">{t('ui.programs')}</h2>{help}</div>
@@ -153,15 +202,25 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     <span className="sr-only" aria-live="polite">{showLoading && t('ui.programs.loading')}</span>
     <div ref={results} className="program-results" aria-busy={pending}>
       {entries.length > 0 && <ScrollBox className="program-scroll" label={t('ui.programs')}>
-        <ProgramHints><ul className="program-list">{entries.map(program => <li key={program.id} data-program-id={program.id}>
-          <Tooltip.Trigger payload={program} delay={500} render={
-            <Button className="program-row" data-dependency-blocked={program.status === 'dependency-blocked' || undefined}
-              disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
-              <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
-                <AdaptedBadge status={program.status} t={t} /></span>
-              <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
-            </Button>} />
-        </li>)}</ul></ProgramHints>
+        <ProgramHints><ul className="program-list">{entries.map(program => {
+          const key = program.revision?.startsWith('reg:') ? program.id : program.name
+          return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
+            <Tooltip.Trigger payload={program} delay={500} render={
+              <Button className="program-row"
+                disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
+                <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
+                  <AdaptedBadge status={program.status} t={t} /></span>
+                <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
+              </Button>} />
+            {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
+              checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
+              disabled={locked || pending || !!issue || lastRevision.current !== revision}
+              onChange={enabled => {
+                focusSwitch.current = key
+                if (program.revision) onEnabled(key, program.revision, enabled)
+              }} />}
+          </li>
+        })}</ul></ProgramHints>
       </ScrollBox>}
       {!list && !issue && <div className="program-placeholder" data-skeleton-wait={!showLoading || undefined} aria-hidden="true">{[0, 1].map(i => <div key={i}>
         <span className="skeleton-bar program-skeleton-icon" /><span className="skeleton-bar skeleton-label" /></div>)}</div>}

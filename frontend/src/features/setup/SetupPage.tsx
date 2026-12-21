@@ -4,7 +4,7 @@ import { Collapsible } from '@base-ui/react/collapsible'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleHelp, FlaskConical,
-  ChevronRight, FolderOpen, Globe2, LoaderCircle, Moon, Search, Sun } from 'lucide-react'
+  ChevronRight, FolderOpen, Globe2, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
 import { Button, ChoiceMenu, Hint, Modal, SwitchControl, TextField, Toggle } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import { ErrorDetails } from '../../components/ErrorDetails'
@@ -21,11 +21,13 @@ import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
 import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
-type DialogState = 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
+type DialogState = 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
-type Operation = 'save' | 'directory' | 'program' | 'close'
+type Operation = 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
+  'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
+  'route-remove': { title: 'ui.chatroute.remove', description: 'ui.chatroute.unregister' },
   discard: { title: 'setup.dialog.close', description: 'setup.dialog.discard' },
   directory: { title: 'setup.dialog.directory', description: 'ui.picker.preview' },
   program: { title: 'setup.dialog.program', description: 'ui.picker.preview' },
@@ -47,11 +49,11 @@ const helpTitles = {
 } as const satisfies Partial<Record<MessageKey, MessageKey>>
 
 // The first release that starts ordinary StartupApps entries is v1.0.4.
-function supportsStartupApps(version: string) {
+function supportsStartupApps(version: string, chain = false) {
   const parts = /^(\d+)\.(\d+)\.(\d+)(?:\.\d+)?(?:-[\w.-]+)?$/.exec(version)
   if (!parts) return false
   const major = Number(parts[1]), minor = Number(parts[2]), patch = Number(parts[3])
-  return major > 1 || (major === 1 && (minor > 0 || patch >= 4))
+  return major > 1 || (major === 1 && (minor > 0 || (!chain && patch >= 4)))
 }
 
 export function SetupPage({ service, host, scenarioControls, onLanguageChange, showPrograms = false }: {
@@ -85,6 +87,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const [inspectedProgram, setInspectedProgram] = useState<ListedProgram | null>(null)
   const [result, setResult] = useState<SaveResult | null>(null)
   const [notice, setNotice] = useState<OperationIssue | null>(null)
+  const [routePort, setRoutePort] = useState('')
+  const [routeRtc, setRouteRtc] = useState(false)
+  const [routeQuic, setRouteQuic] = useState(false)
+  const [routeError, setRouteError] = useState<MessageKey>()
   const [programRevision, setProgramRevision] = useState(0)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -302,6 +308,46 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setError(null)
     setNotice(null)
   }
+  async function setProgramEnabled(key: string, revision: string, enabled: boolean) {
+    if (locked || !beginOperation('toggle')) return
+    try {
+      await service.setProgramEnabled(key, revision, enabled)
+      if (alive.current) setNotice(null)
+    } catch (cause) {
+      if (!alive.current) return
+      const code = nativeIssue(cause).nativeError
+      reportFailure(code === 1237 ? 'ui.programs.changed' : code === 5002 ? 'ui.programs.dependencyerror'
+        : code === 183 || code === 80 ? 'ui.programs.conflict' : 'ui.programs.failedtoggle', cause)
+    } finally {
+      if (alive.current) setProgramRevision(previous => previous + 1)
+      finishOperation()
+    }
+  }
+  function openRoute(registered: boolean) {
+    setRoutePort(options && /^(127\.0\.0\.1|localhost)$/i.test(options.host) ? options.port : '')
+    setRouteRtc(false)
+    setRouteQuic(false)
+    setRouteError(undefined)
+    openDialog(registered ? 'route-remove' : 'route-add')
+  }
+  async function configureRoute(remove: boolean) {
+    if (!service.configureChatRoute || locked || (!remove && portErrorKey(routePort)) || !beginOperation('route')) return
+    setRouteError(undefined)
+    try {
+      await service.configureChatRoute({ remove, port: remove ? 0 : Number(routePort), rtc: !remove && routeRtc, quic: !remove && routeQuic })
+      if (!alive.current) return
+      setDialogOpen(false)
+      setSnapshot(current => current && { ...current, chatRoute: !remove })
+      setProgramRevision(previous => previous + 1)
+      const ready = snapshot?.deployed && (savedWithoutSnapshot.current || supportsStartupApps(snapshot.deployedVersion, true))
+      notify(remove ? 'ui.chatroute.removed' : ready ? 'setup.status.added' : 'setup.status.addeddeploy', {}, '', 'success')
+    } catch (cause) {
+      if (!alive.current) return
+      const code = nativeIssue(cause).nativeError
+      setRouteError(code === 1062 ? 'ui.chatroute.driver' : code === 10061 ? 'ui.chatroute.proxy'
+        : code === 10045 ? 'ui.chatroute.udp' : code === 183 || code === 1237 ? 'ui.chatroute.conflict' : 'ui.chatroute.failed')
+    } finally { finishOperation() }
+  }
   async function chooseProgram() {
     if (locked) return
     if (!service.selectProgram) { setSelection(samplePrograms[0]?.path ?? ''); openDialog('program'); return }
@@ -437,13 +483,15 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const deployment = snapshot?.deployed ? snapshot.deployedVersion ? t('setup.state.version', { version: snapshot.deployedVersion }) : t('setup.state.unknownversion')
     : t(snapshot?.hasSettings ? 'setup.state.missing' : 'setup.state.absent')
   const discard = dialog === 'discard'
+  const routeOpen = dialog === 'route-add' || dialog === 'route-remove'
+  const removing = dialog === 'route-remove'
   const pickerOpen = dialog === 'directory' || dialog === 'program'
   let text: DialogText | undefined
   if (dialog === 'help') text = { title: helpTitles[help], description: help }
   else if (dialog === 'result') text = { title: saved ? 'ui.save.followup' : 'setup.error.saving', description: saved ? undefined : result?.message }
   else if (dialog) text = dialogText[dialog]
   const dialogTitle = text ? t(text.title) : ''
-  const dialogVariant = dialog === 'help' ? 'help' : dialog === 'result' && saved ? 'saved' : undefined
+  const dialogVariant = dialog === 'help' || routeOpen ? 'help' : dialog === 'result' && saved ? 'saved' : undefined
   const noticeDetail = selectedNotice?.fullDetail || selectedNotice?.detail
 
   if (closed && !service.native) return <div className="prototype-closed"><CheckCircle2 size={24} /><h1 ref={observeTextReflow}>{t('ui.closed')}</h1><p ref={observeTextReflow}>{t('ui.prototype.description')}</p>
@@ -507,6 +555,13 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                 <Toggle className="mcp-meetings-row" label={t('ui.meetings.label')} badge={t('ui.experimental')} checked={meetings}
                   disabled={locked || !mcp?.revision || options.protocol !== 'http'} onChange={value => changeMcp('meetings', value)}
                   help={helpButton('ui.meetings.help', !mcp?.revision ? 'ui.mcp.unavailable' : options.protocol !== 'http' ? 'ui.meetings.http' : 'ui.meetings.hint')} />
+                {service.configureChatRoute && snapshot.chatRoute !== undefined && <div className="setting-row chatroute-row" ref={observeWrappedRow}>
+                  <div className="setting-label"><span ref={observeTextReflow} data-motion-text>{t('ui.chatroute.label')}</span>
+                    <span className="setting-badge"><span data-motion-text>{t('ui.experimental')}</span></span></div>
+                  <Button className="control-button" aria-haspopup="dialog" disabled={locked || detecting}
+                    onClick={() => openRoute(!!snapshot.chatRoute)}>{!snapshot.chatRoute && <Plus size={15} aria-hidden="true" />}
+                    {t(snapshot.chatRoute ? 'ui.chatroute.remove' : 'ui.chatroute.add')}</Button>
+                </div>}
               </div>
             </Collapsible.Panel></Collapsible.Root></section>
           <section className="settings-section" aria-labelledby="preview-title" aria-busy={checking}><div className="preview-heading"><h2 ref={observeTextReflow} id="preview-title">{t('setup.section.preview')}</h2>
@@ -542,9 +597,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                   <span className="fallback-hint" ref={observeTextReflow} aria-live="polite">{t(options.fallback === 'direct'
                     ? 'setup.fallback.directhint' : options.fallback === 'stop' ? 'setup.fallback.stophint' : 'setup.fallback.appidhint')}</span>
                 </div>
-                <CompanionPrograms service={service} active={advanced} revision={programRevision} locked={locked}
+                <CompanionPrograms service={service} language={resolved} active={advanced} revision={programRevision} locked={locked}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
-                  onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
+                  onEnabled={setProgramEnabled} onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
               </div>
             </Collapsible.Panel>
           </Collapsible.Root>
@@ -568,17 +623,30 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         </span>}</div>
       <NoticeToasts manager={noticeManager} t={t} onOpen={item => { setSelectedNotice(item); openDialog('notice'); focusReturn.current = doneButton.current }} />
     </footer>
-    <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
+    <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
       description={text?.description && t(text.description)}
       actions={discard ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('ui.keepediting')}</Button><Button className="button danger-button" disabled={busy} onClick={() => void close()}>{t('ui.discard')}</Button></>
+        : routeOpen ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
+          <Button className={removing ? 'button danger-button' : 'button primary-button'} aria-busy={busy}
+            disabled={busy || (!removing && !!portErrorKey(routePort))} onClick={() => void configureRoute(removing)}>
+            {busy && <LoaderCircle size={16} className="spinner" aria-hidden="true" />}{t(removing ? 'ui.chatroute.stop' : 'ui.chatroute.confirm')}
+          </Button></>
         : pickerOpen ? <><Button className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
           <Button className="button primary-button" disabled={busy || !selection} onClick={() => { if (dialog === 'program') void addProgram(); else { update('directory', selection); setDialogOpen(false) } }}>{adding && <LoaderCircle size={16} className="spinner" />}{t(adding ? 'ui.adding' : 'ui.select')}</Button></>
           : <Button className="button primary-button" onClick={() => setDialogOpen(false)}>{t('ui.understood')}</Button>}>
+      {dialog === 'route-add' && <div className="chatroute-options">
+        <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy}
+          error={routePort && portErrorKey(routePort) ? t('ui.invalid.port') : undefined}
+          onChange={event => { setRoutePort(event.currentTarget.value); setRouteError(undefined) }} />
+        <Toggle label="WebRTC" checked={routeRtc} disabled={busy} onChange={value => { setRouteRtc(value); setRouteError(undefined) }} />
+        <Toggle label="QUIC" checked={routeQuic} disabled={busy} onChange={value => { setRouteQuic(value); setRouteError(undefined) }} />
+      </div>}
+      {routeOpen && routeError && <p className="field-error" role="alert" ref={observeTextReflow}>{t(routeError)}</p>}
       {pickerOpen && <RadioGroup className="picker-list" value={selection} onValueChange={value => setSelection(String(value))} disabled={busy} aria-label={dialogTitle}>
         {(dialog === 'program' ? samplePrograms.map(program => ({ path: program.path, name: program.name })) : (service.picker?.directories ?? []).map(path => ({ path, name: path })))
           .map(item => <Radio.Root className="picker-item" key={item.path} value={item.path}><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.name}</span></Radio.Root>)}
       </RadioGroup>}
-      {dialog === 'program-details' && inspectedProgram && <ProgramDetails program={inspectedProgram} t={t} />}
+      {dialog === 'program-details' && inspectedProgram && <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service} />}
       {dialog === 'result' && result && <>
         {result.warnings?.map(key => <p ref={observeTextReflow} key={key}>{t(key)}</p>)}
         {!saved || !!result.nativeError || !!result.conflictDirectory ? errorDetails(result) : result.detail && <p ref={observeTextReflow} className="error-detail">{result.detail}</p>}

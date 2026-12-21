@@ -70,7 +70,8 @@ Record ReadOwned(const std::wstring& path, const std::wstring& id, std::string& 
 }
 }
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
-    const std::wstring& inputId, const Json& request, bool replace, bool& committed, Json& warnings) {
+    const std::wstring& inputId, const Json& request, bool replace, bool& committed, Json& warnings,
+    const std::string* expectedRecord) {
     auto data = Json::Object(); committed = false;
     if (operation == L"companion-list") {
         const auto records = ReadRegistry(paths.defaultDirectory);
@@ -111,6 +112,7 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         OwnedRecord(*current); previous = automation::ReadBytes(current->path);
         if (automation::WriteJson(automation::ParseJson(previous)) != automation::WriteJson(current->json)) throw Invalid("registration-changed");
     }
+    if (expectedRecord && (!exists || *expectedRecord != previous)) throw automation::IoError(ERROR_RETRY);
     data[L"id"] = Json(id);
     if (operation == L"companion-remove") {
         if (exists) { RemoveRecord(path, previous); committed = true; }

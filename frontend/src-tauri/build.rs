@@ -98,6 +98,12 @@ fn main() {
         println!("cargo:rustc-link-lib={library}");
     }
     println!("cargo:rerun-if-changed={}", root.join("src").display());
+    for header in ["Probe.h", "SocksUdp.h"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join("extensions/chatroute").join(header).display()
+        );
+    }
     println!(
         "cargo:rerun-if-changed={}",
         root.join("work/LocalizationData.h").display()
@@ -122,12 +128,36 @@ fn main() {
     assert!(notice.is_file(), "Build the notification helper first");
     println!("cargo:rerun-if-changed={}", notice.display());
     // Resource 102 identifies dual-UI builds without running an old EXE.
+    // Only a build-time package can supply the worker. Never search next to
+    // the running setup EXE or read paths from web content.
+    println!("cargo:rerun-if-env-changed=CHATGPT_CHATROUTE_PACKAGE");
+    let mut route_rc = String::new();
+    let mut resource = |id, path: PathBuf| {
+        assert!(path.is_file(), "Missing ChatRoute asset {id}");
+        println!("cargo:rerun-if-changed={}", path.display());
+        let file = path.display().to_string().replace('\\', "\\\\");
+        route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
+    };
+    // A developer's package path must never put a live worker in an isolated UI.
+    let package =
+        env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
+    if package.is_some() || cfg!(all(feature = "test-harness", not(feature = "ui-prototype"))) {
+        resource(107, root.join("extensions/chatroute/companion.json"));
+        resource(108, root.join("extensions/chatroute/companion.ui.json"));
+    }
+    if let Some(dir) = package {
+        let dir = PathBuf::from(dir);
+        assert!(dir.is_absolute(), "Expected an absolute package directory");
+        resource(104, dir.join("ChatRoute.exe"));
+        resource(105, dir.join("sdk/WinDivert.dll"));
+        resource(106, dir.join("sdk/LICENSE"));
+    }
     let windows = tauri_build::WindowsAttributes::new()
         .static_vc_runtime(true)
         .window_icon_path(root.join("assets/ChatGPT.ico"))
         .app_manifest(fs::read_to_string(root.join("src/Setup.manifest")).unwrap())
         .append_rc_content(format!(
-            "101 RCDATA \"{}\"\n103 RCDATA \"{}\"\n102 RCDATA \"{}\"",
+            "101 RCDATA \"{}\"\n103 RCDATA \"{}\"\n102 RCDATA \"{}\"{route_rc}",
             launcher.display().to_string().replace('\\', "\\\\"),
             notice.display().to_string().replace('\\', "\\\\"),
             root.join("src/SetupUiCapabilities.json")
@@ -148,6 +178,9 @@ fn main() {
                 "choose_setup_directory",
                 "add_setup_program",
                 "list_setup_programs",
+                "open_program_link",
+                "set_program_enabled",
+                "configure_chatroute",
                 "open_setup_location",
                 "set_setup_preferences",
             ])),

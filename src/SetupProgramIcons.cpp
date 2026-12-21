@@ -138,6 +138,7 @@ automation::Json ProgramIcons(Json& rows, const std::vector<ProgramIconSource>& 
         auto& row = rows.array[i];
         const auto& item = row.At(L"path").text;
         const auto& source = sources[i];
+        if (source.builtin && row.Has(L"display")) continue;
         const auto& target = source.target.empty() ? item : source.target;
         table.budget -= indexBytes;
         const auto custom = LocalResource(source.shortcut.path, item, isolatedRoot);

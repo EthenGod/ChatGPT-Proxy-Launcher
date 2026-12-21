@@ -7,6 +7,7 @@
 namespace companions {
 inline constexpr wchar_t Root[] = L"ChatGPTProxyLauncher";
 inline constexpr wchar_t Folder[] = L"StartupApps";
+inline constexpr wchar_t DisabledFolder[] = L".cgl-disabled";
 enum class Kind { Unknown, Exe, Link, Batch, PowerShell, Wsh, Python, PythonWindow, Node, Jar, Count };
 struct Format { PCWSTR ext; Kind kind; };
 inline constexpr Format Formats[] = {

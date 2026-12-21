@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "Targets.h"
+#include "SocksUdp.h"
+#include "Session.h"
+#include "../../src/AutomationIO.h"
+#include <windivert.h>
+
+namespace route::relay {
+
+template<class Fn> bool resolve(Fn& fn,HMODULE lib,const char* name){
+    auto p=GetProcAddress(lib,name);
+    static_assert(sizeof(fn)==sizeof(p));
+    memcpy(&fn,&p,sizeof(fn));return p!=nullptr;
+}
+#define API(name) decltype(&WinDivert##name) name{}
+struct Api {
+    HMODULE module{};
+    ~Api(){ if(module) FreeLibrary(module); }
+    API(Open);API(Close);API(Recv);API(RecvEx);API(Send);API(HelperParsePacket);
+    API(HelperCalcChecksums);API(Shutdown);API(HelperCompileFilter);
+    bool init(){
+        WCHAR path[2048];auto n=GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
+        if(!n||n>=ARRAYSIZE(path))return false;
+        auto file=std::wstring(path,n);
+        file.resize(file.rfind(L'\\')+1);
+        file+=L"sdk\\WinDivert.dll";
+        automation::CheckPlainPath(file);
+        Kernel pin(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+        if(!matches(pin.h,LibHash))return false;
+        module=LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!module)return false;
+#define LOAD(name) resolve(name,module,"WinDivert" #name)
+        return LOAD(Open)&&LOAD(Close)&&LOAD(Recv)&&LOAD(RecvEx)&&LOAD(Send)&&LOAD(HelperParsePacket)&&
+               LOAD(HelperCalcChecksums)&&LOAD(Shutdown)&&LOAD(HelperCompileFilter);
+#undef LOAD
+    }
+} api;
+#undef API
+template<UINT capacity> struct PacketBuffer {
+    unsigned char raw[capacity]; UINT n{};
+    WINDIVERT_ADDRESS addr{};
+    PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
+    PWINDIVERT_UDPHDR udp{};
+    void parse() {
+        ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
+        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
+    }
+    void reflect(USHORT proxy){
+        if(tcp->DstPort==htons(443))tcp->DstPort=proxy;
+        else tcp->SrcPort=htons(443);
+        if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
+        else std::swap(ip->SrcAddr,ip->DstAddr);
+        addr.Outbound=FALSE;
+        api.HelperCalcChecksums(raw,n,&addr,0);
+    }
+    bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
+};
+struct Packet : PacketBuffer<65536> {
+    std::atomic_bool abortRead{false};
+    bool read(HANDLE h){
+        if(abortRead || !api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
+        parse();
+        return true;
+    }
+    void joinReader(HANDLE channel,std::thread& reader){
+        // Normal shutdown drains queued packets. On failure refuse new reads
+        // and cover cancellation racing with submission. This handle belongs
+        // to this reader alone. Keep it and the packet alive until the join.
+        if(!api.Shutdown(channel,WINDIVERT_SHUTDOWN_RECV)){
+            abortRead=true;
+            do { CancelIoEx(channel,nullptr); }
+            while(WaitForSingleObject(reader.native_handle(),250)==WAIT_TIMEOUT);
+        }
+        reader.join();
+    }
+};
+} // namespace route::relay
+#include "Rtc.h"
+namespace route::relay {
+struct Flow {
+    std::atomic<bool> done{true};
+    std::thread worker;
+    HANDLE channel{INVALID_HANDLE_VALUE};
+    Endpoint local{},peer{};
+    Net listener;
+    automation::Handle cancel;
+    void stop(){if(cancel)SetEvent(cancel.value);}
+    void finish(){
+        if(worker.joinable())worker.join();
+        cancel.Reset();
+        if(channel!=INVALID_HANDLE_VALUE){api.Close(channel);channel=INVALID_HANDLE_VALUE;}
+        if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+    }
+    void forward(Packet& packet){
+        while(packet.read(channel)){
+            if((packet.ip || packet.ip6) && packet.tcp)packet.reflect(portOf(local));
+            if(!packet.sendTo(channel))break;
+        }
+        stop();
+    }
+    void waitClient(Counts& counts){
+        const auto deadline=GetTickCount64()+5500;
+        u_long nonblocking=1;
+        if(ioctlsocket(listener,FIONBIO,&nonblocking))return;
+        const TcpIo io{cancel.value};
+        while(io.wait(listener,POLLRDNORM,deadline)){
+            Endpoint remote{};int len=sizeof(remote);
+            Net client(accept(listener,reinterpret_cast<sockaddr*>(&remote),&len));
+            if(client.s==INVALID_SOCKET){
+                if(WSAGetLastError()==WSAEWOULDBLOCK)continue;
+                return;
+            }
+            if(!samePeer(remote,peer))continue;
+            closesocket(listener.s);listener.s=INVALID_SOCKET;
+            forwardTls(client,counts,cancel.value);break;
+        }
+    }
+    bool start(Packet& pkt,Counts& counts){
+        finish();
+        std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
+        if(!packet)return false;
+        cancel.Reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        if(!cancel)return false;
+        const char* family=pkt.ip6?"ipv6":"ip";
+        local=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->SrcAddr,0) : endpoint(AF_INET,&pkt.ip->SrcAddr,0);
+        peer=pkt.ip6 ? endpoint(AF_INET6,pkt.ip6->DstAddr,pkt.tcp->SrcPort)
+                     : endpoint(AF_INET,&pkt.ip->DstAddr,pkt.tcp->SrcPort);
+        if(!listenAt(listener,local)){finish();return false;}
+        char a[INET6_ADDRSTRLEN],b[INET6_ADDRSTRLEN],filter[384];
+        if(!inet_ntop(local.si_family,pkt.ip6 ? pkt.ip6->SrcAddr : &pkt.ip->SrcAddr,a,sizeof(a)) ||
+           !inet_ntop(peer.si_family,pkt.ip6 ? pkt.ip6->DstAddr : &pkt.ip->DstAddr,b,sizeof(b))){
+            finish();return false;
+        }
+        const unsigned p=ntohs(portOf(peer));
+        sprintf_s(filter,"outbound and %s and tcp and %s.SrcAddr == %s and %s.DstAddr == %s and "
+            "((tcp.SrcPort == %u and tcp.DstPort == 443) or (tcp.SrcPort == %u and tcp.DstPort == %u))",
+            family,family,a,family,b,p,static_cast<unsigned>(ntohs(portOf(local))),p);
+        channel=api.Open(filter,WINDIVERT_LAYER_NETWORK,105,WINDIVERT_FLAG_NO_INSTALL);
+        if(channel==INVALID_HANDLE_VALUE){finish();return false;}
+        done=false;
+        try{
+            worker=std::thread([this, &counts, packet=std::move(packet)]{
+                try{
+                    std::thread io(&Flow::forward,this,std::ref(*packet));
+                    try { waitClient(counts); } catch(...) { stop(); }
+                    // Allow the final FIN to pass unless shutdown was requested.
+                    WaitForSingleObject(cancel.value,120);
+                    packet->joinReader(channel,io);
+                }catch(...){Count(counts.skipped);}
+                api.Close(channel);channel=INVALID_HANDLE_VALUE;
+                if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+                done=true;
+            });
+        }catch(...){done=true;finish();return false;}
+        pkt.reflect(portOf(local));
+        return true;
+    }
+};
+void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
+    std::array<Flow,16> flows;
+    std::array<RtcFlow,rtcLimit> streams;
+    unsigned sendFailures=0;
+    while(packet.read(h)){
+        bool consumed=false;
+        try{
+            if(!ending && (packet.ip || packet.ip6) && packet.tcp){
+                auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
+                const auto a=packet.ip6 ? endpoint(AF_INET6,packet.ip6->SrcAddr,p) : endpoint(AF_INET,&packet.ip->SrcAddr,p);
+                const auto b=packet.ip6 ? endpoint(AF_INET6,packet.ip6->DstAddr,q) : endpoint(AF_INET,&packet.ip->DstAddr,q);
+                auto owner=tcpOwner(a,b);
+                int app=authorized(owner);
+                if(app && tcpOwner(a,b)==owner){
+                    auto& counts=session.targets[app-1];
+                    Count(packet.ip6 ? counts.ipv6 : counts.ipv4);
+                    auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
+                    // Never redirect a connection without a functioning exact-tuple handler.
+                    if(slot==flows.end() || !slot->start(packet,counts)) Count(counts.skipped);
+                }
+            } else if(!ending && (rtcPort || quicPort) && packet.udp) {
+                Endpoint from{},to{};
+                const auto size=ntohs(packet.udp->Length)-8u;
+                const auto bytes=reinterpret_cast<const BYTE*>(packet.udp+1);
+                const auto port=ntohs(packet.udp->DstPort);
+                const bool valid=datagram(packet,from,to);
+                const bool quic=valid && quicPort && port==443 && quicInitial(bytes,size);
+                if(quic || (valid && rtcPort && (port==3478 || port==443) && rtcRequest(bytes,size))){
+                    const auto pid=udpOwner(from);
+                    // Pin the process before verifying its identity. A new owner
+                    // with a recycled PID must not inherit the old association.
+                    Kernel process(pid ? OpenProcess(SYNCHRONIZE,FALSE,pid) : nullptr);
+                    const int app=process.h ? authorized(pid) : 0;
+                    if(app && udpOwner(from)==pid && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
+                        auto& counts=quic ? session.quic[app-1] : session.rtc[app-1];
+                        Count(counts.selected);
+                        consumed=true; // Do not retry a selected request directly on proxy failure.
+                        const bool duplicate=std::any_of(streams.begin(),streams.end(),[&](const RtcFlow& f){
+                            return !f.done && samePeer(f.peer.local,from) && samePeer(f.peer.remote,to);
+                        });
+                        auto slot=std::find_if(streams.begin(),streams.end(),[](const RtcFlow& f){return f.done.load();});
+                        if(duplicate || slot==streams.end() || !slot->start(packet,from,to,process,pid,
+                            quic ? quicPort : rtcPort,counts))
+                            Count(counts.failed);
+                    }
+                }
+            }
+        }catch(...){ending=true;}
+        if(!consumed){
+            // A single route can disappear. If the shared channel itself
+            // cannot return traffic, stop capturing other programs' packets.
+            if(packet.sendTo(h))sendFailures=0;
+            else if(GetLastError()==ERROR_INVALID_HANDLE || ++sendFailures>=3)break;
+        }
+        for(auto& f:flows)if(f.done)f.finish();
+        if(rtcPort || quicPort)for(auto& f:streams)if(f.done)f.finish();
+    }
+    ending=true;
+    if(rtcPort || quicPort) stopUdp();
+    for(auto& f:flows)f.stop();
+    for(auto& f:streams)f.finish();
+    for(auto& f:flows)f.finish();
+}
+// Only empty TCP SYNs by default. Narrow UDP candidates in the driver
+// before checking the full public header, process and exact endpoints.
+constexpr char destinations[]=
+        "((ipv6 and ipv6.SrcAddr >= 2000:: and ipv6.SrcAddr < 4000:: and "
+        "ipv6.DstAddr >= 2000:: and ipv6.DstAddr < 4000::) or (ip and ip.DstAddr >= 1.0.0.0 and "
+        "ip.DstAddr < 224.0.0.0 and (ip.DstAddr < 127.0.0.0 or ip.DstAddr >= 128.0.0.0) and "
+        "(ip.DstAddr < 10.0.0.0 or ip.DstAddr >= 11.0.0.0) and "
+        "(ip.DstAddr < 172.16.0.0 or ip.DstAddr >= 172.32.0.0) and "
+        "(ip.DstAddr < 192.168.0.0 or ip.DstAddr >= 192.169.0.0) and "
+        "(ip.DstAddr < 169.254.0.0 or ip.DstAddr >= 169.255.0.0) and "
+        "(ip.DstAddr < 100.64.0.0 or ip.DstAddr >= 100.128.0.0)))";
+std::string initialFilter(bool rtcEnabled,bool quicEnabled=false) {
+    std::string filter="outbound and !loopback and ((tcp and tcp.DstPort == 443 and "
+        "tcp.Syn and !tcp.Ack and tcp.PayloadLength == 0)";
+    if(rtcEnabled || quicEnabled){
+        filter+=" or (udp and udp.PayloadLength <= 8192 and "
+            "(ipv6 or ip.DstAddr < 198.18.0.0 or ip.DstAddr >= 198.20.0.0) and (";
+        if(rtcEnabled)filter+="((udp.DstPort == 3478 or udp.DstPort == 443) and "
+            "udp.PayloadLength >= 20 and udp.Payload32[1] == 0x2112A442 and "
+            "(udp.Payload16[0] == 1 or udp.Payload16[0] == 3))";
+        if(rtcEnabled && quicEnabled)filter+=" or ";
+        if(quicEnabled)filter+="(udp.DstPort == 443 and udp.PayloadLength >= 1200 and "
+            "((udp.Payload[0] >= 0xc0 and udp.Payload[0] < 0xd0 and udp.Payload32[1b] == 1) or "
+            "(udp.Payload[0] >= 0xd0 and udp.Payload[0] < 0xe0 and udp.Payload32[1b] == 0x6b3343cf)))";
+        filter+="))";
+    }
+    return filter+") and "+destinations;
+}
+} // namespace route::relay
+
+namespace route {
+bool LibraryAvailable(){
+    try {
+        return relay::api.init() && relay::api.HelperCompileFilter(relay::initialFilter(false).c_str(),
+            WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr) &&
+            relay::api.HelperCompileFilter(relay::initialFilter(true,true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
+    } catch(...) { return false; }
+}
+int Serve(Session& session,HANDLE owner,USHORT port){
+    using namespace relay;
+    if(!LibraryAvailable()){Set(session,LibraryFailed);return 11;}
+    if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
+    proxyPort=htons(port);
+    std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
+    if(!packet)return 14;
+    const auto rtcPort=session.rtcPort,quicPort=session.quicPort;
+    if(rtcPort>65535 || quicPort>65535)return 14;
+    HANDLE h=api.Open(initialFilter(rtcPort!=0,quicPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
+    if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
+    try {
+        std::thread monitor(watch,h,std::ref(*packet),std::ref(session),
+            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort));
+        Pulse(session);
+        Set(session,Online);
+        while(!ending && !Stopped(session) && WaitForSingleObject(owner,300)==WAIT_TIMEOUT)
+            Pulse(session);
+        Set(session,Closing);
+        ending=true;
+        packet->joinReader(h,monitor);
+    } catch(...) {
+        Set(session,DriverFailed);
+        api.Close(h);
+        return 14;
+    }
+    api.Close(h);
+    return 0;
+}
+} // namespace route

@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createSetupService, parseProgramList, parseSaveResult } from '../../frontend/src/platform/setup-service'
 import { desktopWindow } from '../../frontend/src/platform/desktop'
 import fixture from '../fixtures/setup-snapshot.json'
-import { parseOptions } from '../../frontend/src/platform/types'
+import { parseOptions, parseSnapshot } from '../../frontend/src/platform/types'
 
 const surfaces = vi.hoisted(() => ({ setTheme: vi.fn(), setBackgroundColor: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
@@ -93,6 +93,29 @@ describe('desktop command boundary', () => {
     vi.mocked(invoke).mockResolvedValue(response)
     expect(await createSetupService().detectPort('http', '127.0.0.1')).toEqual(response)
   })
+  it('uses the scoped ChatRoute command and requires an explicit package capability', async () => {
+    const service = createSetupService()
+    const request = { remove: false, port: 1080, rtc: true, quic: false }
+    vi.mocked(invoke).mockResolvedValueOnce(null)
+    await service.configureChatRoute!(request)
+    expect(invoke).toHaveBeenCalledWith('configure_chatroute', request)
+    expect(parseSnapshot({ ...fixture, chatRoute: false }).chatRoute).toBe(false)
+    expect(() => parseSnapshot({ ...fixture, chatRoute: 'false' })).toThrow()
+  })
+  it('keeps program display fields optional and refuses unsafe artwork and schemes', async () => {
+    const row = { id: 'org.example.tool', name: 'Tool', path: 'tool.exe', arguments: '', status: 'adapted' }
+    const read = (display: unknown) => parseProgramList({ entries: [{ ...row, display }], incomplete: false }).entries[0]?.display
+    expect(read([])).toBeUndefined()
+    const display = { version: '1.0.0', developer: 'Test', projectUrl: 'https://example.org/tool', icon: 'builtin:network' }
+    expect(read(display)).toMatchObject(display)
+    expect(read({ ...display, icon: 'https://example.org/a.ico' })?.icon).toBeUndefined()
+    for (const url of ['file:///app.exe', 'https://x@evil.example/', 'http://example.org/', 'javascript:alert(1)']) {
+      expect(read({ ...display, projectUrl: url })?.projectUrl).toBeUndefined()
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(null)
+    await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
+    expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl })
+  })
   it('reads the fixed companion roots and rejects ambiguous identities or badge values', async () => {
     const row = { id: 'org.example.tool', name: 'Example', path: 'tool.exe', arguments: '', status: 'adapted' }
     const value = { entries: [row], incomplete: false }
@@ -101,6 +124,11 @@ describe('desktop command boundary', () => {
     expect(await service.listPrograms()).toEqual(value)
     await expect(service.settled!()).resolves.toBeUndefined()
     expect(invoke).toHaveBeenCalledWith('list_setup_programs', undefined)
+    const revision = 'reg:' + 'f'.repeat(64)
+    expect(parseProgramList({ ...value, entries: [{ ...row, revision }] }).entries[0]?.revision).toBe(revision)
+    expect(parseProgramList({ ...value, entries: [{ ...row, revision: 'reg:invalid' }] }).entries[0]).toEqual(row)
+    await service.setProgramEnabled(row.id, revision, false)
+    expect(invoke).toHaveBeenCalledWith('set_program_enabled', { key: row.id, revision, enabled: false })
     expect(() => parseProgramList({ ...value, entries: [row, row] })).toThrow()
     expect(parseProgramList({ ...value, entries: [{ ...row, status: 'dependency-blocked' }] }).entries[0]?.status).toBe('dependency-blocked')
     expect(() => parseProgramList({ ...value, entries: [{ ...row, status: 'unknown' }] })).toThrow()

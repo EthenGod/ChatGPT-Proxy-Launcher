@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupBridge.h"
+#include "SetupChatRoute.h"
 #include "SetupCommandLine.h"
 #include "SetupNative.h"
 #include "Localization.h"
 #include "AppVersion.h"
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
+#include "SetupProgramToggle.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
+#include "CompanionDisplay.h"
 #include <shellapi.h>
 #include <objbase.h>
 #include <algorithm>
@@ -91,10 +94,12 @@ struct ProgramList {
     size_t bytes = 64; // Reserve the JSON envelope and separators within the IPC limit.
     bool incomplete = false;
     void Add(const std::wstring& id, const std::wstring& name, const std::wstring& path,
-        const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {}) {
+        const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {},
+        std::wstring revision = {}) {
         auto row = Json::Object();
         row[L"id"] = Json(id); row[L"name"] = Json(name); row[L"path"] = Json(path);
         row[L"arguments"] = Json(arguments); row[L"status"] = Json(status);
+        if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
         const auto size = automation::WriteJson(row).size() + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
         bytes += size;
@@ -102,7 +107,8 @@ struct ProgramList {
         icons.push_back(std::move(icon));
     }
 };
-void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets) {
+void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets,
+    const std::wstring& isolatedRoot) {
     bool dispatchable = true;
     try { chain::ReadPolicy(root); }
     catch (const automation::Invalid&) { dispatchable = false; }
@@ -150,7 +156,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             catch (const automation::Invalid&) {}
             catch (const automation::IoError&) {}
             if (entry.id != record.id || entry.name.empty()) {
-                list.Add(record.id, record.id, record.entry.manifestPath, L"", L"disabled");
+                list.Add(record.id, record.id, record.entry.manifestPath, L"", L"disabled", {},
+                    setup::programs::RegistrationRevision(record.json));
                 continue;
             }
         }
@@ -162,12 +169,21 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         }
         const auto status = !entry.enabled ? L"adapted-disabled" : !dispatchable ? L"invalid"
             : blocked.count(record.id) ? L"dependency-blocked" : L"adapted";
-        list.Add(record.id, entry.name, entry.target, arguments, status);
+        const auto index = list.entries.array.size();
+        list.Add(record.id, entry.name, entry.target, arguments, status, {},
+            setup::programs::RegistrationRevision(record.json));
+        if (index < list.entries.array.size()) {
+            auto& source = list.icons[index];
+            auto display = chain::display::Read(entry, isolatedRoot, source.shortcut);
+            if (display.Has(L"icon")) source.builtin = true;
+            list.entries.array[index][L"display"] = std::move(display);
+        }
     }
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
-void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list) {
+void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list,
+    bool enabled) {
     automation::CheckPlainPath(folder);
     WIN32_FIND_DATAW data{};
     const auto search = FindFirstFileExW(setup::Join(folder, L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
@@ -190,7 +206,7 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
         const auto& target = shortcut ? link.target : path;
         const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
         if (!valid && !shortcut) continue;
-        if (valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
+        if (enabled && valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
             return automation::SamePath(active, target);
         })) continue;
         bool available = valid;
@@ -202,23 +218,34 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
                 available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
             }
         }
-        list.Add(path, data.cFileName, path, link.arguments, available ? L"ordinary" : L"unavailable",
-            {available && shortcut ? link.target : L"", std::move(icon)});
+        list.Add(path, data.cFileName, path, link.arguments, !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
+            {available && shortcut ? link.target : L"", std::move(icon)}, setup::programs::FileRevision(data, enabled));
     } while (FindNextFileW(search, &data));
     if (GetLastError() != ERROR_NO_MORE_FILES) list.incomplete = true;
 }
 Json Programs(const setup::Paths& paths, bool isolated) {
     ProgramList list;
     std::vector<std::wstring> activeTargets;
-    try { ListRegistered(paths.defaultDirectory, list, activeTargets); }
+    const auto isolatedRoot = isolated ? automation::ParentPath(paths.defaultDirectory) : L"";
+    try { ListRegistered(paths.defaultDirectory, list, activeTargets, isolatedRoot); }
     catch (const automation::Invalid&) { list.incomplete = true; }
     catch (const automation::IoError&) { list.incomplete = true; }
-    try { ListFolder(setup::Join(paths.defaultDirectory, companions::Folder), activeTargets, list); }
+    try {
+        const auto folder = setup::Join(paths.defaultDirectory, companions::Folder);
+        ListFolder(folder, activeTargets, list, true);
+        ListFolder(setup::Join(folder, companions::DisabledFolder), activeTargets, list, false);
+    }
     catch (const automation::Invalid&) { list.incomplete = true; }
     catch (const automation::IoError&) { list.incomplete = true; }
     auto response = Json::Object();
-    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, MaxResponseBytes - list.bytes,
-        isolated ? automation::ParentPath(paths.defaultDirectory) : L"");
+    // Optional text and icons share the remaining space after all launch entries.
+    for (auto& row : list.entries.array) {
+        if (!row.Has(L"display")) continue;
+        const auto bytes = automation::WriteJson(row.At(L"display")).size() + sizeof(",\"display\":") - 1;
+        if (bytes <= MaxResponseBytes - list.bytes) list.bytes += bytes;
+        else row.object.erase(L"display");
+    }
+    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, MaxResponseBytes - list.bytes, isolatedRoot);
     std::sort(list.entries.array.begin(), list.entries.array.end(), [](const Json& a, const Json& b) {
         const auto order = CompareStringOrdinal(a.At(L"name").text.c_str(), -1, b.At(L"name").text.c_str(), -1, TRUE);
         return order == CSTR_EQUAL ? a.At(L"id").text < b.At(L"id").text : order == CSTR_LESS_THAN;
@@ -297,6 +324,10 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"options"] = Options(loaded.options);
         state[L"defaultDirectory"] = Json(paths.defaultDirectory);
         state[L"preferences"] = Preferences(isolated);
+        if (setup::chatroute::Available(isolated)) {
+            const auto entry = setup::chatroute::Registration(paths);
+            state[L"chatRoute"] = Json(GetFileAttributesW(entry.c_str()) != INVALID_FILE_ATTRIBUTES);
+        }
         state[L"payloadBytes"] = Json::Number(setup::EmbeddedPayload(GetModuleHandleW(nullptr)).size);
         Deliver(state, *output);
         return ERROR_SUCCESS;
@@ -395,6 +426,35 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             response[L"conflictDirectory"] = Json(result.conflictDirectory);
             response[L"nativeError"] = Json::Number(result.code);
             response[L"options"] = Options(options);
+        } else if (action == SETUP_CHATROUTE) {
+            Deliver(response, *output);
+            try { setup::chatroute::Configure(paths, request, isolated, *commit); }
+            catch (...) { setup_bridge_free(output); throw; }
+            return ERROR_SUCCESS;
+        } else if (action == SETUP_SET_PROGRAM_ENABLED) {
+            Deliver(response, *output);
+            try { setup::programs::SetEnabled(paths, request, isolated); }
+            catch (...) { setup_bridge_free(output); throw; }
+            *commit = 1;
+            return ERROR_SUCCESS;
+        } else if (action == SETUP_OPEN_PROGRAM_LINK) {
+            request.Fields({L"id", L"field", L"url"});
+            const auto& id = request.At(L"id").String(128);
+            const auto& field = request.At(L"field").String(16);
+            const auto& url = request.At(L"url").String(chain::display::MaxUrl);
+            if (!chain::ValidId(id) || (field != L"projectUrl" && field != L"issuesUrl") ||
+                !chain::display::WebLink(url)) return ERROR_INVALID_PARAMETER;
+            // Never use a free-form browser command. Recheck the exact URL the user saw.
+            ProgramList list;
+            std::vector<std::wstring> targets;
+            ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"");
+            const auto match = std::find_if(list.entries.array.begin(), list.entries.array.end(), [&](const Json& row) {
+                return row.At(L"id").String() == id && row.Has(L"display") && row.At(L"display").Has(field.c_str()) &&
+                    row.At(L"display").At(field.c_str()).String() == url;
+            });
+            if (match == list.entries.array.end()) return ERROR_RETRY;
+            if (!isolated && reinterpret_cast<INT_PTR>(ShellExecuteW(reinterpret_cast<HWND>(owner), L"open", url.c_str(),
+                nullptr, nullptr, SW_SHOWNORMAL)) <= 32) return ERROR_OPEN_FAILED;
         } else if (action == SETUP_LIST_PROGRAMS) {
             request.Fields({});
             response = Programs(paths, isolated);

@@ -62,11 +62,13 @@
 
 - 默认、传入 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 和单独关闭 QUIC 三组，读取的策略均为 `default`，均产生 UDP 候选地址。通过 [WebContents API](https://www.electronjs.org/docs/latest/api/web-contents/#contentssetwebrtciphandlingpolicypolicy) 设置策略后，读回值改变，未产生本地 UDP 候选地址。启动器不能替桌面应用调用这个内部接口。
 - 配置回环 HTTP 代理后，模拟的 TURN TLS 目标触发了到 443 端口的 CONNECT。代理仅记录请求并拒绝连接。没有验证 TURN 分配或媒体。回环 STUN 接收器在各组都没有收到包，不用该指标判断 UDP 是否被禁用。
-- 另用本地 HTTPS 目标强制尝试 QUIC。默认组收到 UDP 包。传 `--disable-quic` 后只收到 TCP 连接尝试。这个开关不能替代 WebRTC 策略。[ChatGPT Voice 的网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)提到 TCP 443 回退。实际语音、共享和 Skydive RTC 仍需独立验证。
+- 另用本地 HTTPS 目标强制尝试 QUIC。默认组收到 UDP 包。传 `--disable-quic` 后只收到 TCP 连接尝试。这个开关不能替代 WebRTC 策略。[ChatGPT Voice 的网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)提到 TCP 443 回退。这组 Electron 测试没有验证真实通话。
 
 **Skydive**　从正常入口重新打开后，用有限查询权限核对进程包系列名。采样到两个目标的 TCP 443 直连处于 `SYN_SENT`，没有匹配的代理请求。界面停在连接中并提示无法加载已保存的任务。包身份正确也可能发生这种情况。当前 `launchSkydive` 调用只提供别名、管道标识和预期映像。没有替换原生激活链，也没有单独给子进程传变量。无法据此判断它在显式收到变量后会如何处理。
 
 **对照已有的独立转发试验**　复用已运行的 WinDivert，按进程核验后把指定 HTTPS 域名交给 SOCKS5。Skydive 收到回包，窗口可用。Meetings 原生程序有回包时，列表进程仍可能直连。单独覆盖已核验的辅助进程后能显示日历状态，但笔记可用性检查仍失败。插件的 `meetings_rpc.py` 在本地调度器拒收请求时也会返回 `-32000 Server busy`。这条错误不能单独定位网络故障。此试验需要临时管理员转发进程，未并入启动器。
+
+后续的 [ChatRoute 链式扩展](chatroute.md) 单独构建。默认只处理两个原生程序的部分 HTTPS 请求，可单独开启 WebRTC 和 QUIC 转发。[音视频和 QUIC 实验](chatroute.md#复测音视频和-quic)分开验证链式就绪、收到回包和用户实际体验。
 
 ### 不开 TUN 时如何选
 

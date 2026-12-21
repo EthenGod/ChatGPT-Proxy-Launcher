@@ -1,0 +1,205 @@
+# ChatRoute 链式转发实验
+
+ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Meetings 原生程序的部分 HTTPS 连接交给本机 SOCKS5 代理。可按需开启 [WebRTC 和 QUIC 转发](#可选的-webrtc-udp-转发)。普通构建不打包扩展。可选配置器内嵌 ChatRoute 和 WinDivert 用户态 DLL，不含驱动。启动器本体不带转发代码。
+
+## 先确认是否适用
+
+- 需要**已运行的 WinDivert 2.2**、同一用户的管理员授权、可信的本机免认证 SOCKS5 或混合端口。只有 HTTP 端口时不能用。扩展不安装驱动，不改系统代理、TUN、hosts 或防火墙。Windows 可能提示网络访问并生成入站规则。不要给公网放行。
+- 链式 v1 先创建 ChatGPT，再按依赖派发扩展。首次启动会有等待授权的时间。**已经发出的请求不受影响**。等就绪后再打开 Skydive 或刷新 Meetings。仅激活已有 ChatGPT 窗口时可能不派发扩展。
+- 只处理当前用户和会话中，核验过的 `Skydive.exe` 和 `ChatGPT Meetings.exe`。默认仅处理新建的 TCP 443 连接。只转发 TLS 握手里可见的 `chatgpt.com` 和 `ab.chatgpt.com`。按域名向代理请求连接，不解密 TLS，不记录会话内容。
+- 支持 IPv4。实验性支持源和目标都在 `2000::/3` 范围内的 IPv6 连接。两种地址都通过 IPv4 回环连接代理。HTTPS 按域名转交，UDP 按原始 IP 转交。没有 IPv6 路由时，应用可能连初始包都发不出。不能据此获得 IPv6 出口。
+- 不接管 DNS。WebRTC 和 QUIC 默认都关闭。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
+- 驱动会先检查符合地址条件的出站 TCP 443 初始空 SYN。其他程序也可能增加建连延迟。先查连接归属，再核对进程和文件。首次命中时读取目标文件，之后只缓存仍存活的进程。最多同时处理 16 条 TCP 连接。每条使用独立的本地监听和两个工作线程。监听绑定原始本机网卡地址，只接收与预期远端地址和端口一致的连接。
+- 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、文件更新、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
+
+## 通过配置器添加
+
+1. 用内含 ChatRoute 的配置器展开 **代理**。在 **Skydive 和 Meetings 代理** 一行点击 **添加 ChatRoute**。
+2. 阅读授权与代理范围。填写本机免认证 SOCKS5 或混合端口。默认只选 HTTPS。需要测试语音或 QUIC 时，分别打开 WebRTC 或 QUIC。两个选项共用该端口。
+3. 点击 **加入链式启动**。配置器只检查当前驱动服务状态、本机 SOCKS5 握手和所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。
+4. 在 **高级设置 → 附加程序** 确认 ChatRoute 已适配。点开条目可查看[扩展说明](../extensions/chatroute/companion.ui.json)、版本、开发者和反馈地址。下次启动器新建 ChatGPT 进程时再确认 Windows 授权。若此前已有请求失败，请在组件就绪后重新打开目标页面。
+5. 暂时不用时，在 **高级设置 → 附加程序** 关闭 ChatRoute 右侧的开关。下次启动会跳过它，端口和选项都会保留。关闭普通代理开关不会停用 ChatRoute。
+6. 如需移除，回到 **代理**，点击 **移除 ChatRoute**。停用和移除都不会中断当前实例。要换端口，请先移除，完全退出 ChatGPT 后再重新添加。手动注册的包仍由原工具管理。
+
+注册只使用配置器内置的程序和清单。组件存放在默认配置目录的 `ChatRoute` 子目录，和普通启动目录分开。不同构建和端口组合分开保存。重新添加时逐字节检查文件，遇到冲突不会覆盖。移除注册会保留文件。设置中的通用代理端口只用于首次填入，之后更改不会自动改写此扩展。
+
+## 单独构建
+
+使用可信来源的两个目标程序和 WinDivert 2.2.2-A x64。建一个 SDK 目录，直接放入原版 `WinDivert.dll`、`windivert.h` 和 `LICENSE`。[构建脚本](../extensions/chatroute/build.ps1)核对 DLL 和头文件的 SHA-256。构建时固定两个目标程序的文件摘要。程序升级后重新核对来源，再构建新包。不要放入驱动文件。
+
+在仓库根目录运行 PowerShell，按需替换示例路径和端口。加上 `-RequestElevation` 表示每次新建转发进程时允许请求 UAC。省略时普通用户启动会报告权限不足。不要以管理员身份启动 ChatGPT。
+
+```powershell
+$manifest = & .\extensions\chatroute\build.ps1 -Sdk 'D:\SDK\WinDivert' -SkydiveExe 'D:\Trusted\Skydive.exe' -MeetingsExe 'D:\Trusted\ChatGPT Meetings.exe' -SocksPort 1080 -RequestElevation
+$package = Split-Path $manifest
+$exe = Join-Path $package 'ChatRoute.exe'
+$check = Start-Process -FilePath $exe -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
+if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCode))" }
+```
+
+给上面的构建命令加 `-WithSetup` 可同时构建 `outputs\ChatGPTLauncherSetup.exe`。这会先运行离线包测试，再为本次构建设置 `CHATGPT_CHATROUTE_PACKAGE`。构建环境只应指定自己审核过的包。配置器内嵌该目录的 EXE、用户态 DLL 和许可证，启动清单和展示信息使用仓库模板。普通构建不要求 SDK。目标程序更新后要重新制作带有新摘要的包。
+
+输出到新建的 `work\chatroute-…\package`。保留整个目录。长期使用前移到只有自己和管理员能写入的本地固定位置，更新上面的三个路径变量。不要将 EXE 另放入普通附加程序目录。不要分享带本机配置的包。
+
+`--check` 检查包内 DLL、驱动服务状态和清单所指端口的 SOCKS5 握手。退出码 0 表示检查通过，2 表示参数或清单错误，5 表示 DLL 或过滤条件不可用，6 表示驱动未运行或不可查询，7 表示 HTTPS 所用的代理不可用，8 表示 WebRTC 端口未通过关联检查，9 表示 QUIC 端口未通过检查。两者共用一个端口时只检查一次，失败返回 8。它不打开驱动，也不检验外网。
+
+## 可选的 WebRTC UDP 转发
+
+**默认关闭。** 构建时加 `-RtcSocksPort 1080` 开启 WebRTC。加 `-QuicSocksPort 1080` 开启 QUIC。两项可以单独启用。把 1080 换成本机 SOCKS5 或混合端口。可以和 `-SocksPort` 共用，也可以分开。扩展使用 [SOCKS5 UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7)。不读取订阅，不调用内核控制接口，不切换节点。代理负责选择出口。
+
+| 内核 | 要检查的设置 | 本机双端 ICE 测试 |
+| --- | --- | --- |
+| [Mihomo](https://wiki.metacubex.one/config/inbound/listeners/socks/) 1.19.35 | SOCKS 入口允许 UDP。Clash Verge、FlClash 等外壳还要核对实际端口 | SOCKS 通过 |
+| [sing-box](https://sing-box.sagernet.org/configuration/inbound/socks/) 1.14.10 | SOCKS 或 mixed 入站 | 两种入口均通过 |
+| [Xray](https://xtls.github.io/config/inbounds/socks.html) 26.11.9 | SOCKS 入站开启 `udp`，核对返回的本机地址 | 通过 |
+| [V2Ray / V2Fly](https://www.v2fly.org/config/protocols/socks.html) 5.53.0 | SOCKS 入站开启 `udp`。v2rayN 用户先核对正在使用的内核 | 通过 |
+| [Shadowsocks-Rust](https://github.com/shadowsocks/shadowsocks-rust) 1.25.0 | 本地端和服务端都支持 UDP。测试双方使用 `-U` | 本地配对通过 |
+| [Hysteria 2](https://v2.hysteria.network/docs/advanced/Full-Client-Config/) 2.14.1 | SOCKS5 的 `disableUDP` 为 `false`，服务端允许 UDP | 本地配对通过 |
+
+其他 Clash 分支、TUIC、Trojan 等取决于本机入口和实际出口。本轮未分别实测。只提供 HTTP、SOCKS4、只转发 TCP 或要求口令的端口不能用于本实验。代理控制端口和固定目标转发端口也不适用。
+
+- **WebRTC**　只从两个已核验进程发往 UDP 3478 或 443 的 STUN Binding 或 TURN Allocate 请求开始。
+- **QUIC**　只从同一范围的进程发往 UDP 443 的 [v1](https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.2) 或 [v2](https://www.rfc-editor.org/rfc/rfc9369.html#section-3.2) Initial 包开始。检查公开包头、连接 ID 和长度字段。不解密负载。连接迁移或进程已在传输时，可能错过首包。
+- **目的地**　只跟进相同的本地和远端地址、端口对。两种 UDP 都按原始 IP 转发，无法限定到 HTTPS 的两个域名。扩展不改解析，也不会自动启用下面的 Mihomo 示例。DNS 错误仍可能导致失败。
+- **边界**　没有匹配首包的连接、其他端口、变更地址后的普通数据、常见私网和 `198.18.0.0/15` 虚拟地址不接管。仅支持普通 IPv4、IPv6 头。忽略 SOCKS 分片和不匹配的回包。代理须通过 `127.0.0.1` 提供免认证服务，关联返回 `127.0.0.1` 或通配地址及有效端口。扩展只向本机回环发包。
+- **开销**　不增加进程。开启时驱动先筛选符合特征的请求，其他程序发出同类请求也会经过归属检查。每条入选连接使用一个工作线程和一个代理关联。两种协议合计最多 8 条，每包最多 8192 字节。空闲 90 秒、控制连接断开或目标进程退出时释放。逐包复核本地端口归属。归属不明或共享端口可能直连。已选中的首包遇到关联失败或无空位时丢弃。扩展无法阻止程序另建直连。
+- **排查**　`rtc-proxy-unavailable` 或 `quic-proxy-unavailable` 表示对应的本机代理未接受 UDP 关联，或中继地址不可用。共用端口时优先报告 WebRTC 错误。切换端口前先停止原实例。将 `rtcSocksPort` 和 `quicSocksPort` 都设为 `0` 或移除这两个字段，重新启动后只处理 HTTPS。
+
+## 交给启动器管理
+
+先执行[本地配置器命令](automation-usage.md#本地配置器命令)中的 PowerShell 函数定义，取得 `$info`。只用核对过的配置器。将 `$manifest` 指向最终目录的 `companion.json`，再运行以下代码。注册不会启动应用。
+
+```powershell
+$id = 'io.github.ethengod.chatroute'
+$d = $info.data.discovery
+if ($info.data.state -ne 'managed' -or $d.schemaVersion -ne 1 -or
+    $d.setupApiVersions -notcontains 1 -or $d.chainProtocolVersions -notcontains 1 -or
+    $d.capabilities -cnotcontains 'companion-registry-v1' -or
+    $d.capabilities -cnotcontains 'ready-file-v1') { throw 'Incompatible launcher' }
+$manifest = (Resolve-Path -LiteralPath $manifest).Path
+$registered = Invoke-CglLocal @('companion', 'register', '--manifest', ('"' + $manifest + '"'))
+$listed = Invoke-CglLocal @('companion', 'list')
+$item = @($listed.data.entries | Where-Object { $_.id -ceq $id })
+if ($item.Count -ne 1 -or !$item[0].valid -or !$item[0].enabled) { throw 'Check registration' }
+```
+
+下次由启动器新建 ChatGPT 时，扩展按[清单](../extensions/chatroute/companion.json)运行。只尝试一次，最多等待 30 秒，也受全链剩余预算限制。取消授权只影响本项和依赖它的后续项。需要等它的扩展可按[链式规范](companion-protocol-v1.md)将它列入依赖。
+
+| 操作 | 如何判断 |
+| --- | --- |
+| 就绪 | 普通权限的控制进程确认 ChatGPT、驱动句柄、转发进程心跳和本机代理握手后提交 `ready`。就绪不代表业务联网成功。 |
+| 重复派发 | 同一会话、同一路径和端口的健康实例返回 `already-running`，附原控制进程的 PID 和创建时间。端口变化时先停旧实例。 |
+| 查看当前状态 | 将上面 `Start-Process` 中的参数换成 `--status`。0 表示心跳和本机代理正常，3 表示未找到可核验的本包实例，4 表示尚未就绪或不可用。 |
+| 查看分项计数 | 在 PowerShell 运行 `& $exe --stats | Out-String`。结果只写标准输出。按程序分别统计，退出即清空。 |
+| 立即停止 | 用原包执行 `--stop`。0 表示控制进程已退出，3 表示未找到实例，4 表示等待超时。正在转发的连接会断开。正常情况下，完全退出 ChatGPT 后两个进程会自行退出。 |
+| 停用或恢复 | 用[配置请求](automation-usage.md#配置停用和移除)将 `overrides.enabled` 设为 `false` 或 `true`。请求会替换整份覆盖项。若覆盖 `config`，完整保留整数 `socksPort` 和布尔值 `requestElevation`。按需保留整数 `rtcSocksPort` 和 `quicSocksPort`。保留唯一入口参数 `--chain`。 |
+| 移除 | 执行 `Invoke-CglLocal @('companion', 'remove', '--id', $id)`。停用和移除只影响以后派发。若要立即退出，先用原包停止。迁移到新包时先停旧包，再显式指定 `--replace` 重新注册，并复查列表和覆盖项。 |
+
+`proxy-unavailable` 先检查 SOCKS5 端口。遇到 `permission-denied` 或 `elevation-cancelled`，核对清单和授权。遇到 `driver-unavailable` 或 `library-invalid`，核对现有驱动和 SDK。遇到 `instance-busy` 或 `config-conflict`，检查原包是否仍在运行。`chat-unavailable` 表示未找到当前用户的桌面应用。`worker-timeout` 或 `worker-not-ready` 表示转发进程未按时就绪。不要反复启动 ChatGPT。
+
+## 如何判断是否接通
+
+启用 UDP 时，`--stats` 另列每个目标的计数。依次看选中首包 `rtcSelected`、接受代理关联 `rtcAssociated`、发给代理的包 `rtcSent`、向应用交回的包 `rtcReceived` 和处理失败 `rtcFailed`。QUIC 用 `quic` 前缀，含义相同。只有发送没有回包时，检查线路、解析和目的地址。没有命中首包时，先确认发包进程和端口。单凭这些计数无法证明音视频正常。
+
+`ipv4` 和 `ipv6` 统计核验通过的初始包，重传可能重复计数。`skipped` 表示没有空位或本地转发准备失败。`accepted` 表示本地已接到连接，`rejected` 表示没有得到支持的 TLS 握手。`upstream` 表示代理接受连接且首批数据已发出，`response` 表示至少有一段返回数据转交给了程序。收到 TLS 报错也可能增加该计数。计数只用于排查，不能作为登录、业务成功或所有流量已代理的证据。
+
+Meetings 页面出现“无法检查”时，先核对原生程序的计数和 Python 的代理配置。如果已提示设备暂不支持，请查看 [OpenAI 的 Meetings 平台说明](https://help.openai.com/en/articles/20001546-the-meetings-plugin-in-chatgpt)。当前说明将 Windows 列为即将支持。代理不能替设备开通新建笔记。日历连接不代表开放了笔记权限。
+
+## 验证边界
+
+常规测试不加载驱动，不弹 UAC，不注册到实际部署。运行 `tests\test-build.cmd` 后可分别复查。
+
+- `work\chain-tests.exe "%CD%\work" --chatroute` 用真实注册接口和调度器，转发进程使用替身。覆盖就绪、复用、配置冲突、拒绝、超时、提前退出、停用、移除和宿主退出。
+- `work\tls-route-tests.exe --loopback` 用 IPv4 和 IPv6 回环套接字、真实转发函数和模拟 SOCKS5 服务，检查进程归属、域名、双向字节、计数和拒绝。无参数时只检查握手解析。
+- 单独构建时加 `-TestPackets`，用 SDK 的用户态函数检查合成的双栈数据包、地址排除和双向转发。无需驱动权限。测试工具留在构建目录，包内不带它。IPv6 公网流量仍需在有路由的设备上验证。
+- [早期独立试验](launcher-review.md#不开-tun-的分项验证)观察到 Skydive 可用、Meetings 仅部分可用。链式扩展也已在隔离注册目录配合正在运行的 ChatGPT 做过短时验证。真实转发进程就绪、再次派发复用、移除注册后继续工作、显式停止均通过。观察到经过代理的 HTTPS 回包。这次两个页面能加载，Meetings 最初提示无法检查，重开后提示设备暂不支持。未验证从冷启动开始的第一条请求。
+- 复测时分别核对连接归属、代理选路及回包、已保存任务、日历和笔记可用性。Meetings 插件可从原生程序读取缓存的资格判断，账号上下文或客户端版本不匹配时也可能未决。单凭日历状态不能判断笔记是否可用。验证完停止扩展。只处理本次实验新增且路径和创建事件都匹配的防火墙规则。
+
+### 复测本机 UDP 和 ICE
+
+单独构建加 `-TestPackets`。离线检查双栈包头、目标、端口、错误回包和默认关闭。用测试专用的 SOCKS5 入口，将 `127.0.0.1` 目标送到本机，拒绝其他目标。不要用日常节点转发回环测试。最后一条命令需要隔离环境中的 Python 3.11 或以上和 `aioice==0.10.2`。运行扩展本身无需 Python。
+
+```powershell
+$test = Join-Path (Split-Path $package) 'packet-tests.exe'
+& $test --bench-owner
+& $test --rtc-loopback 1080
+python tests/probe-chatroute-ice.py $test --port 1080
+```
+
+第一项测量 1000 次本机端口归属查询，并显示每条 UDP 连接及满载时的接收缓冲容量。第二项检查首包和同一连接的后续包。[第三项](../tests/probe-chatroute-ice.py)用两个 ICE 客户端建立连接。只有发起端拿到测试入口。接收端必须从代理发来的包中发现对端地址。双向核对 16、512 和 1200 字节的随机数据。以上表格记录的是这项测试。使用真实的 SOCKS5 入口和扩展转发代码，以回环套接字模拟驱动收发。不加载驱动，不访问公网 STUN，不采集声音或画面。
+
+### 复测音视频和 QUIC
+
+[传输测试](../tests/probe-chatroute-transport.py)沿用上面的回环入口。用独立的 Python 3.11 或更高版本环境。测试使用 `aioquic==1.3.0`、`aiortc==1.17.2`、`aioice==0.15.1` 和 `dnspython`。这些依赖只用于手动测试。运行时不加载驱动。
+
+```powershell
+python tests/probe-chatroute-transport.py $test --port 1080 --media
+python tests/probe-chatroute-transport.py $test --port 1080
+python tests/probe-chatroute-transport.py $test --port 1080 --v2
+```
+
+- **回环**　上表六种内核共七个入口都通过。两个 WebRTC 客户端分别发送 440 Hz 和 660 Hz 合成音。接收端核对解码后的频率和 36 帧测试图案，要求至少变化三次。没有采集麦克风或屏幕。QUIC v1、v2 分别核对 4096 字节的双向传输。
+- **公网**　换用允许公网 UDP 的隔离 SOCKS5 入口。第二条命令加 `--public google`、`--public cloudflare` 或 `--public adguard`。默认连接所选服务的 IPv4 地址和 UDP 443。Google 和 Cloudflare 还支持加 `--ipv6` 指定各自的固定 IPv6 地址。核对服务证书、HTTP/3 状态和 `example.com` 的 DNS 应答。加 `--v2` 强制 v2。加 `--timing` 另测握手和 20 次 QUIC PING 的确认耗时。确认耗时包含对端处理，不能当作语音延迟。
+- **延迟对照**　把 `--timing` 换成 `--baseline`，其余参数不变。该组仍走同一个本机 SOCKS5 端口，省去 ChatRoute 数据包测试程序。按转发、对照、对照、转发的顺序重复，分别比较握手、确认耗时中位数和第 95 百分位。两组都用了本机适配器，测试不包含真实驱动、语音识别和生成回答的时间。
+- **结果**　隔离 AnyTLS 出口通过三家服务的 v1 测试。强制 v2 时，AdGuard 连续两次通过，Google 未协商到共同版本，Cloudflare 当次没有回包。测试把指定数据送进扩展转发代码，不能证明应用实际发起了 QUIC。
+- **实机**　不开 TUN 和系统代理，临时用现有驱动转发。Skydive 两次都出现 WebRTC 双向流量。语音可用，接通和对话仍有明显延迟。第二轮在记事本中更改测试数字，Skydive 两次都读对，回答约需 4 到 5 秒。该结果只说明画面可更新，无法从计数判断每类数据走哪条连接。[Skydive](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) 可见屏幕内容，复测前先隐藏私人窗口和通知，结束后停止任务并静音。
+- **边界**　两轮均有部分 HTTPS 握手未入选。Meetings 原生程序有 HTTPS 回包，但页面仍提示设备暂不支持。未观察到两个应用命中 QUIC，也未确认 Meetings 的 UDP或 TURN 分配。不能保证所有流量经过扩展。
+
+### 单独复测 IPv6
+
+1. 先查本机是否有可用的公网 IPv6 地址和默认路由。回环通不代表有公网路由。代理也可能通过 IPv4 入口提供 IPv6 出口。
+2. 让隔离的 SOCKS5 入口只允许本机 `::1` 和 `127.0.0.1`。在上面的本机 QUIC 测试加 `--ipv6`。六种内核的七个入口均完成了 IPv6 双向传输。这里模拟驱动收发，使用真实的 IPv6 回环套接字、进程归属检查和 SOCKS5 IPv6 目标。
+3. 切到允许公网的测试入口。分别用 `--public google` 和 `--public cloudflare` 验证 IPv4，再分别加 `--ipv6` 和 `--ipv6 --baseline`。使用 [Google](https://developers.google.com/speed/public-dns/docs/using) 和 [Cloudflare](https://developers.cloudflare.com/1.1.1.1/ip-addresses/) 公布的地址。只有 HTTP/3 状态和 DNS 应答都通过才算该出口可用。
+
+一次隔离测试中，本机没有公网 IPv6 路由。两个目标的 IPv4 对照通过，IPv6 的 TLS 握手提前断开。IPv6 QUIC 经过扩展和只走 SOCKS5 都没有收到回包。这个结果无法证明其他线路的 IPv6 能力。真实应用的公网 IPv6 仍待验证。
+
+### 资源开销与复测
+
+- **TCP 空闲**　每条连接等待两个方向的收包事件和一个停止事件。空闲约 1 秒后释放约 16 KiB 的转发缓冲。有数据时重新分配。停止时先通知所有连接，再逐一回收。每条活动连接为此增加 3 个事件句柄。
+- **异常处理**　等待 TLS 握手最多 7 秒，连续无数据最多 3.5 秒。SOCKS5 协商总计最多 3.5 秒。单次转发写入最多等 3.5 秒。一端结束发送后，最多再等 3.5 秒收完另一端的数据。慢速连接可能超时。单条 TCP 转发失败只停止该连接。主通道失效或连续 3 次发包失败时，扩展停止接管并退出，避免持续影响其他程序。
+- **长期运行**　心跳不计系统睡眠时间。单项计数到 2147483647 后保持不变，重新启动实例后清零。系统连接表查询最多尝试 4 次。TCP 查询缓冲上限为 16 MiB，UDP 为 1 MiB。缓冲超过初始容量的 4 倍且连续 32 次使用量低于四分之一时，下次查询从初始容量重新分配。无法确定归属时不接管。
+- **接收缓冲**　只对已经选中的 UDP 连接缩小缓冲。每条从 65536 字节改为 8240 字节，容纳 8192 字节负载和最长 48 字节的普通 IPv6 与 UDP 头。8 条合计少预留约 448 KiB。入口和 TCP 继续保留原容量。这是缓冲容量差值，不能用它推算整个程序的内存降幅。
+- **空闲等待**　UDP 工作线程等待网络事件、进程退出、统一停止信号或剩余空闲时间，取消每半秒一次的轮询。停止时先唤醒线程，再取消并等待未完成的读操作，最后释放缓冲。仍保留 90 秒空闲上限。
+- **身份核验**　首次命中时核对程序、用户、会话和文件摘要。只要同一个进程句柄仍未触发，再次命中时就能省去打开进程和查询映像路径。端口归属仍逐包核对。会话与用户核验共用同一套代码。只在请求提权时初始化 COM，查计数和停止时跳过网络初始化。
+- **复测**　固定本机 SOCKS5 入口、客户端和编译选项，交替运行改动前后的 `packet-tests.exe`。给本机 QUIC 测试加 `--timing`。单独比较 `packet fixture exit`，从停止输入到测试进程退出，不含握手和业务响应。一次每版各 5 轮的对照中，退出中位数从约 391 毫秒降到约 2 毫秒。这个指标不代表完整扩展的退出速度或实时语音延迟。
+
+#### TCP 压力测试
+
+运行 `tests\test-build.cmd` 后可用以下命令。测试只连接本机回环地址，模拟应用和代理两端，不依赖驱动。测试进程包含两端套接字和核对数据的开销。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `work\tls-route-tests.exe --stress` | 常规回归。测试握手只回一部分、代理重置、接收方停读、取消和 16 条空闲连接同时停止。再分 64 组建立 1024 条双栈连接。 |
+| `work\tls-route-tests.exe --bench-tcp` | 预热后保持 16 条连接。测 5 秒空闲和双向合计 32 MiB 传输的进程 CPU 周期。分别记录句柄、私有提交量和工作集。 |
+| `work\tls-route-tests.exe --soak 604800` | 可选长测。参数为 1 到 604800 秒。每 2 秒收发，每分钟重建一组连接。回收后若句柄超过预热值 2 个，或私有提交量超过预热值 4 MiB，测试失败。 |
+
+一次 x64 优化构建的对照使用相同测试程序，新旧版本交替运行，各取 5 轮中位数。空闲 CPU 周期约从 2357 万降到 21 万。传输 CPU 周期约从 2.60 亿降到 2.42 亿。空闲私有提交量从 1788 KiB 降到 1548 KiB，工作集从 5444 KiB 降到 5228 KiB。两版测试程序都创建了取消事件，空闲句柄从 192 增至 224，回收后均为 64。这些数字不能用来推算整机、驱动或真实媒体的开销。
+
+短测和 6 分钟回环长测通过。连续 7 天、真实驱动异常、休眠唤醒和断网重连仍需分别验收。
+
+### 单独检查代理出口
+
+可选的[联网探针](../tests/probe-chatroute.py)需要 Python 3。完整测试还需要 PowerShell 7 和支持 QUIC 的 .NET。手动运行 `python tests/probe-chatroute.py --port 1080`，端口换成本地 SOCKS5 端口。它通过代理连接 Google DNS、Cloudflare STUN 和 TURN 服务及 ChatGPT 的公开入口。它不接触登录态，不使用麦克风，也不打开驱动。常规测试不会运行它。逐行查看结果，完整测试的退出码只表示探测流程能否运行。
+
+- 相同服务分别用 IPv4 和 IPv6 地址做 TLS 握手，保留域名和证书校验。
+- 通过 [SOCKS5 UDP 转发](https://www.rfc-editor.org/rfc/rfc1928.html)发送 STUN 请求，用 .NET 做 QUIC 握手并核对协商的 `h3`。UDP 协商成功不保证有回包。
+- 使用 TCP 443 对 TURN 服务做 TLS 和 STUN Binding 测试。通过只说明这段连接可用，未验证中继分配、媒体传输或应用能否自动回退。[OpenAI 的语音网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)列出了 UDP 3478 和 TCP 443。禁用 QUIC 不能强制 WebRTC 走代理。
+
+### 直接用 Mihomo 验证 WebRTC 地址发现
+
+**只适用于能指定 STUN 服务器的客户端。** 可复用已有的 Mihomo 进程。无需 ChatRoute、驱动、TUN 或系统代理。客户端向回环地址发送 UDP 包，Mihomo 的 [tunnel 监听器](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)把它交给[指定线路](https://wiki.metacubex.one/en/config/inbound/listeners/)。[按域名指定 DNS](https://wiki.metacubex.one/en/config/dns/)可避免把请求发往错误的地址。此方案只做地址发现。当前没有确认 ChatGPT 或 Skydive 提供自定义 ICE 服务器的入口。
+
+1. 先在隔离配置中合并[示例片段](examples/chatroute-stun.json)。不要整份覆盖现有配置。保留原有的监听器、节点解析设置、DNS 和其他规则。示例要求已有可用的 Mihomo DNS 配置。配置中的域名策略会影响同一核心内使用这两个域名的其他请求。
+2. 将片段里的 `RTC-UDP` 全部换成已验证能收到 UDP 回包的节点或组名。建议用简单的英文别名。确认两个本机端口空闲。只监听 `127.0.0.1`。不要把入站端口当作通用 SOCKS5 代理，也不要把它填进 ChatRoute 的 `socksPort`。
+3. 在仓库根目录运行下面两条命令。每条只向指定的本机端口发出最多三个 STUN Binding 请求。退出码 0 表示收到匹配事务且带有有效格式映射地址的应答，1 表示未通过，2 表示参数错误。探针不输出公网地址。
+
+```powershell
+python tests/probe-chatroute.py --stun-listener 13478
+python tests/probe-chatroute.py --stun-listener 13443
+```
+
+4. 在可配置的测试客户端上将 STUN 地址设为 `stun:127.0.0.1:13478`，检查是否出现 `srflx` 候选。第二个端口只用于对照 [Cloudflare 的 UDP 443 入口](https://developers.cloudflare.com/realtime/turn/)。回退时先恢复客户端原设置，再撤销本次添加的监听器和两条域名策略。
+
+**隔离验证。** 同一版 Mihomo 下，原线路可以协商 SOCKS5 UDP，但没有收到 STUN 回包。另一条 AnyTLS 线路使用原解析时也没有回包。给这两个域名单独使用经代理的 HTTPS DNS 后，AnyTLS 线路在 3478 和 443 两个端口连续两轮都成功。独立 ICE 客户端取得了服务器反射候选。原线路采用相同解析仍失败。协议名和 UDP 标记都不能代替实测。
+
+**限制。** 候选地址属于代理出口。对端未必能用它建立连接。固定目标的入口无法转发任意对端的 ICE 连通性检查、协商出的媒体流或 QUIC。未验证 TURN 分配或真实通话。不要用公共 STUN 服务替换应用提供的带凭据 TURN 服务。

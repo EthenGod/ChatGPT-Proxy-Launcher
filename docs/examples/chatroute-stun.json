@@ -1,0 +1,29 @@
+{
+  "dns": {
+    "enable": true,
+    "nameserver-policy": {
+      "stun.cloudflare.com": ["https://dns.google/dns-query#RTC-UDP"],
+      "turn.cloudflare.com": ["https://dns.google/dns-query#RTC-UDP"]
+    }
+  },
+  "listeners": [
+    {
+      "name": "rtc-binding",
+      "type": "tunnel",
+      "network": ["udp"],
+      "listen": "127.0.0.1",
+      "port": 13478,
+      "target": "stun.cloudflare.com:3478",
+      "proxy": "RTC-UDP"
+    },
+    {
+      "name": "rtc-binding-alt",
+      "type": "tunnel",
+      "network": ["udp"],
+      "listen": "127.0.0.1",
+      "port": 13443,
+      "target": "turn.cloudflare.com:443",
+      "proxy": "RTC-UDP"
+    }
+  ]
+}

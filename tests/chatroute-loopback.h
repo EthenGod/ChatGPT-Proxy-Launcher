@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Synthetic TLS over IPv4/IPv6 loopback. No driver, external peers or elevation.
+namespace {
+using namespace route::relay;
+bool timeout(SOCKET s){
+    DWORD ms=3500;
+    return !setsockopt(s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms)) &&
+           !setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
+}
+bool transfer(SOCKET s,char* data,int length,bool write){
+    while(length && !ending){
+        int n=write?send(s,data,length,0):recv(s,data,length,0);
+        if(n<=0)return false;
+        length-=n;data+=n;
+    }
+    return length==0;
+}
+void ExpectBytes(SOCKET socket, const std::string& expected) {
+    std::string bytes(expected.size(), '\0');
+    CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), false));
+    CHECK(bytes == expected);
+}
+void SendBytes(SOCKET socket, std::string bytes) {
+    CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), true));
+}
+void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Net local, proxy;
+    auto dest = v6 ? endpoint(AF_INET6,&in6addr_loopback,0) : endpoint(AF_INET,&address.sin_addr,0);
+    CHECK(listenAt(local, dest));
+    Net app(socket(dest.si_family, SOCK_STREAM, IPPROTO_TCP));
+    const auto length = static_cast<int>(v6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in));
+    CHECK(timeout(app) && !connect(app, reinterpret_cast<sockaddr*>(&dest), length));
+    Endpoint remote{}, source{};
+    int size = sizeof(remote);
+    Net client(accept(local, reinterpret_cast<sockaddr*>(&remote), &size));
+    CHECK(client.s != INVALID_SOCKET);
+    size = sizeof(source);
+    CHECK(!getsockname(app,reinterpret_cast<sockaddr*>(&source),&size));
+    CHECK(samePeer(remote,source) && !samePeer(remote,dest));
+    CHECK(tcpOwner(source,dest)==GetCurrentProcessId());
+    CHECK(!tcpOwner(source,source));
+    CHECK(listenHere(proxy, address));
+    proxyPort = address.sin_port;
+    const auto hello = Record(Message(Name(host)));
+    route::Counts counts{};
+    automation::Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    CHECK(cancel);
+    std::thread worker([&] { forwardTls(client, counts, cancel.value); shutdown(client, SD_BOTH); });
+    SendBytes(app, hello);
+    WSAPOLLFD fd{proxy, POLLRDNORM, 0};
+    if (host == "other.invalid") {
+        worker.join();
+        CHECK(counts.accepted==1 && counts.rejected==1 && !counts.upstream && !counts.response);
+        CHECK(WSAPoll(&fd, 1, 50) == 0);
+        return;
+    }
+    CHECK(WSAPoll(&fd, 1, 3000) == 1);
+    Net upstream(accept(proxy, nullptr, nullptr));
+    CHECK(timeout(upstream));
+    ExpectBytes(upstream, "\5\1\0"s);
+    SendBytes(upstream, "\5\0"s);
+    ExpectBytes(upstream, "\5\1\0\3"s + Field(host, 1) + "\x01\xbb"s);
+    if (deny) {
+        SendBytes(upstream, "\5\5\0\1"s);
+        worker.join();
+        CHECK(counts.accepted==1 && !counts.rejected && !counts.upstream && !counts.response);
+        char byte;
+        CHECK(recv(upstream, &byte, 1, 0) == 0);
+        return;
+    }
+    SendBytes(upstream, "\5\0\0\1\x7f\0\0\1\0\1"s);
+    ExpectBytes(upstream, hello);
+    SendBytes(upstream, "response\0"s);
+    ExpectBytes(app, "response\0"s);
+    SendBytes(app, "request\0"s);
+    ExpectBytes(upstream, "request\0"s);
+    SendBytes(upstream, "again"s);
+    ExpectBytes(app, "again"s);
+    shutdown(app, SD_SEND);
+    char fin;
+    CHECK(recv(upstream,&fin,1,0)==0);
+    const std::string tail(65536,'f');
+    SendBytes(upstream,tail);
+    CHECK(!shutdown(upstream, SD_SEND));
+    ExpectBytes(app,tail);
+    CHECK(recv(app,&fin,1,0)==0);
+    worker.join();
+    CHECK(counts.accepted==1 && !counts.rejected && counts.upstream==1 && counts.response==1);
+}
+int LoopbackTests() {
+    WSADATA data{};
+    CHECK(!WSAStartup(MAKEWORD(2, 2), &data));
+    LoopbackCase("chatgpt.com", false);
+    LoopbackCase("ab.chatgpt.com", false);
+    LoopbackCase("chatgpt.com", true);
+    LoopbackCase("other.invalid", false);
+    LoopbackCase("chatgpt.com", false, true);
+    LoopbackCase("ab.chatgpt.com", true, true);
+    LoopbackCase("other.invalid", false, true);
+    WSACleanup();
+    puts("PASS ChatRoute loopback: IPv4/IPv6 PID, SOCKS5 domains, duplex relay, counters, refusal and unknown SNI.");
+    return 0;
+}
+}

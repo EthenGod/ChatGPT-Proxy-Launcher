@@ -8,7 +8,7 @@
 | --- | --- |
 | Use a proxy for chat, files and cloud Codex | Follow [Quick start](../README.en.md#quick-start). For HTTP or HTTPS proxies, leave the cloud conversation fix on. Quit ChatGPT completely and reopen it from the launcher. |
 | Skydive opens but keeps loading, or Meetings times out | Route these applications separately. In testing, their HTTPS requests received responses after TUN was enabled and the components were reopened. |
-| Leave TUN and the Windows proxy off | An existing per-application forwarding tool can route the separate programs to a SOCKS5 proxy. If you use Mihomo, see the fixed destination option below. |
+| Leave TUN and the Windows proxy off | Use per-application forwarding. Setup builds with [ChatRoute](chatroute.md) can route some Skydive and Meetings connections to a local SOCKS5 proxy. This requires WinDivert 2.2 to be running and administrator approval. For Mihomo, see the fixed destination option below. |
 | Use voice or real-time media | Test UDP and a call separately. Text loading, an available proxy port or advertised UDP support cannot establish that media works. |
 
 ## Coverage by component

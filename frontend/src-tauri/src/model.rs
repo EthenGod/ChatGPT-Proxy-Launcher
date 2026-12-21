@@ -12,6 +12,9 @@ pub enum Action {
     OpenLocation = 6,
     Preferences = 7,
     ListPrograms = 8,
+    ChatRoute = 9,
+    OpenProgramLink = 10,
+    SetProgramEnabled = 11,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -66,6 +69,8 @@ pub struct McpSettings {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_route: Option<bool>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpSettings>,
     pub schema_version: u32,
@@ -130,7 +135,38 @@ pub struct ListedProgram {
     pub arguments: String,
     pub status: ProgramStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<ProgramDisplay>,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProgramDisplay {
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issues_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translations: Option<std::collections::BTreeMap<String, ProgramLabels>>,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProgramLabels {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

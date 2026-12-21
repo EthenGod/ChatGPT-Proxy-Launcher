@@ -1,3 +1,6 @@
+import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
+import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
+import chatRouteManifest from '../../../extensions/chatroute/companion.json'
 import { version as setupVersion } from '../../package.json'
 import { defaultFallback, type SetupOptions, type SetupSnapshot } from './types'
 import type { PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
@@ -72,6 +75,7 @@ export class MockSetupService implements PreviewSetupService {
   private snapshot: SetupSnapshot
   constructor(readonly scenario: Scenario = 'normal', private delay = 1) {
     this.snapshot = {
+      chatRoute: false,
       mcp: { local: false, meetings: false, revision: 'preview' },
       schemaVersion: 1, defaultDirectory, setupVersion, deployedVersion: scenario === 'unknown' ? '' : '1.1.2',
       deployed: !['first', 'missing'].includes(scenario), hasSettings: scenario !== 'first', validArguments: true, notice: '', payloadBytes: 1,
@@ -130,7 +134,24 @@ export class MockSetupService implements PreviewSetupService {
     return { commit: 'saved', message: this.scenario === 'warnings' ? 'ui.save.warnings' : 'setup.status.saved',
       tasks: this.scenario === 'warnings' ? ['startup', 'restart'] : [] }
   }
-  async listPrograms() {
+  async configureChatRoute({ remove }: ChatRouteOptions) {
+    await wait(0)
+    this.snapshot.chatRoute = !remove
+    this.programs = this.programs.filter(p => p.id !== chatRouteId)
+    if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
+      display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
+      path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
+  }
+  private previousStatus = new Map<string, ListedProgram['status']>()
+  async setProgramEnabled(key: string, revision: string, enabled: boolean) {
+    const registered = revision.startsWith('reg:')
+    const row = this.programs.find(p => (registered ? p.id : p.name) === key)
+    if (!row) throw { nativeError: 1237 }
+    if (!enabled) this.previousStatus.set(row.id, row.status)
+    row.status = enabled ? this.previousStatus.get(row.id) ?? (registered ? 'adapted' : 'ordinary')
+      : registered ? 'adapted-disabled' : 'disabled'
+  }
+  async listPrograms(): Promise<ProgramList> {
     const firstRead = ++this.calls.list === 1
     await wait(100 * this.delay)
     if (firstRead && this.scenario === 'programs-error') throw { nativeError: 5, message: defaultDirectory + '\\StartupApps' }
@@ -138,6 +159,10 @@ export class MockSetupService implements PreviewSetupService {
     const rows = incomplete ? this.programs.filter(p => p.status === 'ordinary' || p.status === 'unavailable') : this.programs
     // Match the native case-insensitive ordering for the sample names across system locales.
     const entries = structuredClone(rows).sort((a, b) => ordinal(a.name.toUpperCase(), b.name.toUpperCase()) || ordinal(a.id, b.id))
+    for (const row of entries) {
+      if (row.status === 'invalid') continue
+      row.revision = row.id.includes('\\') ? (row.status === 'disabled' ? 'off:0:0:0' : 'on:0:0:0') : 'reg:' + '0'.repeat(64)
+    }
     return { entries, incomplete }
   }
   async openLocation() { this.calls.open++; await wait(0) }
