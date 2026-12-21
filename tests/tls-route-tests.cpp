@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "TlsRoute.h"
+#include "../extensions/chatroute/Relay.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -59,7 +60,10 @@ int Request() {
 }
 }
 
+#include "chatroute-loopback.h"
+
 int main(int argc, char** argv) {
+    if (argc == 2 && View(argv[1]) == "--loopback") return LoopbackTests();
     if (argc == 2 && View(argv[1]) == "--socks-request") return Request();
     if (argc != 1) return 2;
     const auto target = Name("CHATGPT.com");

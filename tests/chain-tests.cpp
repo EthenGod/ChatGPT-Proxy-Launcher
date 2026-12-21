@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/CompanionRunner.h"
+#include <winsock2.h>
+#include <atomic>
 #include "../src/LauncherAutomation.h"
 #include "../src/SetupCommandLine.h"
 #include <commctrl.h>
@@ -271,18 +273,21 @@ static int Benchmark(const std::wstring& base, const std::wstring& self) {
     REQUIRE(child && WaitForSingleObject(child.value, 3000) == WAIT_OBJECT_0);
     return 0;
 }
+#include "chatroute-tests.h"
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--linger")) { Sleep(2200); return 0; }
     try {
         if (!Env(L"CGL_CONTEXT_FILE").empty()) return Fixture(argc, argv);
         const bool benchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark");
         const bool contextBenchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark-context");
-        if (argc != 2 && !benchmark && !contextBenchmark) return 2;
+        const bool routeTest = argc == 3 && !wcscmp(argv[2], L"--chatroute");
+        if (argc != 2 && !benchmark && !contextBenchmark && !routeTest) return 2;
         REQUIRE(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
         SetEnvironmentVariableW(L"CHATGPT_PROXY_LAUNCHER_COMPANION", nullptr);
         const auto base = Join(argv[1], L"chain-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(base.c_str(), nullptr)); wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
         protocolTempRoot = base + L"\\";
+        if (routeTest) { const auto code = chatroute_tests::Run(base, self); CoUninitialize(); return code; }
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
         {

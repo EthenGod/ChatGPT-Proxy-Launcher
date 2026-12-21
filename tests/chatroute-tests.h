@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Included by the isolated chain runner, using the same registry and child-process paths.
+namespace chatroute_tests {
+struct Loopback {
+    SOCKET server=INVALID_SOCKET;
+    std::atomic<bool> done{false}, reject{false};
+    std::thread thread;
+    int Start() {
+        WSADATA w{};
+        if (WSAStartup(MAKEWORD(2,2),&w)) return 0;
+        server=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+        sockaddr_in address{}; address.sin_family=AF_INET; address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        int size=sizeof(address);
+        if (bind(server,reinterpret_cast<sockaddr*>(&address),size) ||
+            getsockname(server,reinterpret_cast<sockaddr*>(&address),&size) || listen(server,2)) return 0;
+        thread=std::thread([this] {
+            while (!done) {
+                WSAPOLLFD fd{server,POLLRDNORM,0};
+                if (WSAPoll(&fd,1,50)!=1) continue;
+                SOCKET s=accept(server,nullptr,nullptr);
+                if (s==INVALID_SOCKET) continue;
+                DWORD ms=1000;
+                setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
+                char request[3]{};
+                if (recv(s,request,3,MSG_WAITALL)==3 && !memcmp(request,"\5\1\0",3))
+                    send(s,reject ? "\5\xff" : "\5\0",2,0);
+                closesocket(s);
+            }
+        });
+        return ntohs(address.sin_port);
+    }
+    ~Loopback(){
+        done=true;
+        if (thread.joinable()) thread.join();
+        if(server!=INVALID_SOCKET) closesocket(server);
+        WSACleanup();
+    }
+};
+static DWORD Invoke(const std::wstring& exe,PCWSTR arg) {
+    auto cmd=automation::Quote(exe)+L" "+arg;
+    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))
+        throw automation::IoError(GetLastError());
+    Handle thread(pi.hThread), process(pi.hProcess);
+    DWORD code=0;
+    if (WaitForSingleObject(process.value,9000)!=WAIT_OBJECT_0 || !GetExitCodeProcess(process.value,&code))
+        throw Invalid("fixture-timeout");
+    return code;
+}
+static int Run(const std::wstring& base,const std::wstring& self) {
+    Loopback proxy;
+    const int port=proxy.Start();
+    REQUIRE(port>0);
+    Case c(base,L"代理 测试",self,L"task");
+    const auto testApp=Join(automation::ParentPath(self),L"chatroute-fixture.exe");
+    const auto app=Join(c.package,L"ChatRoute.exe");
+    REQUIRE(CopyFileW(testApp.c_str(),app.c_str(),TRUE));
+    const auto manifest=automation::FullPath(Join(automation::ParentPath(automation::ParentPath(self)),L"extensions\\chatroute\\companion.json"));
+    c.document=automation::ParseJson(automation::ReadBytes(manifest));
+    REQUIRE(!c.document.At(L"retry").At(L"safe").Bool());
+    REQUIRE(c.document.At(L"retry").At(L"maxAttempts").Integer(1,1)==1);
+    REQUIRE(!c.document.At(L"config").At(L"requestElevation").Bool());
+    auto& config=c.document[L"config"];
+    config[L"socksPort"]=Json::Number(port);
+    c.Save();
+    const auto host=Join(c.root,L"test-host.json");
+    const auto scope=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    SetEnvironmentVariableW(L"ROUTE_TEST_SCOPE",scope.c_str());
+    SetEnvironmentVariableW(L"ROUTE_TEST_HOST",host.c_str());
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"ok");
+    SetEnvironmentVariableW(L"CGL_CONTEXT_FILE",nullptr);
+    REQUIRE(Invoke(app,L"--chain")==2 && Invoke(app,L"--status")==3);
+    c.Register();
+    const auto listed=c.Call(L"companion-list").At(L"data").At(L"entries").array;
+    REQUIRE(listed.size()==1 && listed[0].At(L"enabled").Bool() && listed[0].At(L"valid").Bool());
+    const auto check=[&](PCWSTR state,PCWSTR code=L"") {
+        const auto report=c.Run();
+        const auto& item=Last(report);
+        if(item.At(L"status").String()==state && item.At(L"code").String()==code) return true;
+        printf("ChatRoute unexpected item: %s\n",automation::WriteJson(item).c_str()); return false;
+    };
+    REQUIRE(check(L"failed",L"chat-unavailable"));
+    Write(host,Json::Object());
+    REQUIRE(check(L"failed",L"permission-denied"));
+    config[L"requestElevation"]=Json(true);
+    config[L"socksPort"]=Json::Number(65536); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config[L"socksPort"]=Json::Number(port); config[L"extra"]=Json(true); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config.object.erase(L"extra"); c.Save();
+    proxy.reject=true;
+    REQUIRE(check(L"failed",L"proxy-unavailable"));
+    proxy.reject=false;
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"driver");
+    REQUIRE(check(L"failed",L"driver-unavailable"));
+    Sleep(100);
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"crash");
+    REQUIRE(check(L"failed",L"exited-after-ready"));
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"late");
+    c.document[L"readiness"][L"timeoutMs"]=Json::Number(2100); c.Save();
+    REQUIRE(check(L"failed",L"worker-timeout"));
+    Sleep(150);
+    REQUIRE(Invoke(app,L"--status")==3);
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"ok");
+    c.document[L"readiness"][L"timeoutMs"]=Json::Number(5000); c.Save();
+    REQUIRE(check(L"ready") && Invoke(app,L"--status")==0);
+    REQUIRE(check(L"already-running"));
+    proxy.reject=true;
+    REQUIRE(check(L"failed",L"proxy-unavailable"));
+    proxy.reject=false;
+    config[L"socksPort"]=Json::Number(port==65535?65534:port+1); c.Save();
+    REQUIRE(check(L"failed",L"config-conflict"));
+    config[L"socksPort"]=Json::Number(port); c.Save();
+    auto change=Json::Object();
+    change[L"schemaVersion"]=Json::Number(1);
+    change[L"id"]=c.document.At(L"id");
+    change[L"overrides"]=Json::Object(); change[L"overrides"][L"enabled"]=Json(false);
+    REQUIRE(c.Call(L"companion-configure",change).At(L"exitCode").Integer(0,255)==0);
+    REQUIRE(check(L"disabled") && Invoke(app,L"--status")==0);
+    REQUIRE(Invoke(app,L"--stop")==0 && Invoke(app,L"--status")==3);
+    change[L"overrides"][L"enabled"]=Json(true);
+    REQUIRE(c.Call(L"companion-configure",change).At(L"exitCode").Integer(0,255)==0);
+    REQUIRE(check(L"ready"));
+    REQUIRE(DeleteFileW(host.c_str()));
+    for(int i=0;i<25 && Invoke(app,L"--status")!=3;++i) Sleep(80);
+    REQUIRE(Invoke(app,L"--status")==3);
+    REQUIRE(c.Call(L"companion-remove").At(L"exitCode").Integer(0,255)==0);
+    REQUIRE(chain::ReadRegistry(c.paths.defaultDirectory).empty());
+    puts("PASS ChatRoute: isolated register/list/configure/remove, invalid config, SOCKS refusal, permission, driver, deadline, early exit, ready, healthy reuse, conflict, stop and host exit.");
+    return 0;
+}
+}

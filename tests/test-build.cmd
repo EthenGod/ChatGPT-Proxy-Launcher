@@ -60,9 +60,11 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\proxy-tests.obj /Fe:work\prox
 if errorlevel 1 exit /b %errorlevel%
 work\proxy-tests.exe
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\tls-route-tests.obj /Fe:work\tls-route-tests.exe tests\tls-route-tests.cpp
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\tls-route-tests.obj /Fe:work\tls-route-tests.exe tests\tls-route-tests.cpp ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\tls-route-tests.exe
+if errorlevel 1 exit /b %errorlevel%
+work\tls-route-tests.exe --loopback
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\codex-close-tests.obj /Fe:work\codex-close-tests.exe tests\codex-close-tests.cpp /link /SUBSYSTEM:CONSOLE kernel32.lib user32.lib advapi32.lib
 if errorlevel 1 exit /b %errorlevel%
@@ -76,9 +78,13 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\automation-tests.obj /Fe:work
 if errorlevel 1 exit /b %errorlevel%
 work\automation-tests.exe "%CD%\work" "%CD%\outputs\ChatGPTProxyLauncher.exe" "%CD%\outputs\ChatGPTLauncherSetup.exe"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\chain-tests.obj /Fe:work\chain-tests.exe tests\chain-tests.cpp work\CompanionProtocol.obj work\CompanionManifest.obj work\CompanionRegistry.obj work\StartupApps.obj work\SetupCore.obj work\SetupCommandLine.obj work\StartupIntegration.obj %SETUP_VALUE_OBJECTS% work\Localization.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib advapi32.lib bcrypt.lib xmllite.lib version.lib user32.lib comctl32.lib
+cl /nologo @tools\msvc-common.rsp /O1 /MT /DCHATROUTE_FIXTURE /Fo:work\ /Fe:work\chatroute-fixture.exe extensions\chatroute\Controller.cpp tests\chatroute-fixture.cpp work\AutomationJson.obj work\AutomationIO.obj /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup ws2_32.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib
+if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\chain-tests.obj /Fe:work\chain-tests.exe tests\chain-tests.cpp work\CompanionProtocol.obj work\CompanionManifest.obj work\CompanionRegistry.obj work\StartupApps.obj work\SetupCore.obj work\SetupCommandLine.obj work\StartupIntegration.obj %SETUP_VALUE_OBJECTS% work\Localization.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib advapi32.lib bcrypt.lib xmllite.lib version.lib user32.lib comctl32.lib ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\chain-tests.exe "%CD%\work"
+if errorlevel 1 exit /b %errorlevel%
+work\chain-tests.exe "%CD%\work" --chatroute
 if errorlevel 1 exit /b %errorlevel%
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0release-channel-tests.ps1"
 if errorlevel 1 exit /b %errorlevel%

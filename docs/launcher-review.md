@@ -68,6 +68,8 @@
 
 **对照已有的独立转发试验**　复用已运行的 WinDivert，按进程核验后把指定 HTTPS 域名交给 SOCKS5。Skydive 收到回包，窗口可用。Meetings 原生程序有回包时，列表进程仍可能直连。单独覆盖已核验的辅助进程后能显示日历状态，但笔记可用性检查仍失败。插件的 `meetings_rpc.py` 在本地调度器拒收请求时也会返回 `-32000 Server busy`。这条错误不能单独定位网络故障。此试验需要临时管理员转发进程，未并入启动器。
 
+后续的 [ChatRoute 链式扩展](chatroute.md) 单独构建。它只处理两个原生程序的部分 HTTPS 请求。链式就绪、收到回包和页面可用要分别验证。
+
 ### 不开 TUN 时如何选
 
 当前启动器退出后不会继续转发流量。桌面端随时可以创建新进程。已经直连的流量不会自动进入 Clash。[Mihomo 入站](https://wiki.metacubex.one/en/config/inbound/)决定哪些流量进内核，[进程规则](https://wiki.metacubex.one/en/config/rules/)只对已进入内核的连接选出口。单独加 `PROCESS-NAME` 规则无法截获这些直连。
