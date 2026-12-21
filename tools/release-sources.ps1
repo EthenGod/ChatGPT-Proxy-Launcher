@@ -52,6 +52,7 @@ $files = @(
     'docs/companion-adaptation.md'
     'docs/companion-protocol-v1.md'
     'docs/developer-guide.md'
+    'docs/examples/chatroute-stun.json'
     'docs/examples/companion-config-v1.json'
     'docs/examples/companion-context.ps1'
     'docs/examples/companion-task-v1.json'

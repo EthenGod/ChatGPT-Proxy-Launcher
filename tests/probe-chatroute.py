@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Opt-in probes of a local SOCKS5 port. No driver, meeting, account or direct fallback."""
+"""Opt-in checks of a local SOCKS5 or STUN tunnel port. No driver, login or direct fallback."""
 import argparse
 import contextlib
 import ipaddress
@@ -92,20 +92,59 @@ def binding():
 
 
 def matched(reply, request):
-    return (len(reply) >= 20 and reply[:2] == b"\1\1" and reply[4:20] == request[4:] and
-            len(reply) == 20 + int.from_bytes(reply[2:4], "big"))
+    if (len(reply) < 20 or reply[:2] != b"\1\1" or reply[4:20] != request[4:] or
+            len(reply) != 20 + int.from_bytes(reply[2:4], "big")):
+        return False
+    # RFC 8489: require XOR-MAPPED-ADDRESS without logging the address.
+    found = False
+    pos = 20
+    while pos < len(reply):
+        if pos + 4 > len(reply):
+            return False
+        kind, size = struct.unpack_from("!HH", reply, pos)
+        pos += 4
+        if pos + size > len(reply):
+            return False
+        if kind == 0x0020:
+            if size not in (8, 20) or {1: 8, 2: 20}.get(reply[pos+1]) != size:
+                return False
+            if reply[pos+2:pos+4] == request[4:6]:  # mapped port zero
+                return False
+            found = True
+        pos += (size + 3) & ~3
+    return found and pos == len(reply)
+
+
+def check_binding(udp, prefix=b"", source_port=None):
+    request = binding()
+    for attempt in range(1, 4):
+        udp.send(prefix + request)
+        deadline = time.monotonic() + 2
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([udp], [], [], remaining)[0]:
+                break
+            msg = udp.recv(65535)
+            if source_port is not None:
+                msg = decode(msg, source_port)
+            if matched(msg, request):
+                return attempt
+    return 0
 
 
 def stun(port):
     with udp_relay(port) as udp:
-        request = binding()
-        frame = bytes(3) + address("stun.cloudflare.com", 3478) + request
-        for attempt in range(1, 4):
-            udp.send(frame)
-            if select.select([udp], [], [], 1.5)[0]:
-                if matched(decode(udp.recv(65535), 3478), request):
-                    return f"STUN success on attempt {attempt}"
+        attempt = check_binding(udp, bytes(3) + address("stun.cloudflare.com", 3478), 3478)
+        if attempt:
+            return f"STUN success on attempt {attempt}"
         return "associated, no matching STUN response in 3 attempts"
+
+
+def tunnel(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind((LOCAL, 0))
+        udp.connect((LOCAL, port))
+        return check_binding(udp)
 
 
 def tcp(port, host, name):
@@ -154,10 +193,21 @@ def quic(port):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--port", type=int, help="local SOCKS5 proxy")
+    group.add_argument("--stun-listener", type=int, help="loopback UDP tunnel port, STUN Binding only")
     args = parser.parse_args()
-    if not 0 < args.port <= 65535:
+    port = args.port if args.port is not None else args.stun_listener
+    if not 0 < port <= 65535:
         parser.error("Invalid port")
+    if args.stun_listener is not None:
+        try:
+            attempt = tunnel(port)
+        except OSError as exc:
+            print("STUN tunnel:", type(exc).__name__)
+            raise SystemExit(1)
+        print(f"STUN Binding succeeded on attempt {attempt}" if attempt else "No valid STUN Binding response")
+        raise SystemExit(0 if attempt else 1)
     for title, fn, extra in [
         ("TLS IPv4", tcp, ("8.8.8.8", "dns.google")),
         ("TLS IPv6", tcp, ("2001:4860:4860::8888", "dns.google")),

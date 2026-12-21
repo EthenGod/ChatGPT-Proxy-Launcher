@@ -80,8 +80,27 @@ Meetings 页面出现“无法检查”时，先核对原生程序的计数和 P
 
 ### 单独检查代理出口
 
-可选的[联网探针](../tests/probe-chatroute.py)需要 Python 3、PowerShell 7 和支持 QUIC 的 .NET。手动运行 `python tests/probe-chatroute.py --port 1080`，端口换成本地 SOCKS5 端口。它通过代理连接 Google DNS、Cloudflare STUN 和 TURN 服务及 ChatGPT 的公开入口。它不接触登录态，不使用麦克风，也不打开驱动。常规测试不会运行它。逐行查看结果，退出码只表示探测流程能否运行。
+可选的[联网探针](../tests/probe-chatroute.py)需要 Python 3。完整测试还需要 PowerShell 7 和支持 QUIC 的 .NET。手动运行 `python tests/probe-chatroute.py --port 1080`，端口换成本地 SOCKS5 端口。它通过代理连接 Google DNS、Cloudflare STUN 和 TURN 服务及 ChatGPT 的公开入口。它不接触登录态，不使用麦克风，也不打开驱动。常规测试不会运行它。逐行查看结果，完整测试的退出码只表示探测流程能否运行。
 
 - 相同服务分别用 IPv4 和 IPv6 地址做 TLS 握手，保留域名和证书校验。
 - 通过 [SOCKS5 UDP 转发](https://www.rfc-editor.org/rfc/rfc1928.html)发送 STUN 请求，用 .NET 做 QUIC 握手并核对协商的 `h3`。UDP 协商成功不保证有回包。
 - 使用 TCP 443 对 TURN 服务做 TLS 和 STUN Binding 测试。通过只说明这段连接可用，未验证中继分配、媒体传输或应用能否自动回退。[OpenAI 的语音网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)列出了 UDP 3478 和 TCP 443。禁用 QUIC 不能强制 WebRTC 走代理。
+
+### 直接用 Mihomo 验证 WebRTC 地址发现
+
+**只适用于能指定 STUN 服务器的客户端。** 可复用已有的 Mihomo 进程。无需 ChatRoute、驱动、TUN 或系统代理。客户端向回环地址发送 UDP 包，Mihomo 的 [tunnel 监听器](https://wiki.metacubex.one/en/config/inbound/listeners/tunnel/)把它交给[指定线路](https://wiki.metacubex.one/en/config/inbound/listeners/)。[按域名指定 DNS](https://wiki.metacubex.one/en/config/dns/)可避免把请求发往错误的地址。此方案只做地址发现。当前没有确认 ChatGPT 或 Skydive 提供自定义 ICE 服务器的入口。
+
+1. 先在隔离配置中合并[示例片段](examples/chatroute-stun.json)。不要整份覆盖现有配置。保留原有的监听器、节点解析设置、DNS 和其他规则。示例要求已有可用的 Mihomo DNS 配置。配置中的域名策略会影响同一核心内使用这两个域名的其他请求。
+2. 将片段里的 `RTC-UDP` 全部换成已验证能收到 UDP 回包的节点或组名。建议用简单的英文别名。确认两个本机端口空闲。只监听 `127.0.0.1`。不要把入站端口当作通用 SOCKS5 代理，也不要把它填进 ChatRoute 的 `socksPort`。
+3. 在仓库根目录运行下面两条命令。每条只向指定的本机端口发出最多三个 STUN Binding 请求。退出码 0 表示收到匹配事务且带有有效格式映射地址的应答，1 表示未通过，2 表示参数错误。探针不输出公网地址。
+
+```powershell
+python tests/probe-chatroute.py --stun-listener 13478
+python tests/probe-chatroute.py --stun-listener 13443
+```
+
+4. 在可配置的测试客户端上将 STUN 地址设为 `stun:127.0.0.1:13478`，检查是否出现 `srflx` 候选。第二个端口只用于对照 [Cloudflare 的 UDP 443 入口](https://developers.cloudflare.com/realtime/turn/)。回退时先恢复客户端原设置，再撤销本次添加的监听器和两条域名策略。
+
+**隔离验证。** 同一版 Mihomo 下，原线路可以协商 SOCKS5 UDP，但没有收到 STUN 回包。另一条 AnyTLS 线路使用原解析时也没有回包。给这两个域名单独使用经代理的 HTTPS DNS 后，AnyTLS 线路在 3478 和 443 两个端口连续两轮都成功。独立 ICE 客户端取得了服务器反射候选。原线路采用相同解析仍失败。协议名和 UDP 标记都不能代替实测。
+
+**限制。** 候选地址属于代理出口。对端未必能用它建立连接。固定目标的入口无法转发任意对端的 ICE 连通性检查、协商出的媒体流或 QUIC。未验证 TURN 分配或真实通话。不要用公共 STUN 服务替换应用提供的带凭据 TURN 服务。

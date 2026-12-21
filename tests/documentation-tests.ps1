@@ -130,7 +130,20 @@ foreach ($name in $developerDocs) {
         }
     }
 }
-foreach ($example in @('docs/examples/deploy-minimal-v1.json', 'docs/examples/companion-v1.json', 'docs/examples/companion-task-v1.json', 'docs/examples/companion-context.ps1')) {
+foreach ($example in @('docs/examples/chatroute-stun.json', 'docs/examples/deploy-minimal-v1.json', 'docs/examples/companion-v1.json', 'docs/examples/companion-task-v1.json', 'docs/examples/companion-context.ps1')) {
     if ($sources -cnotcontains $example) { throw "Integration example missing from source package: $example" }
+}
+$stun = Get-Content -LiteralPath (Join-Path $ProjectRoot 'docs/examples/chatroute-stun.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$targets = @{ 'stun.cloudflare.com:3478' = 13478; 'turn.cloudflare.com:443' = 13443 }
+if (@($stun.listeners).Count -ne $targets.Count -or !$stun.dns.enable -or
+    @($stun.dns.'nameserver-policy'.PSObject.Properties).Count -ne $targets.Count) { throw 'Invalid STUN example scope' }
+foreach ($target in $targets.Keys) {
+    $match = @($stun.listeners | Where-Object target -eq $target)
+    if ($match.Count -ne 1 -or $match[0].listen -ne '127.0.0.1' -or $match[0].port -ne $targets[$target] -or
+        $match[0].type -ne 'tunnel' -or
+        ($match[0].network -join ',') -ne 'udp' -or $match[0].proxy -ne 'RTC-UDP' -or
+        ($stun.dns.'nameserver-policy'.($target.Split(':')[0]) -join ',') -ne 'https://dns.google/dns-query#RTC-UDP') {
+        throw 'Invalid STUN target, listener or DNS scope'
+    }
 }
 Write-Host "PASS developer docs: $($developerDocs.Count) documents, local links/anchors, $powerShellBlocks PowerShell examples, $jsonBlocks JSON examples and package inclusion"

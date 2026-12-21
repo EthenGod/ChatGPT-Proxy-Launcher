@@ -215,6 +215,7 @@
 - Meetings 的 Python 连接池与原生程序各自选代理。测 stdio MCP 要核对实际 CONNECT。换用空 `CODEX_HOME` 后先确认插件缓存归属。注册检查对缓存外路径可能提前返回，不能算通过了正式校验。详见[不开 TUN 的分项验证](docs/launcher-review.md#不开-tun-的分项验证)。
 - [ChatRoute](docs/chatroute.md) 用链式 v1 的 signal 回执管理独立转发。启动器创建 ChatGPT 后才派发扩展，不能保证接到第一条请求。根进程留在普通权限下写回执，提权进程只负责转发。停用和移除只影响下次派发。迁移前先用原包的 `--stop` 停止当前实例。目标 EXE 更新后重新核对并构建。
 - [分项计数](docs/chatroute.md#如何判断是否接通)只能确认传输。Meetings 的“无法检查”与“设备暂不支持”分开验收。遇到后者先复核官方支持范围。UDP 需实际回包，IPv6 要区分本机建连和代理出口，TURN 的 STUN 回包不能证明通话可用。
+- [WebRTC 地址发现](docs/chatroute.md#直接用-mihomo-验证-webrtc-地址发现)要同时对照出口和目标解析。相同域名在系统 DNS 与代理内加密 DNS 下可能返回不同地址。先在独立的回环监听器上验证 STUN 事务和 ICE 候选。固定目标的端口不能接管动态媒体，测试通过也不应自动更改用户的节点或 ICE 设置。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 - [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 - [替代工具评估](docs/launcher-review.md#按程序代理的替代方案)要覆盖冷缓存和共享 IP。Meetings 插件存在同名多路径程序，按实际运行路径核对。[缓冲池试验](docs/performance-review.md#按需分配代理缓冲区)需分开看私有提交量和工作集，连续突发期间不要反复缩容。
