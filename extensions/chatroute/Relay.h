@@ -44,21 +44,25 @@ inline bool connectProxy(SocketIo& io,std::string_view host){
 
 constexpr int capacity=tlsroute::MaxHello+5*tlsroute::MaxRecords;
 struct Buffer {
+    static constexpr int small=2048,bulk=65536;
     std::unique_ptr<char[]> bytes;
-    int length=capacity;
-    bool prepare(int previous=0) {
-        if(!bytes){
-            length=capacity;
-            bytes.reset(new(std::nothrow) char[length]);
-        }else if(previous==capacity && length==capacity){
-            // Grow only after a full read. A failed upgrade keeps the small buffer.
-            constexpr int bulk=65536;
-            if(auto larger=new(std::nothrow) char[bulk]){
-                bytes.reset(larger);
-                length=bulk;
-            }
+    int length=0;
+    bool resize(int wanted,int keep=0) {
+        auto next=new(std::nothrow) char[wanted];
+        if(!next)return false;
+        if(keep)memcpy(next,bytes.get(),keep);
+        bytes.reset(next);
+        length=wanted;
+        return true;
+    }
+    bool prepare(int previous) {
+        if(!bytes) {
+            if(previous>small && resize(previous>capacity?bulk:capacity))return true;
+            return resize(small);
         }
-        return bytes!=nullptr;
+        // Preserve the smaller allocation if an optional upgrade fails.
+        if(previous==length && length<bulk)resize(length==small?capacity:bulk);
+        return true;
     }
 };
 
@@ -112,12 +116,13 @@ void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
     tlsroute::Hello hello;
     tlsroute::Result r{tlsroute::State::More};
     Buffer buffer;
-    if(!buffer.prepare())return;
+    if(!buffer.resize(Buffer::small))return;
     int used=0;
     const auto deadline=GetTickCount64()+7000;
     while(used<capacity && r.state==tlsroute::State::More && !ending && GetTickCount64()<deadline){
         app.ready&=~FD_READ;
-        const int n=recv(client,buffer.bytes.get()+used,capacity-used,0);
+        if(used==buffer.length && !buffer.resize(capacity,used))return;
+        const int n=recv(client,buffer.bytes.get()+used,buffer.length-used,0);
         if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK &&
            app.wait(FD_READ,std::min(deadline,GetTickCount64()+3500)))continue;
         if(n<=0)break;

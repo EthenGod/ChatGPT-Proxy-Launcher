@@ -57,6 +57,8 @@ struct Loopback {
     }
 };
 static DWORD Invoke(const std::wstring& exe,PCWSTR arg) {
+    LARGE_INTEGER start{},end{},frequency{};
+    QueryPerformanceCounter(&start);
     auto cmd=automation::Quote(exe)+L" "+arg;
     STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
     if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))
@@ -65,6 +67,8 @@ static DWORD Invoke(const std::wstring& exe,PCWSTR arg) {
     DWORD code=0;
     if (WaitForSingleObject(process.value,9000)!=WAIT_OBJECT_0 || !GetExitCodeProcess(process.value,&code))
         throw Invalid("fixture-timeout");
+    if (!wcscmp(arg,L"--stop") && QueryPerformanceCounter(&end) && QueryPerformanceFrequency(&frequency))
+        printf("ChatRoute fixture stop_ms=%.2f\n",1000.0*(end.QuadPart-start.QuadPart)/frequency.QuadPart);
     return code;
 }
 static int Run(const std::wstring& base,const std::wstring& self) {
@@ -141,6 +145,8 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(check(L"failed",L"worker-timeout"));
     Sleep(150);
     REQUIRE(Invoke(app,L"--status")==3);
+    SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"premature");
+    REQUIRE(check(L"failed",L"worker-not-ready") && Invoke(app,L"--status")==3);
     SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"ok");
     c.document[L"readiness"][L"timeoutMs"]=Json::Number(5000); c.Save();
     REQUIRE(check(L"ready") && Invoke(app,L"--status")==0);

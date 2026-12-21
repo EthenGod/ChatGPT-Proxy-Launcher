@@ -66,25 +66,42 @@ struct TcpPair {
         CHECK(counts.accepted==1 && counts.upstream==1 && counts.response==1 && !counts.rejected);
     }
 };
-void TestGroup(SOCKET proxy,bool measure) {
+void TestGroup(SOCKET proxy,bool measure,bool small=false) {
     TcpPair flows[16];
-    const std::string data(16384,'q');
+    const std::string data(small?256:16384,'q');
     for(size_t i=0;i<std::size(flows);++i) {
         flows[i].open(proxy,i%2!=0);
         flows[i].exchange(data);
     }
     if(measure) {
-        Sleep(1500);
-        Snapshot idle;
-        idle.print("idle");
-        Sleep(5000);
-        const auto quiet=Snapshot().cycles-idle.cycles;
+        // Exclude the loopback peers, the test clock and process sampling.
+        auto relayCycles=[&] {
+            ULONG64 total=0;
+            for(auto& f:flows) {
+                ULONG64 n{};
+                CHECK(QueryThreadCycleTime(f.thread.native_handle(),&n));
+                total+=n;
+            }
+            return total;
+        };
+        if(small)Snapshot().print("short_messages");
+        else {
+            Sleep(1500);
+            const auto workers=relayCycles();
+            Snapshot idle;
+            idle.print("idle");
+            Sleep(5000);
+            const auto quiet=Snapshot().cycles-idle.cycles;
+            printf("idle5s_cycles=%llu relay_idle_cycles=%llu ",quiet,relayCycles()-workers);
+        }
+        const auto relays=relayCycles();
         const auto start=Clock::now();
         const auto active=Snapshot().cycles;
         for(int n=0;n<64;++n) for(auto& f:flows)f.exchange(data);
         const auto cycles=Snapshot().cycles-active;
         const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-        printf("idle5s_cycles=%llu duplex32MiB_cycles=%llu elapsed_ms=%.2f\n",quiet,cycles,ms);
+        printf("%s_cycles=%llu elapsed_ms=%.2f relay_cycles=%llu\n",
+            small?"short":"duplex32MiB",cycles,ms,relayCycles()-relays);
     }
     for(auto& f:flows)f.close();
 }
@@ -240,6 +257,7 @@ int StressRelay(unsigned rounds,unsigned seconds=0,bool detail=false) {
         addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
         CHECK(listenHere(proxy,addr));
         proxyPort=addr.sin_port;
+        if(detail)TestGroup(proxy,true,true);
         TestGroup(proxy,false);
         const Snapshot warm;
         warm.print("warm");
