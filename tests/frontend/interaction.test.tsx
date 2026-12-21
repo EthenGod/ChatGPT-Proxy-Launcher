@@ -1057,6 +1057,10 @@ describe('settings prototype behavior', () => {
     const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
     expect(dialog.getByText('已验证')).toBeVisible()
     expect(service.openProgramLink).not.toHaveBeenCalled()
+    fireEvent.focus(window)
+    await waitFor(() => expect(service.calls.list).toBe(2))
+    await waitFor(() => expect(row.closest('.program-results')).toHaveAttribute('aria-busy', 'false'))
+    expect(dialog.getByText('已验证')).toBeVisible()
     await user.click(dialog.getByRole('button', { name: '验证记录' }))
     expect(service.openProgramLink).toHaveBeenCalledWith(program.id, 'verification', program.verification, true)
     service.openProgramLink.mockRejectedValueOnce({ nativeError: 1237 })
@@ -1070,6 +1074,24 @@ describe('settings prototype behavior', () => {
     await user.click(screen.getByRole('button', { name: '刷新附加程序列表' }))
     await screen.findByText('未能刷新程序列表')
     expect(row).not.toHaveTextContent('已验证')
+  })
+  it.each(['changed', 'missing', 'failed'] as const)('withdraws verification in an open dialog after a %s refresh', async scenario => {
+    const service = new MockSetupService('normal', 0)
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const program = service.programs.find(p => p.name === 'ChatRoute')!
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText('已验证')).toBeVisible()
+    if (scenario === 'failed') vi.spyOn(service, 'listPrograms').mockRejectedValueOnce({ nativeError: 5 })
+    else if (scenario === 'missing') service.programs = []
+    else delete program.verification
+    fireEvent.focus(window)
+    await dialog.findByText('程序信息已变更。请核对列表后重试。')
+    expect(dialog.queryByText('已验证')).toBeNull()
+    expect(dialog.queryByRole('button', { name: '验证记录' })).toBeNull()
+    expect(dialog.queryByRole('button', { name: '项目地址' })).toBeNull()
   })
   it('uses localized program labels and only opens the selected link on request', async () => {
     const source = new MockSetupService('programs', 0)

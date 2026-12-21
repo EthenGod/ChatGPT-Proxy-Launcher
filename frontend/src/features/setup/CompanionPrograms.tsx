@@ -92,26 +92,22 @@ function animateListChange(container: HTMLElement, before: ListLayout) {
 
 export function ProgramDetails({ program, t, service, onChanged }: { program: ListedProgram; t: Translate; service: SetupService; onChanged: () => void }) {
   const display = program.display
-  const [stale, setStale] = useState(false)
   const [opening, setOpening] = useState(false)
   const [message, setMessage] = useState('')
   async function visit(field: ProgramLink, url: string) {
-    if (opening || stale) return
+    if (opening) return
     if (!service.openProgramLink) { setMessage(t('ui.location.preview')); return }
     setOpening(true)
     setMessage('')
     try {
       await service.openProgramLink(program.id, field, url, !!program.verification)
     } catch (cause) {
-      if (program.verification && nativeIssue(cause).nativeError === 1237) {
-        setStale(true)
-        setMessage(t('ui.programs.changed'))
-        onChanged()
-      } else setMessage(t('ui.programs.linkfailed'))
+      if (program.verification && nativeIssue(cause).nativeError === 1237) onChanged()
+      else setMessage(t('ui.programs.linkfailed'))
     } finally { setOpening(false) }
   }
   return <div className="program-details">
-    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong>{!stale && <ProgramBadge program={program} t={t} />}</div>
+    <div className="program-identity"><ProgramIcon program={program} /><strong dir="auto">{program.name}</strong><ProgramBadge program={program} t={t} /></div>
     <ProgramState status={program.status} t={t} />
     {display?.description && <p className="program-description" dir="auto" ref={observeTextReflow}>{display.description}</p>}
     {display && <dl className="program-author">
@@ -119,7 +115,7 @@ export function ProgramDetails({ program, t, service, onChanged }: { program: Li
       <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
     </dl>}
     <dl className="program-properties">
-      {!stale && (['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
+      {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
         const url = field === 'verification' ? program.verification : display?.[field]
         return url && <div key={field}><dt>
           <Button className="text-button program-link" disabled={opening} aria-describedby={field} onClick={() => void visit(field, url)}>
@@ -136,7 +132,8 @@ export function ProgramDetails({ program, t, service, onChanged }: { program: Li
   </div>
 }
 
-export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onEnabled, onError }: {
+export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: {
+  onRefresh: (entries: ListedProgram[]) => void
   onEnabled: (key: string, revision: string, enabled: boolean) => void
   service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
   reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onDetails: (program: ListedProgram) => void; onError: (error: ErrorInfo) => void
@@ -160,10 +157,14 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       lastRevision.current = revision
       setList(result)
       setIssue(null)
-    }).catch(cause => { if (current) setIssue(nativeIssue(cause)) })
-      .finally(() => { if (current) setPending(false) })
+      onRefresh(result.entries)
+    }).catch(cause => {
+      if (!current) return
+      setIssue(nativeIssue(cause))
+      onRefresh([])
+    }).finally(() => { if (current) setPending(false) })
     return () => { current = false }
-  }, [service, active, revision, request])
+  }, [service, active, revision, request, onRefresh])
   useEffect(() => {
     if (!active || locked || pending) return
     window.addEventListener('focus', refresh)
@@ -191,21 +192,21 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
 
   const entries = useMemo(() => {
     if (!list) return []
-    // A failed refresh may keep the previous rows, but cannot confirm their files.
-    const current = issue ? list.entries.map(row => {
-      if (!row.verification) return row
-      const copy = { ...row }
-      delete copy.verification
-      return copy
-    }) : list.entries
-    if (!current.some(program => program.display)) return current
-    return current.map(program => {
-      if (!program.display) return program
-      const display = { ...program.display }
-      const translated = display.translations?.[language]
-      display.description = translated?.description ?? display.description
-      return { ...program, display, name: translated?.displayName ?? display.displayName ?? program.name }
-    }).sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id))
+    const hasDisplay = list.entries.some(program => program.display)
+    if (!hasDisplay && !issue) return list.entries
+    const rows = list.entries.map(program => {
+      if (!program.display && !(issue && program.verification)) return program
+      const row = { ...program }
+      // A failed refresh may keep the previous rows, but cannot confirm their files.
+      if (issue) delete row.verification
+      if (program.display) {
+        const translated = program.display.translations?.[language]
+        row.name = translated?.displayName ?? program.display.displayName ?? program.name
+        if (translated?.description != null) row.display = { ...program.display, description: translated.description }
+      }
+      return row
+    })
+    return hasDisplay ? rows.sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id)) : rows
   }, [list, language, issue])
   return <section ref={section} className="programs-group" aria-labelledby="programs-title">
     <div ref={observeWrappedRow} className="programs-heading">
