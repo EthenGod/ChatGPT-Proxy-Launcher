@@ -24,6 +24,7 @@ $files = @(
     'tools/msvc-common.rsp'
     'tools/msvc-env.cmd'
     'tools/release-sources.ps1'
+    'tools/sync-verified-programs.ps1'
     'tools/verify-launcher.ps1'
     # Optional companion sources only. The SDK and locally built package stay outside releases.
     'extensions/chatroute/build.ps1'
@@ -156,6 +157,8 @@ $files = @(
     'src/SetupResources.h'
     'src/SetupResources.rc'
     'src/SetupUiCapabilities.json'
+    'src/VerifiedPrograms.h'
+    'src/VerifiedPrograms.json'
     'src/SetupUiServices.cpp'
     'src/SetupUiServices.h'
     'src/StartupApps.cpp'

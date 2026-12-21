@@ -12,6 +12,7 @@ fn optional_display_information_survives_the_program_bridge() {
     let row = serde_json::json!({
         "id":"org.example.tool", "name":"Tool", "path":"tool.exe", "arguments":"", "status":"adapted",
         "revision":format!("reg:{}", "a".repeat(64)),
+        "verification":format!("https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/{}/catalog.json", "b".repeat(40)),
         "display":{"displayName":"Tool Plus", "description":"Details", "version":"1.0.0",
                    "translations":{"zh-CN":{"displayName":"工具"}}, "developer":"Example",
                    "projectUrl":"https://example.org/", "issuesUrl":"https://example.org/issues",

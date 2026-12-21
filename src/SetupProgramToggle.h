@@ -11,20 +11,24 @@ namespace setup::programs {
 using automation::IoError;
 using automation::Json;
 
-// The page needs a revision, never the extension's private config or full registration.
-inline std::wstring RegistrationRevision(const Json& record) {
-    const auto bytes = automation::WriteJson(record);
+inline std::wstring Sha256(std::string_view bytes) {
     BYTE digest[32];
     DWORD length = sizeof(digest);
     if (!CryptHashCertificate2(L"SHA256", 0, nullptr, reinterpret_cast<const BYTE*>(bytes.data()),
         static_cast<DWORD>(bytes.size()), digest, &length) || length != sizeof(digest)) return {};
     constexpr wchar_t digits[] = L"0123456789abcdef";
-    std::wstring result = L"reg:";
+    std::wstring result;
     for (const auto value : digest) {
         result += digits[value >> 4];
         result += digits[value & 15];
     }
     return result;
+}
+
+// The page needs a revision, never the extension's private config or full registration.
+inline std::wstring RegistrationRevision(const Json& record) {
+    auto digest = Sha256(automation::WriteJson(record));
+    return digest.empty() ? L"" : L"reg:" + digest;
 }
 
 template<typename File>

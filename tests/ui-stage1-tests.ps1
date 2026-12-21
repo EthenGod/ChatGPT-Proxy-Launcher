@@ -118,6 +118,9 @@ foreach ($exe in @($production, $desktop)) {
     try { $noticeHash = [BitConverter]::ToString($hash.ComputeHash($noticeBytes)).Replace('-', '') }
     finally { $hash.Dispose() }
     Require ($noticeHash -eq $metadata.noticeSha256) 'Embedded notice executable differs from its own build'
+    $catalog = [SetupPeResource]::Read($exe, 109, 10)
+    $snapshot = [IO.File]::ReadAllBytes((Join-Path $ProjectRoot 'src\VerifiedPrograms.json'))
+    Require ([Convert]::ToBase64String($catalog) -ceq [Convert]::ToBase64String($snapshot)) 'Verified catalog resource mismatch'
     $bundled = $exe -eq $production -and $env:CHATGPT_CHATROUTE_PACKAGE
     if (!$bundled) {
         $last = if ($exe -eq $desktop) { 106 } else { 108 }

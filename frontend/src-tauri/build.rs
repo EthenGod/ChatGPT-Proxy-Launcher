@@ -133,11 +133,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CHATGPT_CHATROUTE_PACKAGE");
     let mut route_rc = String::new();
     let mut resource = |id, path: PathBuf| {
-        assert!(path.is_file(), "Missing ChatRoute asset {id}");
+        assert!(path.is_file(), "Missing setup resource {id}");
         println!("cargo:rerun-if-changed={}", path.display());
         let file = path.display().to_string().replace('\\', "\\\\");
         route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
     };
+    resource(109, root.join("src/VerifiedPrograms.json"));
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));

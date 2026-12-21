@@ -7,7 +7,7 @@
 #include "AppVersion.h"
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
-#include "SetupProgramToggle.h"
+#include "VerifiedPrograms.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
@@ -95,10 +95,11 @@ struct ProgramList {
     bool incomplete = false;
     void Add(const std::wstring& id, const std::wstring& name, const std::wstring& path,
         const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {},
-        std::wstring revision = {}) {
+        std::wstring revision = {}, const std::wstring& verification = {}) {
         auto row = Json::Object();
         row[L"id"] = Json(id); row[L"name"] = Json(name); row[L"path"] = Json(path);
         row[L"arguments"] = Json(arguments); row[L"status"] = Json(status);
+        if (!verification.empty()) row[L"verification"] = Json(verification);
         if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
         const auto size = automation::WriteJson(row).size() + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
@@ -108,7 +109,7 @@ struct ProgramList {
     }
 };
 void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets,
-    const std::wstring& isolatedRoot) {
+    const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog()) {
     bool dispatchable = true;
     try { chain::ReadPolicy(root); }
     catch (const automation::Invalid&) { dispatchable = false; }
@@ -118,7 +119,9 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     const auto localDrive = [](const std::wstring& path) {
         return setup::ui::ClassifyProgramDrive(path) == setup::ui::ProgramDrive::Local;
     };
-    if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive)) dispatchable = false;
+    chain::ManifestSnapshots snapshots;
+    for (const auto& item : catalog.programs) snapshots.try_emplace(item.first);
+    if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots)) dispatchable = false;
     if (!dispatchable) list.incomplete = true;
     std::set<std::wstring_view> blocked;
     if (dispatchable) for (const auto index : order) {
@@ -147,11 +150,13 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             continue;
         }
         auto& entry = record.entry;
+        const auto candidate = snapshots.find(record.id);
+        auto snapshot = candidate == snapshots.end() ? nullptr : &candidate->second;
         if (!entry.enabled) {
             // The dispatcher's disabled record deliberately does not open its package.
             // Only a matching, still valid manifest earns the protocol badge in the UI.
             try {
-                entry = chain::ReadManifest(entry.manifestPath, record.json.At(L"overrides"), localDrive);
+                entry = chain::ReadManifest(entry.manifestPath, record.json.At(L"overrides"), localDrive, snapshot);
             }
             catch (const automation::Invalid&) {}
             catch (const automation::IoError&) {}
@@ -169,15 +174,21 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         }
         const auto status = !entry.enabled ? L"adapted-disabled" : !dispatchable ? L"invalid"
             : blocked.count(record.id) ? L"dependency-blocked" : L"adapted";
-        const auto index = list.entries.array.size();
-        list.Add(record.id, entry.name, entry.target, arguments, status, {},
-            setup::programs::RegistrationRevision(record.json));
-        if (index < list.entries.array.size()) {
-            auto& source = list.icons[index];
-            auto display = chain::display::Read(entry, isolatedRoot, source.shortcut);
-            if (display.Has(L"icon")) source.builtin = true;
-            list.entries.array[index][L"display"] = std::move(display);
+        setup::ui::ProgramIconSource source;
+        std::string labels;
+        auto display = chain::display::Read(entry, isolatedRoot, source.shortcut, snapshot ? &labels : nullptr);
+        source.builtin = display.Has(L"icon");
+        std::wstring verification;
+        if (snapshot && (dispatchable || !entry.enabled)) {
+            const auto& versions = catalog.programs.at(record.id);
+            const auto build = versions.find(entry.version);
+            if (build != versions.end() && setup::programs::MatchesBuild(build->second, entry,
+                record.json.At(L"overrides"), std::move(*snapshot), labels, isolatedRoot)) verification = catalog.url;
         }
+        const auto index = list.entries.array.size();
+        list.Add(record.id, entry.name, entry.target, arguments, status, std::move(source),
+            setup::programs::RegistrationRevision(record.json), verification);
+        if (index < list.entries.array.size()) list.entries.array[index][L"display"] = std::move(display);
     }
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
@@ -442,14 +453,19 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             const auto& id = request.At(L"id").String(128);
             const auto& field = request.At(L"field").String(16);
             const auto& url = request.At(L"url").String(chain::display::MaxUrl);
-            if (!chain::ValidId(id) || (field != L"projectUrl" && field != L"issuesUrl") ||
+            const bool verification = field == L"verification";
+            if (!chain::ValidId(id) || (!verification && field != L"projectUrl" && field != L"issuesUrl") ||
                 !chain::display::WebLink(url)) return ERROR_INVALID_PARAMETER;
             // Never use a free-form browser command. Recheck the exact URL the user saw.
             ProgramList list;
+            const setup::programs::Catalog emptyCatalog;
             std::vector<std::wstring> targets;
-            ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"");
+            ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"",
+                verification ? setup::programs::EmbeddedCatalog() : emptyCatalog);
             const auto match = std::find_if(list.entries.array.begin(), list.entries.array.end(), [&](const Json& row) {
-                return row.At(L"id").String() == id && row.Has(L"display") && row.At(L"display").Has(field.c_str()) &&
+                if (row.At(L"id").String() != id) return false;
+                if (verification) return row.Has(L"verification") && row.At(L"verification").String() == url;
+                return row.Has(L"display") && row.At(L"display").Has(field.c_str()) &&
                     row.At(L"display").At(field.c_str()).String() == url;
             });
             if (match == list.entries.array.end()) return ERROR_RETRY;
