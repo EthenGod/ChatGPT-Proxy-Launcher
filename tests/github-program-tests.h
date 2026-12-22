@@ -13,7 +13,8 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     };
     const auto embedded = setup::chatroute::Asset(110,false);
     REQUIRE(Sha256(embedded) == SourceSnapshotSha256 && github::ApprovedRules(embedded+" ").empty());
-    REQUIRE(github::ApprovedRules(embedded).size() == ParseJson(embedded).At(L"catalog").At(L"sources").array.size());
+    const auto approved = github::ApprovedRules(embedded);
+    REQUIRE(approved.size() == ParseJson(embedded).At(L"catalog").At(L"sources").array.size());
     REQUIRE(rejected([] { github::Document("{\"id\":1,\"id\":2}"); }));
     REQUIRE(rejected([] { github::Document("\xef\xbb\xbf{}"); }));
     REQUIRE(rejected([] { github::Document(std::string(60001,' ')); }));
@@ -54,6 +55,16 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     catalog.programs[id].erase(version);
     const auto key = candidate(catalog,rules);
     REQUIRE(Hex(key,64));
+    // A revoked rule may be absent. While present, the shipped policy must accept the actual
+    // installer manifest and match the publisher, asset mapping and complete dependency set.
+    if (const auto it = approved.find(id); it != approved.end()) {
+        const auto& pinned = it->second;
+        REQUIRE(github::Id(pinned.At(L"repositoryId")) == 1416917976);
+        REQUIRE(github::Id(pinned.At(L"ownerId")) == 168217836);
+        REQUIRE(WriteJson(pinned.At(L"release")) == WriteJson(source.At(L"release")));
+        REQUIRE(WriteJson(pinned.At(L"dependencies")) == WriteJson(source.At(L"dependencies")));
+        REQUIRE(candidate(catalog,approved) == key);
+    }
     REQUIRE(candidate({},rules).empty());
     auto collision = catalog;
     collision.programs[id][version] = build;

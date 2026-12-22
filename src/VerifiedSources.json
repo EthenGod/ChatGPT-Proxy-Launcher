@@ -1,6 +1,26 @@
-{"commit":"e7c943d3192f4bc0015b4baf748616725f8107cc","catalog":
+{"commit":"125f75a5bbc520b670302d206999a28a5de9f0c0","catalog":
 {
   "schemaVersion": 1,
-  "sources": []
+  "sources": [
+    {
+      "type": "github",
+      "id": "io.github.ethengod.chatroute",
+      "name": "ChatRoute",
+      "developer": "EthenGod",
+      "repository": "EthenGod/ChatGPT-Proxy-Launcher",
+      "repositoryId": 1416917976,
+      "ownerId": 168217836,
+      "minimumVersion": "0.4.0",
+      "entry": "ChatRoute.exe",
+      "dependencies": [
+        "sdk/WinDivert.dll"
+      ],
+      "launchPolicySha256": "8a904b3e75d96efff4cb9ffcff865db3e1b627830317c6067f4d3b4af842ea72",
+      "release": {
+        "method": "manifest",
+        "asset": "chatroute.build.json"
+      }
+    }
+  ]
 }
 }
