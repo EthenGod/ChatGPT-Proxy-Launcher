@@ -2,27 +2,23 @@
 
 > This document may include machine-translated content. If anything differs, refer to the [Chinese original](release-upload.md).
 
-# v1.3.1 Proxy settings for local MCP servers and the Meetings Python helper
+# v1.4.0 ChatRoute and companion program controls
 
-[![Quick start: step-by-step guide](https://img.shields.io/badge/First_time-Quick_start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.3.1/README.en.md#quick-start) [![Download the Windows x64 configurator](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.3.1/ChatGPTLauncherSetup.exe)
+[![Quick start: step-by-step guide](https://img.shields.io/badge/First_time-Quick_start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.4.0/README.en.md#quick-start) [![Download the Windows x64 configurator](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.4.0/ChatGPTLauncherSetup.exe)
 
-**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.3.1/README.en.md#quick-start).** The one-line PowerShell command downloads and opens the latest stable configurator by default. The guide also covers manual downloads and first-time setup.
+**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.4.0/README.en.md#quick-start).** The one-line PowerShell command downloads and opens the latest stable configurator by default. The guide also covers manual downloads and first-time setup.
 
-**Upgrading from an earlier version?** Open the new configurator and choose **Save changes** to update the launcher and install its notification helper. [Download the v1.3.1 configurator](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.3.1/ChatGPTLauncherSetup.exe)
+**Upgrading from an earlier version?** Open the new configurator and choose **Save changes** to update the launcher and install its notification helper. [Download the v1.4.0 configurator](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.4.0/ChatGPTLauncherSetup.exe)
 
 If **Apply to Codex environment variables** is on, save your work in ChatGPT and Codex first. The configurator will try to quit ChatGPT when you save the settings.
 
 ## ✨ What's new
 
-- **Use a proxy for local MCP servers** lets compatible local tools use the proxy environment variables from Codex. Enable it only for tools you trust.
-- **Meetings proxy (Python only)** is a separate switch. Select HTTP and enable **Apply to Codex environment variables**. The setting covers the Python helper that loads data such as the meeting list. It leaves the main Meetings app and recording unchanged.
-- The configurator backs up the original settings before the first change. Turn off either switch and save to undo it. If the file has changed since then, the configurator stops before overwriting it.
+- If Skydive or Meetings opens but cannot connect, go to **Proxy → Add ChatRoute**. It forwards selected HTTPS connections by default. You can enable voice and QUIC forwarding separately.
+- In **Advanced settings → Companion programs**, pause or resume individual programs. Open a program's details to see its version, developer and feedback link when available.
+- The list shows protocol support and verification status. This release lists the bundled ChatRoute 0.4.0 as **Protocol v1**.
 
-## 🔄 Upgrading from v1.3.0
+## ⚠️ Before using ChatRoute
 
-If the Windows app alias is unavailable, the launcher now stops by default. This also applies to older shortcuts with no explicit fallback. To keep the previous behavior, select **Use the app ID** in **Advanced settings** and save.
-
-## ⚠️ Limitations
-
-- Check your settings after updating the Meetings plugin. If the sidebar stops working, turn off the Meetings proxy and save. Skydive networking is unchanged. [See proxy coverage](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.3.1/docs/proxy-coverage.en.md)
-- If you need a proxy, cloud Codex conversations may fail to load when using the app ID without TUN. The main window may still appear during silent startup.
+- This optional experiment requires WinDivert 2.2 to be running and a local SOCKS5 or mixed port without authentication. ChatRoute requests administrator access at startup. The configurator leaves drivers and system proxy settings unchanged.
+- Wait until ChatRoute is ready before opening Skydive or refreshing Meetings. A proxy cannot enable Meetings on an unsupported device. [See proxy coverage](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.4.0/docs/proxy-coverage.en.md)
