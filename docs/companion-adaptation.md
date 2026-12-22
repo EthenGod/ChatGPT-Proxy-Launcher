@@ -32,7 +32,7 @@
 
 1. 先查固定目录。同一 ID 和版本已收录时，只查固定摘要。核对失败也不能改走 GitHub。
 2. 其他版本只有符合[独立来源快照](../src/VerifiedSources.json)的注册程序才会触发后台查询。快照为空时没有查询。列表先显示本地结果。核验期间多次刷新，只保留最后一次待查请求，丢弃过期结果。配置器只请求 GitHub 公开信息，不发送本机路径、配置或文件摘要。
-3. 按[来源规范](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/e7c943d3192f4bc0015b4baf748616725f8107cc/docs/github.md)核对仓库名、仓库和所有者数字 ID、正式版、标签指向的提交、附件和启动规则。`assets` 按原始字节核对全部文件。`manifest` 只下载最多 60000 字节的构建清单。只允许这份附件跳转一次到 `release-assets.githubusercontent.com`。不下载 EXE，不安装或更新程序。
+3. 按[来源规范](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/125f75a5bbc520b670302d206999a28a5de9f0c0/docs/github.md)核对仓库名、仓库和所有者数字 ID、正式版、标签指向的提交、附件和启动规则。`assets` 按原始字节核对全部文件。`manifest` 只下载最多 60000 字节的构建清单。只允许这份附件跳转一次到 `release-assets.githubusercontent.com`。不下载 EXE，不安装或更新程序。
 4. 显示前复查仓库、发布、标签指向、本机文件和公开来源目录。标签指向变化时停止匹配。在线目录只能撤销或阻止匹配，不能增加信任。网络失败、限流、可变发布或文件不同都只保留原有适配状态。旧版未匹配不代表文件被改过。点击带标记的链接会重新核对。五分钟后标记失效，可手动刷新。
 5. 在当前账户的 `HKCU\Software\ChatGPTLauncher\ReleaseHistory` 保存成功匹配过的发布标识、版本、时间和摘要。拒绝退回较早发布、同版换包和损坏的历史。它不能证明首次检查前的历史，也无法抵御有权改写该账户数据的程序。不用历史代替联网结果。
 

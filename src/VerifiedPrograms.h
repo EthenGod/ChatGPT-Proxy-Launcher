@@ -10,7 +10,7 @@ namespace setup::programs {
 // Reviewed independently of the downloaded bytes. The digest covers the commit and exact catalog.
 inline constexpr wchar_t SnapshotSha256[] = L"a04010b852428d6720626d306e3d2a170316baf9ed74688546d53ffad561d62c";
 
-inline constexpr wchar_t SourceSnapshotSha256[] = L"c994a9f6cf996779c4e569150c0ee52260d4ad333156e4566b295d8bc670fcf7";
+inline constexpr wchar_t SourceSnapshotSha256[] = L"177e3e87c78b26cf2f2831b8724f3cdf565992d110977448728c3a523c2f8693";
 
 struct Catalog {
     std::wstring url;

@@ -51,7 +51,7 @@ if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCod
 
 ### 随配置器发布
 
-保留 `0.3.0` 的固定记录。`0.4.0` 是新规则的候选起点。首次收录仍需真实不可变发布和独立审核。没有正式来源时，符合协议的程序显示“已适配”。
+保留 `0.3.0` 的固定记录。[首次来源审核](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/pull/2)以 [v1.4.0](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/tag/v1.4.0) 内的 ChatRoute `0.4.0` 为样本。该配置器发布时尚未内置来源规则，仍显示“已适配”。后续内置[来源快照](../src/VerifiedSources.json)的配置器可联网核对最新不可变正式版。匹配只说明文件与发布来源一致。
 
 1. 先从已审核的源码构建 ChatRoute。在运行 `release.cmd` 的进程中将 `CHATGPT_CHATROUTE_PACKAGE` 指向该次生成的绝对包目录。`-WithSetup` 只在自身构建期间设置它。
 2. 打包工具直接从暂存配置器的资源 104、105、107、108 生成 `chatroute.build.json`。控制台输出以最低版本规范化的 `launchPolicySha256`，用于人工比对。只还原三个端口和提权选项。测试包使用全零提交号，禁止发布。
