@@ -84,6 +84,10 @@ foreach ($group in $groups) {
             }
         }
         if ($group -eq 'docs/release-upload') {
+            # GitHub already displays the release title above the body.
+            if ($text -match '(?m)^[ \t]*(?:#(?:[ \t]|\r?$)|=+[ \t]*\r?$|<h1\b)') {
+                throw "Remove the duplicate top-level heading from the release notes: $name"
+            }
             $downloads = @([regex]::Matches($text, 'https://github.com/[^)\s]+/releases/download/[^)\s]+') | ForEach-Object Value) -join "`n"
             $expectedDownload = "https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/$releaseTag/ChatGPTLauncherSetup.exe"
             if (!$downloads -or @($downloads -split '\n' | Where-Object { $_ -cne $expectedDownload }).Count) { throw "Incorrect release download: $name" }
