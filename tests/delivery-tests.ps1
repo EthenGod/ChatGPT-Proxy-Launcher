@@ -105,12 +105,14 @@ foreach($exe in @($setup,$launcher,$notice)) {
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable
     # VC++ libraries and a separate WebView loader, not the OS-provided UCRT.
     Require (@($imports | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr\d|ucrtbased|WebView2Loader)' }).Count -eq 0) 'EXE requires a separate C++ runtime or WebView loader DLL'
-    if($exe -eq $launcher) { Require (@($imports | Where-Object { $_ -match 'webview|tauri' }).Count -eq 0) 'Standalone launcher gained a frontend dependency' }
+    if($exe -eq $launcher) { Require (@($imports | Where-Object { $_ -match 'webview|tauri|winhttp' }).Count -eq 0) 'Standalone launcher gained a frontend or networking dependency' }
 }
 
 $capability=Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/src-tauri/capabilities/main-window.json') -Raw | ConvertFrom-Json
 $config=Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
 $enabled=@($config.app.security.capabilities)
+Require ($capability.permissions -ccontains 'allow-verify-program-source') 'Missing main window verification permission'
+Require ($binaryText.Contains('verify_program_source')) 'Tauri stripped the source verification command'
 Require ($enabled.Count -eq 1 -and $enabled[0] -ceq $capability.identifier) 'Desktop configuration must select the main window capability'
 Require (($capability.windows -join ',') -ceq 'main' -and !($capability.PSObject.Properties.Name -contains 'remote')) 'Desktop commands must be limited to the local main window'
 Write-Host "PASS delivery: $($names.Count) source files, production features/assets, same-build EXEs, no redistributable DLLs and local permissions"
@@ -137,8 +139,17 @@ if($PackageDirectory) {
         Require ($remaining.Count -eq 0) 'Missing source ZIP entry'
     } finally { $zip.Dispose() }
     $checksums=@(Get-Content -LiteralPath (Join-Path $PackageDirectory 'SHA256SUMS.txt'))
-    Require ($checksums.Count -eq 3) 'Unexpected checksum count'
-    foreach($name in @('ChatGPTLauncherSetup.exe','ChatGPTProxyLauncher.exe','ChatGPTLauncher-source.zip')) {
+    $files = @('ChatGPTLauncherSetup.exe','ChatGPTProxyLauncher.exe','ChatGPTLauncher-source.zip')
+    if ($env:CHATGPT_CHATROUTE_PACKAGE) {
+        $files += 'chatroute.build.json'
+        $build = Get-Content -LiteralPath (Join-Path $PackageDirectory 'chatroute.build.json') -Raw | ConvertFrom-Json
+        Require ($build.entrySha256 -ceq (Hash (Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'ChatRoute.exe'))) 'Wrong worker'
+        Require ($build.files.'sdk/WinDivert.dll' -ceq (Hash (Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk/WinDivert.dll'))) 'Wrong DLL'
+        Require ($build.displaySha256 -ceq (Hash (Join-Path $projectRoot 'extensions/chatroute/companion.ui.json'))) 'Wrong display'
+        Require ($build.tag -ceq "v$setupVersion" -and $build.sourceCommit -cmatch '^[a-f0-9]{40}$') 'Wrong release'
+    }
+    Require ($checksums.Count -eq $files.Count) 'Unexpected checksum count'
+    foreach($name in $files) {
         Require ($checksums -ccontains ((Hash (Join-Path $PackageDirectory $name))+'  '+$name)) "Package checksum mismatch: $name"
     }
     foreach($name in @('ChatGPTLauncherSetup.exe','ChatGPTProxyLauncher.exe')) {

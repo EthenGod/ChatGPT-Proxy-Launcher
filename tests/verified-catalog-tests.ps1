@@ -16,7 +16,7 @@ if (!$source.Contains($network)) { throw 'Review the sync transport fixture' }
 $stub = @'
 if ($handler.AllowAutoRedirect -or $handler.UseCookies -or $handler.UseDefaultCredentials -or
     !$handler.CheckCertificateRevocationList -or $client.MaxResponseContentBufferSize -ne 60000 -or
-    $url -cne "https://api.github.com/repos/EthenGod/ChatGPT-Launcher-Verified-Programs/contents/catalog.json?ref=$Commit") {
+    $url -cne "https://api.github.com/repos/EthenGod/ChatGPT-Launcher-Verified-Programs/contents/${expectedFile}?ref=$Commit") {
     throw 'Unexpected catalog transport settings'
 }
 $response = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]$mockStatus)
@@ -28,6 +28,7 @@ $revision = ($official | ConvertFrom-Json).commit
 $raw = $official.Substring($official.IndexOf([char]10) + 1)
 $raw = $raw.Substring(0, $raw.Length - 2)
 $mockStatus = 200
+$expectedFile = 'catalog.json'
 $mockPayload = $utf8.GetBytes($raw)
 $review = Join-Path $test 'catalog.json'
 [IO.File]::WriteAllBytes($review, $mockPayload)
@@ -58,4 +59,15 @@ Assert-CatalogRejected $revision 'Unapproved catalog'
 $mockPayload = $utf8.GetBytes($raw)
 [IO.File]::AppendAllText($target, ' ', $utf8)
 Assert-CatalogRejected $revision 'Local snapshot differs' -Check
-Write-Host 'PASS offline catalog: independent pin, atomic update, redirects, partial response, wrong commit and modified bytes'
+$expectedFile = 'github-sources.json'
+$sourceDoc = [IO.File]::ReadAllText((Join-Path $root 'src\VerifiedSources.json'))
+$sourceCommit = ($sourceDoc | ConvertFrom-Json).commit
+$start = $sourceDoc.IndexOf([char]10) + 1
+$mockPayload = $utf8.GetBytes($sourceDoc.Substring($start, $sourceDoc.Length - 2 - $start))
+$null = & $script -GitHubSources -Commit $sourceCommit
+$null = & $script -GitHubSources -Commit $sourceCommit -Check
+if ([IO.File]::ReadAllText((Join-Path $test 'src\VerifiedSources.json')) -cne $sourceDoc) { throw 'Source sync mismatch' }
+$mockPayload = $utf8.GetBytes($raw)
+try { $null = & $script -GitHubSources -Commit $sourceCommit; throw 'Fixed pin authorized sources' }
+catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
+Write-Host 'PASS offline catalogs: independent pins, atomic update, redirects, partial response, wrong commit and modified bytes'

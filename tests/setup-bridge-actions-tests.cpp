@@ -59,6 +59,7 @@ static void Put(const std::wstring& path, const std::string& bytes) {
     if (!file) throw automation::IoError(GetLastError());
     automation::WriteBytes(file.value, bytes);
 }
+#include "github-program-tests.h"
 static void PutTestIcon(const std::wstring& path) {
     BITMAPINFOHEADER dib{};
     dib.biSize = sizeof(dib); dib.biWidth = 16; dib.biHeight = 32; dib.biPlanes = 1; dib.biBitCount = 32;
@@ -392,6 +393,7 @@ int wmain(int argc, wchar_t** argv) {
             build[L"files"] = Json::Object();
             build[L"files"][L"sdk/WinDivert.dll"] = digest;
             build[L"entrySha256"] = digest;
+            REQUIRE(CheckSources(paths.defaultDirectory,root,package,build,fixture) == 0);
             const auto resource = setup::chatroute::Asset(109, false);
             REQUIRE(!setup::programs::ApprovedCatalog(resource).url.empty());
             REQUIRE(setup::programs::ApprovedCatalog(resource + " ").url.empty());

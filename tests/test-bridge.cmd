@@ -23,6 +23,8 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\setup-bridge-tests.obj /Fe:wo
 if errorlevel 1 exit /b %errorlevel%
 work\setup-bridge-tests.exe "%CD%\work" "%CD%\%launcher%"
 if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\chatroute-build.obj /Fe:work\chatroute-build.exe tools\chatroute-build.cpp %BRIDGE_OBJECTS% /link /LTCG /MANIFEST:NO /SUBSYSTEM:CONSOLE %BRIDGE_LIBS%
+if errorlevel 1 exit /b %errorlevel%
 rc.exe /nologo /fowork\chatroute-fixture.res tests\chatroute-fixture.rc
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\setup-bridge-actions-tests.obj /Fe:work\setup-bridge-actions-tests.exe tests\setup-bridge-actions-tests.cpp work\chatroute-fixture.res %BRIDGE_OBJECTS% /link /LTCG /MANIFEST:NO /SUBSYSTEM:CONSOLE %BRIDGE_LIBS%
