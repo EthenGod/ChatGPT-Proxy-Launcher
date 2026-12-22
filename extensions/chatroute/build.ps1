@@ -37,6 +37,9 @@ if ((Get-TargetDigest (Join-Path $runtime 'WinDivert.dll') 'WinDivert.dll') -ne 
     throw 'Expected WinDivert 2.2.2-A x64 DLL and header.'
 }
 @(
+    "constexpr auto SkySize = $((Get-Item -LiteralPath $SkydiveExe).Length)LL;"
+    "constexpr auto MeetSize = $((Get-Item -LiteralPath $MeetingsExe).Length)LL;"
+    "constexpr auto LibSize = $((Get-Item -LiteralPath (Join-Path $runtime 'WinDivert.dll')).Length)LL;"
     "constexpr char SkyHash[] = ""$sky"";"
     "constexpr char MeetHash[] = ""$meet"";"
     "constexpr char LibHash[] = ""$lib"";"

@@ -252,7 +252,7 @@ static bool CheckReaderStop() {
 int main(int argc,char** argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!route::LibraryAvailable()) return 1;
-    if (argc==2 && !strcmp(argv[1],"--bench-owner")) return BenchOwner() ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-owner")) return CheckOwner(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-packet")) return CheckFamily(false,true) && CheckFamily(true,true) &&
         CheckRtcFamily(false,true) && CheckRtcFamily(true,true) ? 0 : 1;
     const bool v6=argc==6 && !strcmp(argv[5],"--ipv6");
@@ -277,7 +277,7 @@ int main(int argc,char** argv) {
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
-        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckReaderStop()) return 1;
+        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckOwner() || !CheckReaderStop()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

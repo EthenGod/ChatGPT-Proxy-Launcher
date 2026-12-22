@@ -107,36 +107,40 @@ inline DWORD tcpOwner(const Endpoint& from, const Endpoint& to) {
 // UDP has no remote tuple in the Windows table. Refuse shared ports, even
 // with a wildcard binding. Look up every send and reply to catch port reuse.
 inline DWORD udpOwner(const Endpoint& local) {
+    if((local.si_family!=AF_INET && local.si_family!=AF_INET6) || !portOf(local))return 0;
     thread_local OwnerRows rows(8192,1024*1024);
     DWORD owner=0;
-    for (const auto family : {AF_INET,AF_INET6}) {
-        if (local.si_family==AF_INET6 && family==AF_INET) continue;
-        const auto stride=family==AF_INET ? sizeof(MIB_UDPROW_OWNER_PID) : sizeof(MIB_UDP6ROW_OWNER_PID);
-        if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
-            return GetExtendedUdpTable(data,size,FALSE,family,UDP_TABLE_OWNER_PID,0);
+    const bool v4=local.si_family==AF_INET;
+    const auto stride=v4 ? sizeof(MIB_UDPROW_OWNER_PID) : sizeof(MIB_UDP6ROW_OWNER_PID);
+    if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
+        return GetExtendedUdpTable(data,size,FALSE,local.si_family,UDP_TABLE_OWNER_PID,0);
+    }))return 0;
+    if(v4) {
+        const auto t=reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(rows.data.get());
+        for (DWORD i=0;i<t->dwNumEntries;++i) {
+            const auto& row=t->table[i];
+            if (row.dwLocalPort!=portOf(local) ||
+                (row.dwLocalAddr && row.dwLocalAddr!=local.Ipv4.sin_addr.s_addr)) continue;
+            if (owner || !row.dwOwningPid) return 0;
+            owner=row.dwOwningPid;
+        }
+        // No IPv4 owner can be recovered from the IPv6 table. If an owner
+        // exists, any IPv6 binding on the port vetoes it, regardless of PID.
+        if(!owner || !rows.read(sizeof(MIB_UDP6ROW),[](BYTE* data,DWORD* size){
+            return GetUdp6Table(reinterpret_cast<PMIB_UDP6TABLE>(data),size,FALSE);
         }))return 0;
-        if (family==AF_INET) {
-            auto t=reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(rows.data.get());
-            for (DWORD i=0;i<t->dwNumEntries;++i) {
-                const auto& row=t->table[i];
-                if (row.dwLocalPort!=portOf(local) ||
-                    (row.dwLocalAddr && row.dwLocalAddr!=local.Ipv4.sin_addr.s_addr)) continue;
-                if (owner || !row.dwOwningPid) return 0;
-                owner=row.dwOwningPid;
-            }
-        } else {
-            auto t=reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(rows.data.get());
-            for (DWORD i=0;i<t->dwNumEntries;++i) {
-                const auto& row=t->table[i];
-                if (row.dwLocalPort!=portOf(local)) continue;
-                // A dual-stack wildcard can overlap IPv4, including on
-                // systems where the v4 entry is not listed separately.
-                if (local.si_family==AF_INET) return 0;
-                const IN6_ADDR any{};
-                if (memcmp(row.ucLocalAddr,&any,16) && memcmp(row.ucLocalAddr,&local.Ipv6.sin6_addr,16)) continue;
-                if (owner || !row.dwOwningPid || row.dwLocalScopeId) return 0;
-                owner=row.dwOwningPid;
-            }
+        const auto other=reinterpret_cast<const MIB_UDP6TABLE*>(rows.data.get());
+        for(DWORD i=0;i<other->dwNumEntries;++i)
+            if(other->table[i].dwLocalPort==portOf(local))return 0;
+    } else {
+        const auto t=reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(rows.data.get());
+        for (DWORD i=0;i<t->dwNumEntries;++i) {
+            const auto& row=t->table[i];
+            if (row.dwLocalPort!=portOf(local)) continue;
+            const IN6_ADDR any{};
+            if (memcmp(row.ucLocalAddr,&any,16) && memcmp(row.ucLocalAddr,&local.Ipv6.sin6_addr,16)) continue;
+            if (owner || !row.dwOwningPid || row.dwLocalScopeId) return 0;
+            owner=row.dwOwningPid;
         }
     }
     return owner;

@@ -27,7 +27,7 @@ struct Api {
         file+=L"sdk\\WinDivert.dll";
         automation::CheckPlainPath(file);
         Kernel pin(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
-        if(!matches(pin.h,LibHash))return false;
+        if(matchFile(pin.h,LibSize,LibHash)!=Match::Exact)return false;
         module=LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!module)return false;
 #define LOAD(name) resolve(name,module,"WinDivert" #name)
@@ -242,6 +242,7 @@ struct Flow {
 void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
+    TargetCache targets;
     unsigned sendFailures=0;
     while(packet.read(h)){
         bool consumed=false;
@@ -250,9 +251,9 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
                 const auto a=packet.ip6 ? endpoint(AF_INET6,packet.ip6->SrcAddr,p) : endpoint(AF_INET,&packet.ip->SrcAddr,p);
                 const auto b=packet.ip6 ? endpoint(AF_INET6,packet.ip6->DstAddr,q) : endpoint(AF_INET,&packet.ip->DstAddr,q);
-                auto owner=tcpOwner(a,b);
-                int app=authorized(owner);
-                if(app && tcpOwner(a,b)==owner){
+                const auto owner=tcpOwner(a,b);
+                const int app=targets.authorized(owner);
+                if(app && tcpOwner(a,b)==owner && targets.approved[app-1].live(owner)){
                     auto& counts=session.targets[app-1];
                     Count(packet.ip6 ? counts.ipv6 : counts.ipv4);
                     auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
@@ -274,11 +275,11 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 const bool quic=valid && quicPort && port==443 && quicInitial(bytes,size);
                 if(quic || (valid && rtcPort && (port==3478 || port==443) && rtcRequest(bytes,size))){
                     const auto pid=udpOwner(from);
-                    // Pin the process before verifying its identity. A new owner
-                    // with a recycled PID must not inherit the old association.
-                    Kernel process(pid ? OpenProcess(SYNCHRONIZE,FALSE,pid) : nullptr);
-                    const int app=process.h ? authorized(pid) : 0;
-                    if(app && udpOwner(from)==pid && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
+                    // Copy only the verified process handle. Do not reopen a
+                    // potentially recycled PID between lookup and handoff.
+                    Kernel process;
+                    const int app=targets.authorized(pid);
+                    if(app && udpOwner(from)==pid && targets.approved[app-1].copyForWait(pid,process)){
                         auto& counts=quic ? session.quic[app-1] : session.rtc[app-1];
                         Count(counts.selected);
                         consumed=true; // Do not retry a selected request directly on proxy failure.
@@ -299,8 +300,8 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
             if(packet.sendTo(h))sendFailures=0;
             else if(GetLastError()==ERROR_INVALID_HANDLE || ++sendFailures>=3)break;
         }
-        for(auto& f:flows)if(f.done)f.finish();
-        if(rtcPort || quicPort)for(auto& f:streams)if(f.done)f.finish();
+        for(auto& f:flows)if(f.worker.joinable() && f.done)f.finish();
+        if(rtcPort || quicPort)for(auto& f:streams)if(f.worker.joinable() && f.done)f.finish();
     }
     ending=true;
     if(rtcPort || quicPort) stopUdp();
