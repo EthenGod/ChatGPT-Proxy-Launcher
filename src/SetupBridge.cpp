@@ -90,6 +90,7 @@ Json Program(const std::wstring& path) {
 }
 namespace github = setup::programs::github;
 struct SourceCheck {
+    const std::wstring& expected;
     std::wstring version;
     const github::Release* release = nullptr;
 };
@@ -198,7 +199,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
                     record.json.At(L"overrides"), std::move(*snapshot), labels, isolatedRoot)) verification = catalog.url;
             } else if (rule != rules.end()) {
                 key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels);
-                if (check && !key.empty()) {
+                if (check && key == check->expected) {
                     check->version = entry.version;
                     if (check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
                         *snapshot,labels,isolatedRoot)) verification = check->release->url;
@@ -219,7 +220,7 @@ Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, co
     const github::Rules& rules, const std::wstring& id, const std::wstring& candidate, Get& get, Save save) {
     const auto rule = rules.find(id);
     github::Check(rule != rules.end() && setup::programs::Hex(candidate,64));
-    SourceCheck check;
+    SourceCheck check{candidate, {}};
     const auto read = [&] {
         ProgramList list;
         std::vector<std::wstring> targets;

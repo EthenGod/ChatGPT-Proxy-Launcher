@@ -1044,6 +1044,33 @@ describe('settings prototype behavior', () => {
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     await waitFor(() => expect(document.querySelector('.tooltip-popup')).toBeNull())
   })
+  it('coalesces overlapping source checks and ignores the stale response', async () => {
+    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
+    let finish!: (result: typeof proof) => void
+    const first = new Promise<typeof proof>(resolve => { finish = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySource: vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined),
+    })
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const program = service.programs.find(p => p.name === 'ChatRoute')!
+    delete program.verification
+    program.candidate = 'b'.repeat(64)
+    mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await waitFor(() => expect(service.verifySource).toHaveBeenCalledTimes(1))
+    for (const count of [2, 3]) {
+      program.candidate = String(count).repeat(64)
+      fireEvent.focus(window)
+      await waitFor(() => expect(service.calls.list).toBe(count))
+      await waitFor(() => expect(row.closest('.program-results')).toHaveAttribute('aria-busy', 'false'))
+    }
+    expect(service.verifySource).toHaveBeenCalledTimes(1)
+    await act(async () => { finish(proof); await first })
+    expect(service.verifySource).toHaveBeenCalledTimes(2)
+    expect(service.verifySource).toHaveBeenLastCalledWith(program.id, '3'.repeat(64))
+    expect(row).not.toHaveTextContent('发布来源匹配')
+    expect(row).toHaveTextContent('已适配')
+  })
   it('shows a separate asynchronous release match and withdraws it on refresh', async () => {
     const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
     const service = Object.assign(new MockSetupService('normal', 0), {

@@ -85,7 +85,8 @@ inline bool Advances(const Json& previous, const Json& current) {
     // A newly reviewed policy can supersede the old one only with a newer component and release.
     if (version < 0 || (!version && (previous.At(L"component").String() != current.At(L"component").String() ||
         previous.At(L"rule").String() != current.At(L"rule").String()))) return false;
-    if (Id(previous.At(L"release")) == Id(current.At(L"release"))) return Hash(previous) == Hash(current);
+    if (Id(previous.At(L"release")) == Id(current.At(L"release")))
+        return automation::WriteJson(previous) == automation::WriteJson(current);
     return Date(current.At(L"published")) > Date(previous.At(L"published")) &&
         previous.At(L"tag").String() != current.At(L"tag").String();
 }
@@ -103,7 +104,7 @@ inline void Remember(const std::wstring& id, const Json& history) {
     if (status == ERROR_SUCCESS) {
         const auto previous = Document({reinterpret_cast<const char*>(data),size});
         Check(Advances(previous,history));
-        if (Hash(previous) == Hash(history)) return;
+        if (Id(previous.At(L"release")) == Id(history.At(L"release"))) return;
     } else Check(status == ERROR_FILE_NOT_FOUND);
     const auto bytes = automation::WriteJson(history);
     Check(bytes.size() <= sizeof(data) && RegSetValueExW(key,id.c_str(),0,REG_BINARY,

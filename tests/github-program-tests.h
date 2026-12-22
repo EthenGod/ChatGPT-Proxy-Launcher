@@ -127,7 +127,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         if (fault == L"size") list.front()[L"size"] = Json::Number(1);
         if (fault == L"state") list.front()[L"state"] = Json(L"starter");
         if (fault == L"duplicate") list.push_back(list.front());
-        int repos = 0, releases = 0, downloads = 0;
+        int repos = 0, releases = 0, downloads = 0, refs = 0, annotated = 0;
         auto get = [&](const std::wstring& path, github::Format format) {
             if (fault == L"timeout") throw automation::Invalid("timeout");
             if (path == base) {
@@ -144,8 +144,10 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
                 ref[L"ref"] = Json(L"refs/tags/"+tag);
                 ref[L"sha"] = Json(sha);
                 ref[L"object"] = Json::Object();
-                ref[L"object"][L"type"] = Json(nested && fault != L"cycle" ? L"commit" : L"tag");
-                ref[L"object"][L"sha"] = Json(sha);
+                if (nested) ++annotated;
+                else ++refs;
+                ref[L"object"][L"type"] = Json(assets || (nested && fault != L"cycle") ? L"commit" : L"tag");
+                ref[L"object"][L"sha"] = Json(refs == 2 && fault == L"retag" ? std::wstring(40,L'e') : sha);
                 return WriteJson(ref);
             }
             if (path == base + L"/releases/assets/8" && format == github::Format::Manifest) {
@@ -164,7 +166,8 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         bool saved = false;
         const auto save = [&](const auto&,const Json& value) { history = value; saved = true; };
         const auto row = VerifySource(root,isolated,catalog,sources,id,key,get,save);
-        return saved && Hex(row.At(L"sourceProof").String(),64) && repos == 2 && releases == 2 && downloads == (assets ? 0 : 1);
+        return saved && Hex(row.At(L"sourceProof").String(),64) && repos == 2 && releases == 2 &&
+            refs == 2 && annotated == (assets ? 0 : 1) && downloads == (assets ? 0 : 1);
     };
     REQUIRE(test(L""));
     REQUIRE(github::Advances(history,history));
@@ -184,10 +187,10 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     next[L"version"] = Json(L"0.0.1");
     REQUIRE(!github::Advances(history,next));
     for (auto fault : {L"owner",L"private",L"mutable",L"draft",L"pre",L"commit",L"tag",L"cycle",L"dependency",
-        L"bytes",L"version",L"body",L"digest",L"size",L"state",L"duplicate",L"revoked",L"timeout",L"race",L"transfer"})
+        L"bytes",L"version",L"body",L"digest",L"size",L"state",L"duplicate",L"revoked",L"timeout",L"race",L"retag",L"transfer"})
         REQUIRE(rejected([&] { test(fault); }));
     REQUIRE(test(L"",true));
-    for (auto fault : {L"raw",L"template",L"size",L"state",L"digest",L"local"})
+    for (auto fault : {L"raw",L"template",L"size",L"state",L"digest",L"local",L"retag"})
         REQUIRE(rejected([&] { test(fault,true); }));
     Put(package,original);
     puts("PASS pinned GitHub rules, immutable manifest and assets, rollback, revocation, local and upstream changes (offline)");

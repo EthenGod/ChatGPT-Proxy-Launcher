@@ -151,13 +151,16 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
   const focusSwitch = useRef<string | null>(null)
+  // The native verifier admits one background request. Keep only the newest refresh waiting behind it.
+  const checks = useRef<{ busy: boolean; next?: () => void }>({ busy: false })
   useEffect(() => {
     if (!active) return
     let current = true
     setPending(true)
     let expiry: number | undefined
+    const queue = checks.current
     async function checkSources(result: ProgramList) {
-      if (result.incomplete || !service.verifySource) return
+      if (!service.verifySource) return
       let entries = result.entries
       for (const row of result.entries) {
         if (!current) return
@@ -183,13 +186,27 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       setList(result)
       setIssue(null)
       onRefresh(result.entries)
-      void checkSources(result)
+      if (result.incomplete || !service.verifySource || !result.entries.some(row => row.candidate)) return
+      const run = () => {
+        queue.busy = true
+        queue.next = undefined
+        void checkSources(result).finally(() => {
+          queue.busy = false
+          queue.next?.()
+        })
+      }
+      if (queue.busy) queue.next = run
+      else run()
     }).catch(cause => {
       if (!current) return
       setIssue(nativeIssue(cause))
       onRefresh([])
     }).finally(() => { if (current) setPending(false) })
-    return () => { current = false; window.clearTimeout(expiry) }
+    return () => {
+      current = false
+      queue.next = undefined
+      window.clearTimeout(expiry)
+    }
   }, [service, active, revision, request, onRefresh])
   useEffect(() => {
     if (!active || locked || pending) return

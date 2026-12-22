@@ -35,13 +35,11 @@ foreach ($name in $sourceNames) {
 Push-Location $projectRoot
 try {
     $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
-    if ($hasRoute) {
+    if ($hasRoute -and !$TestPackage) {
         $commit = git rev-parse --verify HEAD
         if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
-        if (!$TestPackage) {
-            $changes = git status --porcelain --untracked-files=normal
-            if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging ChatRoute.' }
-        }
+        $changes = git status --porcelain --untracked-files=normal
+        if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging ChatRoute.' }
     }
     & $env:ComSpec /d /c tests\analyze.cmd
     if ($LASTEXITCODE -ne 0) { throw ('Static analysis failed with exit code ' + $LASTEXITCODE + '. No release files updated.') }

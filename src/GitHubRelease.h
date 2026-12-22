@@ -60,9 +60,13 @@ inline Json Identify(const Json& latest, const std::wstring& base) {
     return data;
 }
 template<class Read>
-std::wstring ResolveTag(Read& metadata, const std::wstring& base, const std::wstring& tag) {
+Json TagRef(Read& metadata, const std::wstring& base, const std::wstring& tag) {
     auto ref = metadata(base + L"/git/ref/tags/" + tag);
     Check(ref.At(L"ref").String() == L"refs/tags/" + tag);
+    return ref;
+}
+template<class Read>
+std::wstring ResolveTag(Read& metadata, const std::wstring& base, Json ref) {
     for (int depth = 0; depth <= 3; ++depth) {
         const auto& object = ref.At(L"object");
         const auto sha = object.At(L"sha").String(40);
@@ -108,7 +112,9 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get) {
     const auto& release = rule.At(L"release");
     const auto manifest = release.At(L"method").String() == L"manifest";
     if (!manifest) Check(Expand(release.At(L"tagTemplate").String(), version, true) == tag);
-    identity[L"commit"] = Json(ResolveTag(metadata, base, tag));
+    const auto ref = TagRef(metadata, base, tag);
+    const auto& target = ref.At(L"object");
+    identity[L"commit"] = Json(ResolveTag(metadata, base, ref));
     Release result;
     auto& build = result.build;
     build[L"files"] = Json::Object();
@@ -140,38 +146,44 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get) {
     Repository(metadata(dirBase), directory, 1506028113, 168217836);
     const auto active = LoadRules(Document(get(dirBase + L"/contents/github-sources.json?ref=main", Format::Catalog)));
     const auto found = active.find(rule.At(L"id").String());
-    Check(found != active.end() && Hash(found->second) == Hash(rule));
+    const auto ruleHash = Hash(rule);
+    Check(found != active.end() && Hash(found->second) == ruleHash);
     auto again = latest();
+    Check(again.At(L"tag").String() == tag);
+    // Re-read the mutable reference. Its immutable target and nested objects need resolving only once.
+    const auto current = TagRef(metadata, base, tag);
+    const auto& now = current.At(L"object");
+    Check(now.At(L"type").String() == target.At(L"type").String() &&
+        now.At(L"sha").String() == target.At(L"sha").String());
     again[L"commit"] = identity.At(L"commit");
-    Check(Hash(again) == Hash(identity));
+    const auto releaseHash = Hash(identity);
+    Check(Hash(again) == releaseHash);
     repository();
     result.url = L"https://github.com/" + name + L"/releases/tag/" + tag;
     auto& history = result.history;
     for (auto key : {L"release", L"published", L"tag", L"commit"}) history[key] = identity.At(key);
     history[L"version"] = Json(version);
     history[L"component"] = Json(Hash(build));
-    history[L"identity"] = Json(Hash(identity));
-    history[L"rule"] = Json(Hash(rule));
+    history[L"identity"] = Json(releaseHash);
+    history[L"rule"] = Json(ruleHash);
     return result;
 }
 
 inline bool MatchesLocal(const Release& release, const chain::Entry& entry, const Json& overrides,
     const Json& manifest, std::string_view display, const std::wstring& isolatedRoot) {
-    auto build = release.build;
     const auto base = automation::ParentPath(entry.manifestPath);
+    if (!isolatedRoot.empty()) automation::CheckPathUnderRoot(entry.manifestPath, isolatedRoot);
+    // Keep both metadata handles locked throughout the binary checks. Compare with the parsed row.
     automation::Handle definition, labels;
-    const auto raw = automation::ReadBytes(entry.manifestPath);
-    if (!MatchesFile(entry.manifestPath, base, Sha256(raw), definition) ||
-        !MatchesFile(Join(base,L"companion.ui.json"), base, Sha256(display), labels) ||
+    const auto size = LockForVerification(entry.manifestPath,base,definition);
+    if (!size || size > automation::contract::JsonBytes ||
+        LockForVerification(Join(base,L"companion.ui.json"),base,labels) != display.size() || display.empty()) return false;
+    automation::CheckFileContents(labels.value,display);
+    std::string raw(size,'\0');
+    DWORD got = 0;
+    if (!ReadFile(definition.value,raw.data(),size,&got,nullptr) || got != size ||
         automation::WriteJson(automation::ParseJson(raw)) != automation::WriteJson(manifest)) return false;
-    const auto& sizes = release.sizes;
-    if (!sizes.empty()) {
-        if (raw.size() != sizes.at(L"companion.json") || display.size() != sizes.at(L"companion.ui.json") ||
-            Sha256(raw) != build.At(L"manifestSha256").String()) return false;
-        auto normalized = manifest;
-        if (entry.id == chatroute::Id) NormalizeRoute(normalized);
-        build[L"manifestSha256"] = Json(Hash(normalized));
-    }
-    return MatchesBuild(build,entry,overrides,manifest,display,isolatedRoot,sizes.empty() ? nullptr : &sizes);
+    return MatchesBuild(release.build,entry,overrides,manifest,display,isolatedRoot,
+        release.sizes.empty() ? nullptr : &release.sizes,raw);
 }
 } // namespace setup::programs::github
