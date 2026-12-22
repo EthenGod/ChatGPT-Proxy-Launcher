@@ -1293,8 +1293,11 @@ describe('native settings behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     view.rerender(<SetupPage service={service} host={second} />)
     await act(async () => drained())
+    // Reconnection keeps the old input mounted while the new snapshot loads.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '端口' })).toBeEnabled())
+    expect(service.calls.load).toBe(2)
     expect(first.close).not.toHaveBeenCalled()
-    expect(await screen.findByRole('textbox', { name: '端口' })).toBeEnabled()
+    expect(second.close).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(second.close).toHaveBeenCalledOnce())
   })
