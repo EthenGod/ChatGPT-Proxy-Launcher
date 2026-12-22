@@ -22,10 +22,15 @@ inline bool InSession(DWORD pid) {
 struct Counts {
     volatile LONG ipv4, ipv6, accepted, rejected, upstream, response, skipped;
 };
+// The controller and relay have separate mappings. Use Win32 interlocked
+// operations on the existing aligned fields without changing the wire layout.
+inline LONG ReadShared(volatile LONG& n) {
+    return InterlockedCompareExchange(&n,0,0);
+}
 // Preserve the existing session layout. Never print a negative total on a
 // long-running, high-rate stream.
 inline void Count(volatile LONG& n) {
-    LONG old=n;
+    LONG old=ReadShared(n);
     while(old<LONG_MAX) {
         const LONG seen=InterlockedCompareExchange(&n,old+1,old);
         if(seen==old)return;
@@ -50,7 +55,7 @@ struct Session {
     RtcCounts quic[2];
 };
 enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed };
-inline bool Stopped(Session& s) { return InterlockedCompareExchange(&s.stop,0,0)!=0; }
+inline bool Stopped(Session& s) { return ReadShared(s.stop)!=0; }
 inline void Set(Session& s, State state) { InterlockedExchange(&s.state,state); }
 // Do not mistake a sleeping machine for a hung worker after resume.
 inline ULONGLONG ActiveMillis() {

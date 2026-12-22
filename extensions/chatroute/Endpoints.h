@@ -49,15 +49,20 @@ struct OwnerRows {
     std::unique_ptr<BYTE[]> data;
     OwnerRows(DWORD initial,DWORD maximum):floor(initial),limit(maximum){}
     template<class Query> bool read(DWORD stride,Query query) {
+        if(!stride || floor<sizeof(DWORD) || floor>limit)return false;
         DWORD next=capacity && small<32 ? capacity : floor;
         for(int i=0;i<4;++i) {
             if(next!=capacity) {
-                data.reset(new(std::nothrow) BYTE[next]);
-                capacity=data ? next : 0;
+                // Do not discard a working table if an optional shrink fails.
+                if(auto replacement=new(std::nothrow) BYTE[next]) {
+                    data.reset(replacement);
+                    capacity=next;
+                } else if(next>capacity)return false;
                 small=0;
-                if(!data)return false;
             }
             DWORD size=capacity;
+            // A successful query must actually replace the previous count.
+            memset(data.get(),0xff,sizeof(DWORD));
             const auto rc=query(data.get(),&size);
             if(rc==NO_ERROR) {
                 // All four Windows tables start with dwNumEntries. The size
@@ -69,18 +74,43 @@ struct OwnerRows {
                 return true;
             }
             if(rc!=ERROR_INSUFFICIENT_BUFFER || size<=capacity || size>limit)return false;
-            next=std::min(limit,size+4096);
+            next=size+std::min<DWORD>(limit-size,4096);
         }
         return false;
     }
 };
-inline DWORD tcpOwner(const Endpoint& from, const Endpoint& to) {
-    if (from.si_family != to.si_family || (from.si_family != AF_INET && from.si_family != AF_INET6)) return 0;
-    thread_local OwnerRows rows(16384,16*1024*1024);
-    const auto stride=from.si_family==AF_INET6 ? sizeof(MIB_TCP6ROW_OWNER_PID) : sizeof(MIB_TCPROW_OWNER_PID);
-    if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
-        return GetExtendedTcpTable(data,size,FALSE,from.si_family,TCP_TABLE_OWNER_PID_CONNECTIONS,0);
-    }))return 0;
+// The dispatcher may screen SYNs already returned by ONE receive together.
+// Never use this snapshot to authorize a redirect, or for later receives.
+struct TcpOwners {
+    OwnerRows rows{16384,16*1024*1024};
+    ADDRESS_FAMILY family=AF_UNSPEC;
+    void invalidate() { family=AF_UNSPEC; }
+    template<class Query=decltype(&GetExtendedTcpTable)>
+    DWORD lookup(const Endpoint& from,const Endpoint& to,Query query=GetExtendedTcpTable) {
+        if(from.si_family!=to.si_family || (from.si_family!=AF_INET && from.si_family!=AF_INET6))return 0;
+        if(family!=from.si_family) {
+            invalidate();
+            const auto stride=from.si_family==AF_INET6 ? sizeof(MIB_TCP6ROW_OWNER_PID) : sizeof(MIB_TCPROW_OWNER_PID);
+            if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
+                return query(data,size,FALSE,from.si_family,TCP_TABLE_OWNER_PID_CONNECTIONS,0);
+            }))return 0;
+            family=from.si_family;
+        }
+        return find(from,to);
+    }
+    template<class Query=decltype(&GetExtendedTcpTable)>
+    bool confirm(const Endpoint& from,const Endpoint& to,DWORD pid,Query query=GetExtendedTcpTable) {
+        invalidate();
+        const bool match=pid && lookup(from,to,query)==pid;
+        // This newer table can screen the next SYN in this batch. Each
+        // redirect still needs a separate refresh immediately beforehand.
+        if(!match)invalidate();
+        return match;
+    }
+private:
+    DWORD find(const Endpoint& from,const Endpoint& to) const;
+};
+inline DWORD TcpOwners::find(const Endpoint& from,const Endpoint& to) const {
     if (from.si_family == AF_INET6) {
         const auto table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(rows.data.get());
         for (DWORD k=0; k<table->dwNumEntries; ++k) {

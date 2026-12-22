@@ -40,8 +40,11 @@ void LoopbackCase(const std::string& host, bool deny, bool v6=false, size_t hell
     size = sizeof(source);
     CHECK(!getsockname(app,reinterpret_cast<sockaddr*>(&source),&size));
     CHECK(samePeer(remote,source) && !samePeer(remote,dest));
-    CHECK(tcpOwner(source,dest)==GetCurrentProcessId());
-    CHECK(!tcpOwner(source,source));
+    TcpOwners owners;
+    CHECK(owners.lookup(source,dest)==GetCurrentProcessId());
+    CHECK(!owners.lookup(source,source));
+    CHECK(owners.confirm(source,dest,GetCurrentProcessId()));
+    CHECK(!owners.confirm(source,dest,GetCurrentProcessId()+1));
     CHECK(listenHere(proxy, address));
     proxyPort = address.sin_port;
     auto extensions=Name(host);
