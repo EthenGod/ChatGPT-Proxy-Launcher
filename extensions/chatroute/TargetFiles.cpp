@@ -134,7 +134,7 @@ Match matchFile(HANDLE file,LONGLONG expected,const char* hex) {
     return !memcmp(actual,hex,64) ? Match::Exact : Match::Different;
 }
 
-StoreImage updatedSkydive(UINT64 baseline) noexcept {
+StoreImage updatedSkydive(UINT64 baseline,LONGLONG knownSize,const char (&knownHash)[65]) noexcept {
     try {
         StoreImage image;
         image.package=newerPackage(baseline);
@@ -148,6 +148,13 @@ StoreImage updatedSkydive(UINT64 baseline) noexcept {
         LARGE_INTEGER size{};
         if(!lock || !GetFileSizeEx(lock.value,&size) || size.QuadPart<=0 || size.QuadPart>256*1024*1024)return {};
         image.size=size.QuadPart;
+        // The desktop package can change without changing Skydive. In that
+        // case the existing exact pin still applies. Never mint a new pin
+        // from this check. The dispatcher reopens and hashes the live image.
+        if(image.size==knownSize) {
+            const auto match=matchFile(lock.value,knownSize,knownHash);
+            if(match!=Match::Different || !SetFilePointerEx(lock.value,{},nullptr,FILE_BEGIN))return {};
+        }
         if(!signedByPublisher(image.path,lock.value) || !verifiedBlockMap(root,image))return {};
         return image;
     } catch(...) { return {}; }

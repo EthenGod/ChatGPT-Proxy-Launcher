@@ -185,6 +185,29 @@ static bool CheckOwnerRows() {
     }));
     CHECK(!rows.read(16,[](BYTE*,DWORD*) -> DWORD {return NO_ERROR;}));
     CHECK(!rows.read(0,table));
+    // Grow twice, including a failed allocation. The old table must be
+    // gone before allocation, and the next read must recover from scratch.
+    OwnerRows burst(8192,1024*1024);
+    need=600*1024;
+    CHECK(burst.read(16,table));
+    need=1024*1024;
+    bool released=false;
+    CHECK(!burst.read(16,table,[&](DWORD bytes) -> BYTE* {
+        released=bytes==need && !burst.data && !burst.capacity;
+        return nullptr;
+    }));
+    CHECK(released && burst.read(16,table) && burst.capacity==need);
+    need=4096;
+    for(int i=0;i<32;++i)CHECK(burst.read(16,table));
+    const auto old=burst.data.get();
+    bool attempted=false;
+    CHECK(burst.read(16,table,[&](DWORD bytes) -> BYTE* {
+        attempted=bytes==burst.floor;
+        return nullptr;
+    }));
+    CHECK(attempted && burst.data.get()==old && burst.capacity==1024*1024);
+    for(int i=0;i<31;++i)CHECK(burst.read(16,table));
+    CHECK(burst.read(16,table) && burst.capacity==8192);
     return true;
 }
 static bool CheckTcpOwners() {
@@ -441,7 +464,7 @@ static bool CheckStoreIdentity() {
     CHECK(!update.matches(L"example_1.0.0.0_x64__example",update.path.c_str()));
     CHECK(!update.matches(update.package.c_str(),L"X:\\other\\Skydive.exe"));
     CHECK(!update.matches(nullptr,update.path.c_str()) && !update.matches(update.package.c_str(),nullptr));
-    CHECK(!updatedSkydive(0).size);
+    CHECK(!updatedSkydive(0,SkySize,SkyHash).size);
     return true;
 }
 // Explicit read-only test. Simulate an earlier baseline without changing any
@@ -449,14 +472,15 @@ static bool CheckStoreIdentity() {
 static bool CheckInstalledSkydive() {
     using Clock=std::chrono::steady_clock;
     const auto start=Clock::now();
-    const auto image=updatedSkydive(1);
+    // Force the full verification path even when built from this exact file.
+    const auto image=updatedSkydive(1,0,SkyHash);
     const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     CHECK(image.size && image.matches(image.package.c_str(),image.path.c_str()));
     alignas(PACKAGE_ID) BYTE bytes[1024];
     UINT32 n=sizeof(bytes);
     CHECK(PackageIdFromFullName(image.package.c_str(),PACKAGE_INFORMATION_BASIC,&n,bytes)==ERROR_SUCCESS);
     const auto version=reinterpret_cast<const PACKAGE_ID*>(bytes)->version.Version;
-    CHECK(version>1 && !updatedSkydive(version).size && !updatedSkydive(UINT64_MAX).size);
+    CHECK(version>1 && !updatedSkydive(version,0,SkyHash).size && !updatedSkydive(UINT64_MAX,0,SkyHash).size);
     if(version==SkyVersion)CHECK(image.size==SkySize && !memcmp(image.hash,SkyHash,64));
     Kernel file(CreateFileW(image.path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
     CHECK(matchFile(file.h,image.size,image.hash)==Match::Exact);
@@ -464,7 +488,14 @@ static bool CheckInstalledSkydive() {
     memcpy(wrong,image.hash,sizeof(wrong));
     wrong[0]=wrong[0]=='0'?'1':'0';
     CHECK(SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN) && matchFile(file.h,image.size,wrong)==Match::Different);
-    printf("PASS registered Store package, publisher, signed block map, session digest and rollback checks (%.2f ms).\n",elapsed);
+    const auto sameStart=Clock::now();
+    CHECK(!updatedSkydive(1,image.size,image.hash).size);
+    const auto same=std::chrono::duration<double,std::milli>(Clock::now()-sameStart).count();
+    const auto changed=updatedSkydive(1,image.size,wrong);
+    CHECK(changed.matches(image.package.c_str(),image.path.c_str()) && changed.size==image.size &&
+          !memcmp(changed.hash,image.hash,sizeof(image.hash)));
+    printf("PASS Store package, publisher, signed block map, rollback and equal-size change "
+           "(full %.2f ms, unchanged %.2f ms).\n",elapsed,same);
     return true;
 }
 int main(int argc,char** argv) {

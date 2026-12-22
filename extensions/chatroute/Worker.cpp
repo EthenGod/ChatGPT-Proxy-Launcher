@@ -405,7 +405,7 @@ int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
     if(rtcPort>65535 || quicPort>65535)return 14;
     // Finish the optional Store check before intercepting other processes.
     // This immutable pin lives until the monitor and all its workers exit.
-    const auto update=updatedSkydive(SkyVersion);
+    const auto update=updatedSkydive(SkyVersion,SkySize,SkyHash);
     if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
     HANDLE h=api.Open(initialFilter(rtcPort!=0,quicPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}

@@ -57,14 +57,21 @@ struct OwnerRows {
             capacity=small=0;
         }
     }
-    template<class Query> bool read(DWORD stride,Query query) {
+    static BYTE* allocate(DWORD bytes) { return new(std::nothrow) BYTE[bytes]; }
+    template<class Query,class Alloc=decltype(&allocate)>
+    bool read(DWORD stride,Query query,Alloc alloc=allocate) {
         if(!stride || floor<sizeof(DWORD) || floor>limit)return false;
         DWORD next=capacity && small<32 ? capacity : std::max(floor,hint);
         hint=0;
         for(int i=0;i<4;++i) {
             if(next!=capacity) {
-                // Do not discard a working table if an optional shrink fails.
-                if(auto replacement=new(std::nothrow) BYTE[next]) {
+                // A growth retry has no usable rows. Free the undersized
+                // table first, but keep a working table on a failed shrink.
+                if(next>capacity && capacity) {
+                    data.reset();
+                    capacity=small=0;
+                }
+                if(auto replacement=alloc(next)) {
                     data.reset(replacement);
                     capacity=next;
                 } else if(!capacity && next>floor && !i) {

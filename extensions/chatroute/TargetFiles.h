@@ -18,5 +18,5 @@ struct StoreImage {
         return size>0 && !package.empty() && !path.empty() && fullName && image && package==fullName && path==image;
     }
 };
-StoreImage updatedSkydive(UINT64 baseline) noexcept;
+StoreImage updatedSkydive(UINT64 baseline,LONGLONG knownSize,const char (&knownHash)[65]) noexcept;
 } // namespace route::relay
