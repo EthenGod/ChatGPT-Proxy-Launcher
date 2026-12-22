@@ -110,7 +110,7 @@ bool ChatOpen(Handle& process) {
 }
 bool Healthy(Session& s) {
     const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
-    return !Stopped(s) && s.state==Online && beat>0 && ActiveMillis()-static_cast<ULONGLONG>(beat)<2500;
+    return !Stopped(s) && ReadShared(s.state)==Online && beat>0 && ActiveMillis()-static_cast<ULONGLONG>(beat)<2500;
 }
 #ifndef CHATROUTE_FIXTURE
 bool Elevated() {
@@ -127,7 +127,7 @@ int Worker(const wchar_t* key) {
     Handle owner;
     const DWORD port=s.port;
     const LONG64 nonce=s.nonce;
-    if (s.state!=Starting || Stopped(s) || !port || port>65535 || !nonce ||
+    if (ReadShared(s.state)!=Starting || Stopped(s) || !port || port>65535 || !nonce ||
         std::to_wstring(nonce)!=key || s.deadline<=GetTickCount64() || !Controller(s,owner) ||
         InterlockedCompareExchange(&s.worker,static_cast<LONG>(GetCurrentProcessId()),0)!=0) return 4;
     auto& signals=shared.signals;
@@ -210,9 +210,10 @@ int Start(Context& c) {
     if (startupWake==WAIT_TIMEOUT || GetTickCount64()>=deadline)
         return c.Fail(L"worker-timeout");
     // A wakeup is not proof of readiness. Check the process and heartbeat as before.
-    if (s.state==LibraryFailed) return c.Fail(L"library-invalid");
-    if (s.state==DriverFailed) return c.Fail(L"driver-unavailable");
-    if (startupWake!=WAIT_OBJECT_0+2 || !Healthy(s) || static_cast<DWORD>(s.worker)!=GetProcessId(child.value) ||
+    const auto state=ReadShared(s.state);
+    if (state==LibraryFailed) return c.Fail(L"library-invalid");
+    if (state==DriverFailed) return c.Fail(L"driver-unavailable");
+    if (startupWake!=WAIT_OBJECT_0+2 || !Healthy(s) || static_cast<DWORD>(ReadShared(s.worker))!=GetProcessId(child.value) ||
         WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) return c.Fail(L"worker-not-ready");
     if (!ChatOpen(host)) return c.Fail(L"chat-unavailable");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
@@ -231,16 +232,18 @@ int Stats(Session& session) {
     HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);
     if (!output || output==INVALID_HANDLE_VALUE) return 2;
     for (int i=0; i<2; ++i) {
-        const auto& c=session.targets[i];
+        auto& c=session.targets[i];
         const auto n=sprintf_s(buffer,
             "%s ipv4=%ld ipv6=%ld accepted=%ld rejected=%ld upstream=%ld response=%ld skipped=%ld\n",
-            i ? "meetings" : "skydive", c.ipv4,c.ipv6,c.accepted,c.rejected,c.upstream,c.response,c.skipped);
+            i ? "meetings" : "skydive", ReadShared(c.ipv4),ReadShared(c.ipv6),ReadShared(c.accepted),
+            ReadShared(c.rejected),ReadShared(c.upstream),ReadShared(c.response),ReadShared(c.skipped));
         DWORD written=0;
         if (n<=0 || !WriteFile(output,buffer,static_cast<DWORD>(n),&written,nullptr) ||
             written!=static_cast<DWORD>(n)) return 2;
-        const auto printUdp=[&](const char* key,const RtcCounts& u){
+        const auto printUdp=[&](const char* key,RtcCounts& u){
             const auto len=sprintf_s(buffer,"%s %sSelected=%ld %sAssociated=%ld %sSent=%ld %sReceived=%ld %sFailed=%ld\n",
-                i ? "meetings" : "skydive",key,u.selected,key,u.associated,key,u.sent,key,u.received,key,u.failed);
+                i ? "meetings" : "skydive",key,ReadShared(u.selected),key,ReadShared(u.associated),
+                key,ReadShared(u.sent),key,ReadShared(u.received),key,ReadShared(u.failed));
             return len>0 && WriteFile(output,buffer,static_cast<DWORD>(len),&written,nullptr) &&
                 written==static_cast<DWORD>(len);
         };
@@ -288,7 +291,7 @@ int Main(int argc, wchar_t** argv) {
 }
 }
 int wmain(int argc,wchar_t** argv) {
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))return 2;
     const bool network=argc!=2 || (wcscmp(argv[1],L"--stop") && wcscmp(argv[1],L"--stats"));
     WSADATA data{};
     if (network && WSAStartup(MAKEWORD(2,2),&data)) return 2;

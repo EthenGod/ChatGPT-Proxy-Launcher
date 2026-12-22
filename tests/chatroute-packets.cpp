@@ -158,10 +158,20 @@ static bool CheckOwnerRows() {
         return NO_ERROR;
     };
     CHECK(rows.read(16,table) && rows.capacity==need && calls==2);
+    rows.releasePeak(512*1024);
+    CHECK(!rows.data && !rows.capacity && rows.hint==need);
+    CHECK(rows.read(16,table) && rows.capacity==need && calls==3 && !rows.hint);
     need=4096;
     for(int i=0;i<32;++i)CHECK(rows.read(16,table));
     CHECK(rows.capacity==1024*1024);
     CHECK(rows.read(16,table) && rows.capacity==8192);
+    need=1024*1024;
+    CHECK(rows.read(16,table));
+    rows.releasePeak(512*1024);
+    need=4096;
+    CHECK(rows.read(16,table));
+    rows.releasePeak(512*1024);
+    CHECK(!rows.hint && rows.read(16,table) && rows.capacity==8192);
     need=1024*1024+1;
     CHECK(!rows.read(16,table) && rows.capacity==8192);
     calls=0;
@@ -173,6 +183,174 @@ static bool CheckOwnerRows() {
         memset(bytes,0xff,sizeof(DWORD));
         return NO_ERROR;
     }));
+    CHECK(!rows.read(16,[](BYTE*,DWORD*) -> DWORD {return NO_ERROR;}));
+    CHECK(!rows.read(0,table));
+    // Grow twice, including a failed allocation. The old table must be
+    // gone before allocation, and the next read must recover from scratch.
+    OwnerRows burst(8192,1024*1024);
+    need=600*1024;
+    CHECK(burst.read(16,table));
+    need=1024*1024;
+    bool released=false;
+    CHECK(!burst.read(16,table,[&](DWORD bytes) -> BYTE* {
+        released=bytes==need && !burst.data && !burst.capacity;
+        return nullptr;
+    }));
+    CHECK(released && burst.read(16,table) && burst.capacity==need);
+    need=4096;
+    for(int i=0;i<32;++i)CHECK(burst.read(16,table));
+    const auto old=burst.data.get();
+    bool attempted=false;
+    CHECK(burst.read(16,table,[&](DWORD bytes) -> BYTE* {
+        attempted=bytes==burst.floor;
+        return nullptr;
+    }));
+    CHECK(attempted && burst.data.get()==old && burst.capacity==1024*1024);
+    for(int i=0;i<31;++i)CHECK(burst.read(16,table));
+    CHECK(burst.read(16,table) && burst.capacity==8192);
+    return true;
+}
+static bool CheckTcpOwners() {
+    TcpOwners owners;
+    IN_ADDR ip{}; ip.s_addr=htonl(INADDR_LOOPBACK);
+    const auto a=endpoint(AF_INET,&ip,htons(60000)), b=endpoint(AF_INET,&ip,htons(443));
+    const auto x=endpoint(AF_INET6,&in6addr_loopback,portOf(a)), y=endpoint(AF_INET6,&in6addr_loopback,portOf(b));
+    DWORD pid=42, status=NO_ERROR, calls=0;
+    auto query=[&](BYTE* raw,DWORD*,BOOL,ULONG family,TCP_TABLE_CLASS kind,ULONG) -> DWORD {
+        ++calls;
+        if(status || kind!=TCP_TABLE_OWNER_PID_CONNECTIONS)return ERROR_NO_DATA;
+        if(family==AF_INET) {
+            auto t=reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(raw);
+            t->dwNumEntries=1;
+            auto& row=t->table[0];
+            row.dwLocalAddr=row.dwRemoteAddr=ip.s_addr;
+            row.dwLocalPort=portOf(a);row.dwRemotePort=portOf(b);
+            row.dwState=MIB_TCP_STATE_SYN_SENT;row.dwOwningPid=pid;
+        } else {
+            auto t=reinterpret_cast<MIB_TCP6TABLE_OWNER_PID*>(raw);
+            t->dwNumEntries=1;
+            auto& row=t->table[0];
+            row={};
+            memcpy(row.ucLocalAddr,&in6addr_loopback,16);
+            memcpy(row.ucRemoteAddr,&in6addr_loopback,16);
+            row.dwLocalPort=portOf(x);row.dwRemotePort=portOf(y);
+            row.dwState=MIB_TCP_STATE_ESTAB;row.dwOwningPid=pid;
+        }
+        return NO_ERROR;
+    };
+    for(unsigned i=0;i<Ingress::limit;++i)CHECK(owners.lookup(a,b,query)==pid);
+    CHECK(calls==1 && !owners.lookup(b,a,query) && !owners.lookup(a,y,query));
+    pid=43; // An ownership change between screening and redirect vetoes it.
+    CHECK(!owners.confirm(a,b,42,query) && calls==2);
+    CHECK(owners.lookup(a,b,query)==43 && calls==3);
+    CHECK(owners.lookup(x,y,query)==43 && calls==4);
+    status=ERROR_NO_DATA;
+    CHECK(!owners.confirm(x,y,43,query) && calls==5);
+    CHECK(!owners.lookup(x,y,query) && calls==6);
+    status=NO_ERROR;
+    CHECK(owners.lookup(x,y,query)==43 && owners.confirm(x,y,43,query) && calls==8);
+    CHECK(owners.lookup(x,y,query)==43 && calls==8);
+    pid=44;
+    CHECK(!owners.confirm(x,y,43,query) && calls==9);
+    return true;
+}
+// Both strategies use the same real, distinct TCP tuples. No driver, no
+// external traffic. "selected" includes the mandatory final lookup per SYN.
+static bool BenchTcpOwners(bool v6) {
+    WSADATA wsa{};
+    CHECK(!WSAStartup(MAKEWORD(2,2),&wsa));
+    struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
+    IN_ADDR ip{}; ip.s_addr=htonl(INADDR_LOOPBACK);
+    Endpoint peer=v6?endpoint(AF_INET6,&in6addr_loopback,0):endpoint(AF_INET,&ip,0);
+    Net listener;
+    CHECK(listenAt(listener,peer));
+    Net clients[Ingress::limit],servers[Ingress::limit];
+    Endpoint local[Ingress::limit]{};
+    const auto pid=GetCurrentProcessId();
+    for(UINT i=0;i<Ingress::limit;++i) {
+        clients[i].s=socket(peer.si_family,SOCK_STREAM,0);
+        int length=v6?sizeof(sockaddr_in6):sizeof(sockaddr_in);
+        CHECK(!connect(clients[i],reinterpret_cast<sockaddr*>(&peer),length));
+        servers[i].s=accept(listener,nullptr,nullptr);
+        CHECK(servers[i].s!=INVALID_SOCKET && !getsockname(clients[i],reinterpret_cast<sockaddr*>(&local[i]),&length));
+    }
+    TcpOwners table;
+    CHECK(table.lookup(local[0],peer)==pid);
+    using Clock=std::chrono::steady_clock;
+    constexpr unsigned rounds=48;
+    for(bool selected : {false,true}) {
+        for(UINT width : {1u,4u,Ingress::limit}) {
+            for(bool batch : {false,true}) {
+                ULONG64 first{},last{};
+                CHECK(QueryThreadCycleTime(GetCurrentThread(),&first));
+                auto start=Clock::now();
+                for(unsigned i=0;i<rounds;++i) {
+                    table.invalidate();
+                    for(UINT j=0;j<width;++j) {
+                        if(!batch)table.invalidate();
+                        CHECK(table.lookup(local[j],peer)==pid);
+                        if(selected)CHECK(table.confirm(local[j],peer,pid));
+                    }
+                }
+                auto elapsed=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+                CHECK(QueryThreadCycleTime(GetCurrentThread(),&last));
+                printf("TCP IPv%d %s n=%u %s us=%.3f cycles=%llu\n",v6?6:4,selected?"selected":"screen",
+                    width,batch?"batch":"single",elapsed/(width*rounds),(last-first)/(width*rounds));
+            }
+        }
+    }
+    return true;
+}
+
+static bool CheckIngress() {
+    auto p=std::make_unique<Packet>();
+    Ingress in;
+    static unsigned pass;
+    pass=0;
+    const auto recv=api.RecvEx;
+    api.RecvEx=[](HANDLE,void* raw,UINT,UINT* n,UINT64,WINDIVERT_ADDRESS* addr,UINT* len,OVERLAPPED*)->BOOL {
+        auto bytes=static_cast<BYTE*>(raw);
+        const unsigned attempt=++pass;
+        *n=0;
+        if(attempt==2) *len=sizeof(*addr);
+        else if(attempt==3) { *n=20; *len=1; return TRUE; }
+        else if(attempt==4) { *n=20; *len+=sizeof(*addr); return TRUE; }
+        else if(attempt==5) { *n=40; *len=2*sizeof(*addr);return TRUE; }
+        else if(attempt>5)return FALSE;
+        const auto count=*len/sizeof(*addr);
+        for(unsigned i=0;i<count;++i) {
+            const bool v6=i%2!=0;
+            // An odd-length UDP datagram followed by an unaligned IPv6 SYN.
+            const auto size=v6?60u:29u;
+            memset(bytes,0,size);
+            bytes[0]=v6?0x60:0x45;
+            bytes[v6?5:3]=v6?20:29;
+            bytes[v6?6:9]=static_cast<BYTE>(v6?IPPROTO_TCP:IPPROTO_UDP);
+            if(v6){bytes[52]=0x50;bytes[53]=2;}
+            else bytes[25]=9;
+            bytes[size-1]=static_cast<BYTE>(i);
+            addr[i]={};
+            addr[i].IPv6=v6;
+            addr[i].Timestamp=100+i;
+            bytes+=size;
+            *n+=size;
+        }
+        return TRUE;
+    };
+    for(unsigned i=0;i<Ingress::limit;++i) {
+        CHECK(in.next(nullptr,*p) && pass==1 && p->addr.Timestamp==100+i);
+        CHECK((i%2 ? p->ip6 && p->tcp && p->n==60 : p->ip && p->udp && p->n==29));
+        CHECK(p->raw[p->n-1]==i);
+        memset(p->raw,0xaa,p->n); // rewriting a member must not touch its successor
+    }
+    in.tcp.family=AF_INET;
+    CHECK(in.next(nullptr,*p) && pass==2 && p->n==29 && !in.tcp.family);
+    CHECK(!in.next(nullptr,*p) && pass==3);
+    CHECK(!in.next(nullptr,*p) && pass==4);
+    CHECK(!in.next(nullptr,*p) && pass==5);
+    p->abortRead=true;
+    CHECK(!in.next(nullptr,*p) && pass==5);
+    api.RecvEx=recv;
     return true;
 }
 static bool CheckFailures() {
@@ -180,6 +358,17 @@ static bool CheckFailures() {
     route::Count(n);
     route::Count(n);
     CHECK(n==LONG_MAX);
+    for(LONG initial : {0L,LONG_MAX-12000}){
+        volatile LONG total=initial;
+        std::thread writers[8];
+        for(auto& t:writers)t=std::thread([&] {
+            for(int i=0;i<8000;++i)route::Count(total);
+        });
+        const auto value=route::ReadShared(total);
+        for(auto& t:writers)t.join();
+        CHECK(value>=initial && value<=route::ReadShared(total));
+        CHECK(route::ReadShared(total)==(initial?LONG_MAX:64000));
+    }
     route::Session session{};
     route::Pulse(session);
     CHECK(session.heartbeat>0 && static_cast<ULONGLONG>(session.heartbeat)<=route::ActiveMillis());
@@ -205,8 +394,10 @@ static bool CheckFailures() {
     CHECK(WaitForSingleObject(other.cancel.value,0)==WAIT_TIMEOUT);
     static int attempts;
     attempts=0;
-    api.Recv=[](HANDLE,void*,UINT,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {
-        *size=0;
+    const auto recvEx=api.RecvEx;
+    api.RecvEx=[](HANDLE,void* raw,UINT,UINT* size,UINT64,WINDIVERT_ADDRESS* addr,UINT* len,OVERLAPPED*)->BOOL {
+        *size=20;*len=sizeof(*addr);*addr={};
+        memset(raw,0,*size);
         return attempts<10;
     };
     api.Send=[](HANDLE,const void*,UINT,UINT*,const WINDIVERT_ADDRESS*) -> BOOL {
@@ -215,6 +406,7 @@ static bool CheckFailures() {
     };
     watch(INVALID_HANDLE_VALUE,*packet,session,0,0);
     api.Recv=recv;
+    api.RecvEx=recvEx;
     api.Send=send;
     CHECK(ending && attempts==6);
     ending=false;
@@ -232,6 +424,18 @@ static bool CheckReaderStop() {
     CHECK(signal.h);
     auto packet=std::make_unique<Packet>();
     HANDLE channel=reinterpret_cast<HANDLE>(input.s);
+    const auto recvEx=api.RecvEx;
+    api.RecvEx=TestChannel::read;
+    auto datagram=std::make_unique<UdpPacket>();
+    {
+        Pending read{channel,*datagram};
+        CHECK(read.begin() && read.pending);
+        CHECK(!read.begin() && read.pending);
+        CHECK(CancelIoEx(channel,&read.ov) && !read.finish() && !read.pending);
+        CHECK(read.begin() && read.pending);
+        // The destructor cancels this second read before releasing the event.
+    }
+    api.RecvEx=recvEx;
     OVERLAPPED ov{};
     ov.hEvent=signal.h;
     DWORD size{};
@@ -249,10 +453,57 @@ static bool CheckReaderStop() {
     CHECK(GetTickCount64()-begin<1800 && result==ERROR_OPERATION_ABORTED && packet->abortRead);
     return true;
 }
+static bool CheckStoreIdentity() {
+    StoreImage update;
+    CHECK(!update.matches(L"",L""));
+    update.package=L"example_2.0.0.0_x64__example";
+    update.path=L"X:\\example\\app\\resources\\skydive\\Skydive.exe";
+    CHECK(!update.matches(update.package.c_str(),update.path.c_str()));
+    update.size=100;
+    CHECK(update.matches(update.package.c_str(),update.path.c_str()));
+    CHECK(!update.matches(L"example_1.0.0.0_x64__example",update.path.c_str()));
+    CHECK(!update.matches(update.package.c_str(),L"X:\\other\\Skydive.exe"));
+    CHECK(!update.matches(nullptr,update.path.c_str()) && !update.matches(update.package.c_str(),nullptr));
+    CHECK(!updatedSkydive(0,SkySize,SkyHash).size);
+    return true;
+}
+// Explicit read-only test. Simulate an earlier baseline without changing any
+// local package, reading process data, starting the app, or opening the driver.
+static bool CheckInstalledSkydive() {
+    using Clock=std::chrono::steady_clock;
+    const auto start=Clock::now();
+    // Force the full verification path even when built from this exact file.
+    const auto image=updatedSkydive(1,0,SkyHash);
+    const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    CHECK(image.size && image.matches(image.package.c_str(),image.path.c_str()));
+    alignas(PACKAGE_ID) BYTE bytes[1024];
+    UINT32 n=sizeof(bytes);
+    CHECK(PackageIdFromFullName(image.package.c_str(),PACKAGE_INFORMATION_BASIC,&n,bytes)==ERROR_SUCCESS);
+    const auto version=reinterpret_cast<const PACKAGE_ID*>(bytes)->version.Version;
+    CHECK(version>1 && !updatedSkydive(version,0,SkyHash).size && !updatedSkydive(UINT64_MAX,0,SkyHash).size);
+    if(version==SkyVersion)CHECK(image.size==SkySize && !memcmp(image.hash,SkyHash,64));
+    Kernel file(CreateFileW(image.path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    CHECK(matchFile(file.h,image.size,image.hash)==Match::Exact);
+    char wrong[65];
+    memcpy(wrong,image.hash,sizeof(wrong));
+    wrong[0]=wrong[0]=='0'?'1':'0';
+    CHECK(SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN) && matchFile(file.h,image.size,wrong)==Match::Different);
+    const auto sameStart=Clock::now();
+    CHECK(!updatedSkydive(1,image.size,image.hash).size);
+    const auto same=std::chrono::duration<double,std::milli>(Clock::now()-sameStart).count();
+    const auto changed=updatedSkydive(1,image.size,wrong);
+    CHECK(changed.matches(image.package.c_str(),image.path.c_str()) && changed.size==image.size &&
+          !memcmp(changed.hash,image.hash,sizeof(image.hash)));
+    printf("PASS Store package, publisher, signed block map, rollback and equal-size change "
+           "(full %.2f ms, unchanged %.2f ms).\n",elapsed,same);
+    return true;
+}
 int main(int argc,char** argv) {
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))return 1;
+    if(argc==2 && !strcmp(argv[1],"--check-installed-skydive")) return CheckInstalledSkydive()?0:1;
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return CheckOwner(true) ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-tcp-owner")) return BenchTcpOwners(false) && BenchTcpOwners(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-packet")) return CheckFamily(false,true) && CheckFamily(true,true) &&
         CheckRtcFamily(false,true) && CheckRtcFamily(true,true) ? 0 : 1;
     const bool v6=argc==6 && !strcmp(argv[5],"--ipv6");
@@ -277,7 +528,8 @@ int main(int argc,char** argv) {
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
-        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckOwner() || !CheckReaderStop()) return 1;
+        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckTcpOwners() ||
+        !CheckIngress() || !CheckOwner() || !CheckReaderStop() || !CheckStoreIdentity()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

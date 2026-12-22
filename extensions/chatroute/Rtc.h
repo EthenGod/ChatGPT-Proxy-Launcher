@@ -140,7 +140,7 @@ struct Pending {
     UINT addressSize{};
     bool pending=false;
     bool begin() {
-        if (!event.h || !ResetEvent(event.h)) return false;
+        if (pending || !event.h || !ResetEvent(event.h)) return false;
         ov={}; ov.hEvent=event.h;
         addressSize=sizeof(packet.addr);
         if (api.RecvEx(channel,packet.raw,sizeof(packet.raw),&packet.n,0,&packet.addr,&addressSize,&ov))
@@ -151,10 +151,15 @@ struct Pending {
     bool finish() {
         if (pending) {
             DWORD bytes{};
-            if (!GetOverlappedResult(channel,&ov,&bytes,TRUE)) return false;
+            const auto completed=GetOverlappedResult(channel,&ov,&bytes,TRUE);
+            // A cancelled request is already reaped. Never cancel or wait a
+            // second time after a terminal completion.
+            if (!completed && GetLastError()==ERROR_IO_INCOMPLETE) return false;
             pending=false;
+            if (!completed) return false;
             packet.n=bytes;
         }
+        if (packet.n>sizeof(packet.raw)) return false;
         packet.parse();
         return true;
     }
@@ -186,8 +191,10 @@ struct RtcFlow {
         const HANDLE stop=udpStopEvent();
         if (!stop || !data.h || !ctrl.h || !proxy.open(port,stop)) return false;
         Count(counts.associated);
-        const auto owned=[&] {return WaitForSingleObject(process,0)==WAIT_TIMEOUT &&
-                                    udpOwner(peer.local)==pid;};
+        // The table query may be slow. Validate the original process handle
+        // after the lookup, as close to the actual send as possible.
+        const auto owned=[&] {return udpOwner(peer.local)==pid &&
+                                    WaitForSingleObject(process,0)==WAIT_TIMEOUT;};
         if (WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
             WSAEventSelect(proxy.control,ctrl.h,FD_CLOSE|FD_READ)) return false;
         WINDIVERT_ADDRESS addr=packet.addr;

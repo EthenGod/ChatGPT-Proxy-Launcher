@@ -38,7 +38,7 @@ struct Api {
 } api;
 #undef API
 
-// x64, at most 65536 bytes. PMADDWD sums pairs of signed words.
+// x64, at most WINDIVERT_MTU_MAX bytes. PMADDWD sums pairs of signed words.
 // Flip the sign bit and compensate once for the 32768 bias per word.
 inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
     if(length>=16) {
@@ -140,7 +140,7 @@ template<UINT capacity> struct PacketBuffer {
     }
     bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
 };
-struct Packet : PacketBuffer<65536> {
+struct Packet : PacketBuffer<WINDIVERT_MTU_MAX> {
     std::atomic_bool abortRead{false};
     bool read(HANDLE h){
         if(abortRead || !api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
@@ -157,6 +157,49 @@ struct Packet : PacketBuffer<65536> {
             while(WaitForSingleObject(reader.native_handle(),250)==WAIT_TIMEOUT);
         }
         reader.join();
+    }
+};
+
+// RecvEx only batches traffic already queued by the driver. Keep the existing
+// receive storage. Check every boundary before forwarding any member. Moving
+// one packet to the aligned front cannot overwrite a later packet.
+struct Ingress {
+    static constexpr UINT limit=16;
+    WINDIVERT_ADDRESS addresses[limit];
+    UINT sizes[limit];
+    UINT count=0,index=0,offset=0;
+    TcpOwners tcp;
+    bool receive(HANDLE h,Packet& packet) {
+        tcp.beforeReceive();
+        count=index=offset=0;
+        UINT bytes=0,metadata=sizeof(addresses);
+        if(packet.abortRead || !api.RecvEx(h,packet.raw,sizeof(packet.raw),&bytes,0,
+            addresses,&metadata,nullptr) || !bytes || bytes>sizeof(packet.raw) ||
+            !metadata || metadata>sizeof(addresses) || metadata%sizeof(addresses[0]))return false;
+        const UINT total=metadata/sizeof(addresses[0]);
+        sizes[0]=bytes;
+        const BYTE* cursor=packet.raw;
+        for(UINT i=0;total>1 && i<total;++i) {
+            void* next{};
+            UINT left=0;
+            if(!api.HelperParsePacket(cursor,bytes,nullptr,nullptr,nullptr,nullptr,nullptr,
+                nullptr,nullptr,nullptr,nullptr,&next,&left) || left>=bytes ||
+                (i+1==total ? left!=0 || next!=nullptr : !left || next!=cursor+(bytes-left)))return false;
+            sizes[i]=bytes-left;
+            cursor+=sizes[i];
+            bytes=left;
+        }
+        count=total;
+        return true;
+    }
+    bool next(HANDLE h,Packet& packet) {
+        if(index==count && !receive(h,packet))return false;
+        packet.addr=addresses[index];
+        packet.n=sizes[index++];
+        if(offset)memmove(packet.raw,packet.raw+offset,packet.n);
+        offset+=packet.n;
+        packet.parse();
+        return true;
     }
 };
 } // namespace route::relay
@@ -239,21 +282,23 @@ struct Flow {
         return true;
     }
 };
-void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
+void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort,const StoreImage* update=nullptr){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
     TargetCache targets;
+    targets.update=update;
+    Ingress input;
     unsigned sendFailures=0;
-    while(packet.read(h)){
+    while(input.next(h,packet)){
         bool consumed=false;
         try{
             if(!ending && (packet.ip || packet.ip6) && packet.tcp){
                 auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
                 const auto a=packet.ip6 ? endpoint(AF_INET6,packet.ip6->SrcAddr,p) : endpoint(AF_INET,&packet.ip->SrcAddr,p);
                 const auto b=packet.ip6 ? endpoint(AF_INET6,packet.ip6->DstAddr,q) : endpoint(AF_INET,&packet.ip->DstAddr,q);
-                const auto owner=tcpOwner(a,b);
+                const auto owner=input.tcp.lookup(a,b);
                 const int app=targets.authorized(owner);
-                if(app && tcpOwner(a,b)==owner && targets.approved[app-1].live(owner)){
+                if(app && input.tcp.confirm(a,b,owner) && targets.approved[app-1].live(owner)){
                     auto& counts=session.targets[app-1];
                     Count(packet.ip6 ? counts.ipv6 : counts.ipv4);
                     auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
@@ -300,8 +345,10 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
             if(packet.sendTo(h))sendFailures=0;
             else if(GetLastError()==ERROR_INVALID_HANDLE || ++sendFailures>=3)break;
         }
-        for(auto& f:flows)if(f.worker.joinable() && f.done)f.finish();
-        if(rtcPort || quicPort)for(auto& f:streams)if(f.worker.joinable() && f.done)f.finish();
+        if(input.index==input.count){
+            for(auto& f:flows)if(f.worker.joinable() && f.done)f.finish();
+            if(rtcPort || quicPort)for(auto& f:streams)if(f.worker.joinable() && f.done)f.finish();
+        }
     }
     ending=true;
     if(rtcPort || quicPort) stopUdp();
@@ -356,11 +403,15 @@ int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
     if(!packet)return 14;
     const auto rtcPort=session.rtcPort,quicPort=session.quicPort;
     if(rtcPort>65535 || quicPort>65535)return 14;
+    // Finish the optional Store check before intercepting other processes.
+    // This immutable pin lives until the monitor and all its workers exit.
+    const auto update=updatedSkydive(SkyVersion,SkySize,SkyHash);
+    if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
     HANDLE h=api.Open(initialFilter(rtcPort!=0,quicPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
     try {
         std::thread monitor(watch,h,std::ref(*packet),std::ref(session),
-            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort));
+            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort),&update);
         Pulse(session);
         Set(session,Online);
         if(!SetEvent(signals.ready.value))ending=true;
