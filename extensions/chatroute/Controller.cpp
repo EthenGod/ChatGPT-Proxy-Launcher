@@ -291,7 +291,7 @@ int Main(int argc, wchar_t** argv) {
 }
 }
 int wmain(int argc,wchar_t** argv) {
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))return 2;
     const bool network=argc!=2 || (wcscmp(argv[1],L"--stop") && wcscmp(argv[1],L"--stats"));
     WSADATA data{};
     if (network && WSAStartup(MAKEWORD(2,2),&data)) return 2;

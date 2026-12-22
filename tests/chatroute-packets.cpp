@@ -158,10 +158,20 @@ static bool CheckOwnerRows() {
         return NO_ERROR;
     };
     CHECK(rows.read(16,table) && rows.capacity==need && calls==2);
+    rows.releasePeak(512*1024);
+    CHECK(!rows.data && !rows.capacity && rows.hint==need);
+    CHECK(rows.read(16,table) && rows.capacity==need && calls==3 && !rows.hint);
     need=4096;
     for(int i=0;i<32;++i)CHECK(rows.read(16,table));
     CHECK(rows.capacity==1024*1024);
     CHECK(rows.read(16,table) && rows.capacity==8192);
+    need=1024*1024;
+    CHECK(rows.read(16,table));
+    rows.releasePeak(512*1024);
+    need=4096;
+    CHECK(rows.read(16,table));
+    rows.releasePeak(512*1024);
+    CHECK(!rows.hint && rows.read(16,table) && rows.capacity==8192);
     need=1024*1024+1;
     CHECK(!rows.read(16,table) && rows.capacity==8192);
     calls=0;
@@ -420,8 +430,46 @@ static bool CheckReaderStop() {
     CHECK(GetTickCount64()-begin<1800 && result==ERROR_OPERATION_ABORTED && packet->abortRead);
     return true;
 }
+static bool CheckStoreIdentity() {
+    StoreImage update;
+    CHECK(!update.matches(L"",L""));
+    update.package=L"example_2.0.0.0_x64__example";
+    update.path=L"X:\\example\\app\\resources\\skydive\\Skydive.exe";
+    CHECK(!update.matches(update.package.c_str(),update.path.c_str()));
+    update.size=100;
+    CHECK(update.matches(update.package.c_str(),update.path.c_str()));
+    CHECK(!update.matches(L"example_1.0.0.0_x64__example",update.path.c_str()));
+    CHECK(!update.matches(update.package.c_str(),L"X:\\other\\Skydive.exe"));
+    CHECK(!update.matches(nullptr,update.path.c_str()) && !update.matches(update.package.c_str(),nullptr));
+    CHECK(!updatedSkydive(0).size);
+    return true;
+}
+// Explicit read-only test. Simulate an earlier baseline without changing any
+// local package, reading process data, starting the app, or opening the driver.
+static bool CheckInstalledSkydive() {
+    using Clock=std::chrono::steady_clock;
+    const auto start=Clock::now();
+    const auto image=updatedSkydive(1);
+    const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    CHECK(image.size && image.matches(image.package.c_str(),image.path.c_str()));
+    alignas(PACKAGE_ID) BYTE bytes[1024];
+    UINT32 n=sizeof(bytes);
+    CHECK(PackageIdFromFullName(image.package.c_str(),PACKAGE_INFORMATION_BASIC,&n,bytes)==ERROR_SUCCESS);
+    const auto version=reinterpret_cast<const PACKAGE_ID*>(bytes)->version.Version;
+    CHECK(version>1 && !updatedSkydive(version).size && !updatedSkydive(UINT64_MAX).size);
+    if(version==SkyVersion)CHECK(image.size==SkySize && !memcmp(image.hash,SkyHash,64));
+    Kernel file(CreateFileW(image.path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    CHECK(matchFile(file.h,image.size,image.hash)==Match::Exact);
+    char wrong[65];
+    memcpy(wrong,image.hash,sizeof(wrong));
+    wrong[0]=wrong[0]=='0'?'1':'0';
+    CHECK(SetFilePointerEx(file.h,{},nullptr,FILE_BEGIN) && matchFile(file.h,image.size,wrong)==Match::Different);
+    printf("PASS registered Store package, publisher, signed block map, session digest and rollback checks (%.2f ms).\n",elapsed);
+    return true;
+}
 int main(int argc,char** argv) {
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))return 1;
+    if(argc==2 && !strcmp(argv[1],"--check-installed-skydive")) return CheckInstalledSkydive()?0:1;
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return CheckOwner(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-tcp-owner")) return BenchTcpOwners(false) && BenchTcpOwners(true) ? 0 : 1;
@@ -450,7 +498,7 @@ int main(int argc,char** argv) {
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
         !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckTcpOwners() ||
-        !CheckIngress() || !CheckOwner() || !CheckReaderStop()) return 1;
+        !CheckIngress() || !CheckOwner() || !CheckReaderStop() || !CheckStoreIdentity()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
 }

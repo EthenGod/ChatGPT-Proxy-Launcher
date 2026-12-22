@@ -170,7 +170,7 @@ struct Ingress {
     UINT count=0,index=0,offset=0;
     TcpOwners tcp;
     bool receive(HANDLE h,Packet& packet) {
-        tcp.invalidate();
+        tcp.beforeReceive();
         count=index=offset=0;
         UINT bytes=0,metadata=sizeof(addresses);
         if(packet.abortRead || !api.RecvEx(h,packet.raw,sizeof(packet.raw),&bytes,0,
@@ -282,10 +282,11 @@ struct Flow {
         return true;
     }
 };
-void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
+void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort,const StoreImage* update=nullptr){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
     TargetCache targets;
+    targets.update=update;
     Ingress input;
     unsigned sendFailures=0;
     while(input.next(h,packet)){
@@ -402,11 +403,15 @@ int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
     if(!packet)return 14;
     const auto rtcPort=session.rtcPort,quicPort=session.quicPort;
     if(rtcPort>65535 || quicPort>65535)return 14;
+    // Finish the optional Store check before intercepting other processes.
+    // This immutable pin lives until the monitor and all its workers exit.
+    const auto update=updatedSkydive(SkyVersion);
+    if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
     HANDLE h=api.Open(initialFilter(rtcPort!=0,quicPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
     try {
         std::thread monitor(watch,h,std::ref(*packet),std::ref(session),
-            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort));
+            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort),&update);
         Pulse(session);
         Set(session,Online);
         if(!SetEvent(signals.ready.value))ending=true;

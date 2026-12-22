@@ -2,7 +2,7 @@
 #pragma once
 #include "Endpoints.h"
 #include "TargetPins.h"
-#include <bcrypt.h>
+#include "TargetFiles.h"
 #include <appmodel.h>
 
 namespace route::relay {
@@ -15,27 +15,6 @@ struct Kernel {
 };
 enum Target { Sky=1, Meet=2 };
 
-enum class Match { Unavailable, Different, Exact };
-Match matchFile(HANDLE file,LONGLONG expected,const char* hex){
-    LARGE_INTEGER length{};
-    if(!file || file==INVALID_HANDLE_VALUE || !GetFileSizeEx(file,&length))return Match::Unavailable;
-    if(length.QuadPart!=expected || expected<=0)return Match::Different;
-    BCRYPT_HASH_HANDLE ctx{};
-    if(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&ctx,nullptr,0,nullptr,0,0)<0)return Match::Unavailable;
-    UCHAR data[8192], digest[32];DWORD n;
-    while(expected>0){
-        const auto want=static_cast<DWORD>(std::min<LONGLONG>(expected,sizeof(data)));
-        if(!ReadFile(file,data,want,&n,nullptr) || n!=want || BCryptHashData(ctx,data,n,0)<0)break;
-        expected-=n;
-    }
-    const bool good=!expected && BCryptFinishHash(ctx,digest,32,0)>=0;
-    BCryptDestroyHash(ctx);
-    if(!good)return Match::Unavailable;
-    const char* digits="0123456789ABCDEF";
-    for(int i=0;i<32;i++)
-        if(hex[i*2]!=digits[digest[i]>>4] || hex[i*2+1]!=digits[digest[i]&15])return Match::Different;
-    return Match::Exact;
-}
 // Only the packet dispatcher owns this cache. A live process handle pins the
 // identity checked on the first packet. A PID alone is never sufficient.
 struct ProcessPin {
@@ -58,6 +37,7 @@ struct ProcessPin {
     }
 };
 struct TargetCache {
+    const StoreImage* update=nullptr;
     ProcessPin approved[2],mismatch[2],other[4];
     unsigned next{};
     int classify(DWORD pid);
@@ -81,15 +61,24 @@ int TargetCache::classify(DWORD pid){
         other[next++ % std::size(other)].take(pid,process);
         return 0;
     }
+    bool signedUpdate=false;
     if(app==Sky){
         wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH]{};
         UINT32 length=ARRAYSIZE(family);
         if(GetPackageFamilyName(process.h,&length,family)!=ERROR_SUCCESS ||
-           _wcsicmp(family,L"OpenAI.Codex_2p2nqsd0c76g0")) return 0;
+           _wcsicmp(family,skyFamily)) return 0;
+        if(update && update->size>0 && update->path==path){
+            wchar_t full[PACKAGE_FULL_NAME_MAX_LENGTH+1]{};
+            length=ARRAYSIZE(full);
+            if(GetPackageFullName(process.h,&length,full)!=ERROR_SUCCESS ||
+               !update->matches(full,path))return 0;
+            signedUpdate=true;
+        }
     }
     if(!InSession(pid) || !SameUser(process.h))return 0;
     Kernel file(CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
-    const auto match=app==Sky ? matchFile(file.h,SkySize,SkyHash) : matchFile(file.h,MeetSize,MeetHash);
+    const auto match=signedUpdate ? matchFile(file.h,update->size,update->hash) :
+        app==Sky ? matchFile(file.h,SkySize,SkyHash) : matchFile(file.h,MeetSize,MeetHash);
     // Never retain a transient open/read failure. Only a complete negative
     // decision can skip the next image check. It cannot authorize a flow.
     if(match==Match::Different)mismatch[app-1].take(pid,process);

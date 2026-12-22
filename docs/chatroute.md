@@ -10,7 +10,15 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 - 支持 IPv4。实验性支持源和目标都在 `2000::/3` 范围内的 IPv6 连接。两种地址都通过 IPv4 回环连接代理。HTTPS 按域名转交，UDP 按原始 IP 转交。没有 IPv6 路由时，应用可能连初始包都发不出。不能据此获得 IPv6 出口。
 - 不接管 DNS。WebRTC 和 QUIC 默认都关闭。Meetings 的列表还可能依赖 Python。它单独使用配置器的 [Meetings 代理（仅 Python）](automation-usage.md#本地-mcp-代理)。扩展不匹配通用 Python 进程。
 - 驱动会先检查符合地址条件的出站 TCP 443 初始空 SYN。其他程序也可能增加建连延迟。先查连接归属，再核对进程和文件。首次命中时读取目标文件，之后只缓存仍存活的进程。最多同时处理 16 条 TCP 连接。每条使用独立的本地监听和两个工作线程。监听绑定原始本机网卡地址，只接收与预期远端地址和端口一致的连接。
-- 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、文件更新、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
+- 已接管的连接遇到未知域名、加密或缺少域名、代理拒绝时会断开。归属不明、更新后核验失败、达到上限或转发进程退出时，连接可能直连。**不能用它保证所有流量都走代理**。本机代理还可能按自己的规则选择直连。
+
+## Skydive 更新
+
+桌面应用更新后，Skydive 文件可能不变。这时原摘要仍可用。文件改变时，带有版本基准的新版 ChatRoute 默认检查当前用户注册的最新商店包。更新发生在转发期间时，完全退出 ChatGPT，再通过启动器打开，等待 ChatRoute 就绪。旧版 ChatRoute 需要先换成支持此功能的版本。
+
+- 只接受同一包系列的 x64 主包。版本必须高于构建基准。Windows 必须确认[商店来源](https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getstagedpackageorigin)。只查包内的 `app\resources\skydive\Skydive.exe`。
+- 用 [WinVerifyTrust](https://learn.microsoft.com/windows/win32/api/wintrust/nf-wintrust-winverifytrust) 离线检查文件签名和发布者。再核对[已签名的包清单](https://learn.microsoft.com/windows/win32/api/appxpackaging/nf-appxpackaging-iappxfactory-createvalidatedblockmapreader)和[文件各块的内容](https://learn.microsoft.com/windows/win32/api/appxpackaging/nf-appxpackaging-iappxblockmapfile-validatefilehash)。从已核验的数据计算本次运行使用的 SHA-256。接管前还须核对进程的用户、会话、完整包名、路径和文件摘要。
+- 新版签名、证书缓存、包来源、路径或文件有任一项不能核实时，拒绝新增匹配。保留原文件的精确匹配。不会把识别结果写入磁盘，不会自动下载或替换文件。Meetings 和 WinDivert DLL 仍须匹配构建时的摘要。ChatRoute 自身的[验证等级](companion-adaptation.md#适配等级)另行核对。
 
 ## 通过配置器添加
 
@@ -25,7 +33,9 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 
 ## 单独构建
 
-使用可信来源的两个目标程序和 WinDivert 2.2.2-A x64。建一个 SDK 目录，直接放入原版 `WinDivert.dll`、`windivert.h` 和 `LICENSE`。[构建脚本](../extensions/chatroute/build.ps1)核对 DLL 和头文件的 SHA-256。构建时固定两个目标程序和 DLL 的长度与摘要。程序升级后重新核对来源，再构建新包。不要放入驱动文件。
+使用可信来源的两个目标程序和 WinDivert 2.2.2-A x64。建一个 SDK 目录，直接放入原版 `WinDivert.dll`、`windivert.h` 和 `LICENSE`。[构建脚本](../extensions/chatroute/build.ps1)核对 DLL 和头文件的 SHA-256。构建时固定两个目标程序和 DLL 的长度与摘要。不要放入驱动文件。
+
+建议把 `-SkydiveExe` 指向商店包中的原文件。脚本从安装目录读取四段版本号作为基准。若使用单独复制的 EXE，传入 `-SkydivePackageVersion` 和对应的四段包版本号。没有可靠版本号时保留严格的文件匹配。切勿用猜测的版本号降低门槛。
 
 在仓库根目录运行 PowerShell，按需替换示例路径和端口。加上 `-RequestElevation` 表示每次新建转发进程时允许请求 UAC。省略时普通用户启动会报告权限不足。不要以管理员身份启动 ChatGPT。
 
@@ -37,7 +47,7 @@ $check = Start-Process -FilePath $exe -ArgumentList '--check' -WindowStyle Hidde
 if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCode))" }
 ```
 
-给上面的构建命令加 `-WithSetup` 可同时构建 `outputs\ChatGPTLauncherSetup.exe`。这会先运行离线包测试，再为本次构建设置 `CHATGPT_CHATROUTE_PACKAGE`。构建环境只应指定自己审核过的包。配置器内嵌该目录的 EXE、用户态 DLL 和许可证，启动清单和展示信息使用仓库模板。普通构建不要求 SDK。目标程序更新后要重新制作带有新摘要的包。
+给上面的构建命令加 `-WithSetup` 可同时构建 `outputs\ChatGPTLauncherSetup.exe`。这会先运行离线包测试，再为本次构建设置 `CHATGPT_CHATROUTE_PACKAGE`。构建环境只应指定自己审核过的包。配置器内嵌该目录的 EXE、用户态 DLL 和许可证，启动清单和展示信息使用仓库模板。普通构建不要求 SDK。Meetings 文件变化或 Skydive 新版无法核验时，重新核对来源后构建新包。
 
 输出到新建的 `work\chatroute-…\package`。保留整个目录。长期使用前移到只有自己和管理员能写入的本地固定位置，更新上面的三个路径变量。不要将 EXE 另放入普通附加程序目录。不要分享带本机配置的包。
 
@@ -162,7 +172,7 @@ python tests/probe-chatroute-transport.py $test --port 1080 --v2
 - **接收缓冲**　只对已经选中的 UDP 连接缩小缓冲。每条从 65536 字节改为 8240 字节，容纳 8192 字节负载和最长 48 字节的普通 IPv6 与 UDP 头。8 条合计少预留约 448 KiB。入口和 TCP 继续保留原容量。这是缓冲容量差值，不能用它推算整个程序的内存降幅。
 - **启停**　控制进程为每次会话创建就绪和停止事件。事件沿用共享内存的访问限制。收到就绪信号后仍核对进程、状态、心跳和代理。运行时等待停止或进程退出。转发进程每 900 毫秒更新心跳，控制进程每秒检查健康状态。心跳超过 2.5 秒视为失效。
 - **空闲等待**　UDP 工作线程等待网络事件、进程退出、统一停止信号或剩余空闲时间。停止时先唤醒线程，再取消并等待未完成的读操作，最后释放缓冲。仍保留 90 秒空闲上限。
-- **身份核验**　首次命中时核对程序、用户和会话。文件长度不符就跳过。长度相同仍须核对完整摘要。打不开文件、短读或计算失败时拒绝本次接管，下次重新检查。
+- **身份核验**　启动转发前准备[商店新版摘要](#skydive-更新)。同版跳过完整签名核验。首次命中时核对程序、用户和会话。文件长度不符就跳过。长度相同仍须核对完整摘要。打不开文件、短读或计算失败时拒绝本次接管，下次重新检查。
 - **进程复用**　每个目标最多保留一个通过核验的进程句柄和一个文件不符的进程句柄。另保留最近四个名称不符的进程句柄。只有同一进程仍在运行时才能复用结果。进程号被回收后必须重查。核验结果随转发进程退出而释放。
 - **TCP 同时建连**　系统查表会列出该地址族的整张连接表。用 [WinDivertRecvEx](https://reqrypt.org/windivert-doc.html#divert_recv_ex) 一次接收最多 16 个已排队的初始包，不主动等待凑数。同批同地址族的 TCP 初筛可共用一张表。每次准备接管都重新查表并核对原进程句柄。接收下一批、切换地址族或复核失败后丢弃上次结果。
 - **端口归属**　UDP 每次收发都重查归属。找不到 IPv4 所属进程时立即停止判断。存在唯一 IPv4 所属进程时，还要查 IPv6 端口表。发现同端口绑定或无法确定归属时不接管。UDP 线程只持有已核验进程的等待权限。
@@ -181,6 +191,8 @@ python tests/probe-chatroute-transport.py $test --port 1080 --v2
 | `work\tls-route-tests.exe --soak 604800` | 可选长测。参数为 1 到 604800 秒。每 2 秒收发，每分钟重建一组连接。回收后若句柄超过预热值 2 个，或私有提交量超过预热值 4 MiB，测试失败。 |
 
 用 `-TestPackets` 生成的 `packet-tests.exe --bench-packet` 分别测 IPv4 和 IPv6。TCP 分开测已校验和未校验的包。UDP 测原地生成回包。测试先与 SDK 完整重算的结果对照。计时不含驱动收发和进程归属查询。`--bench-owner` 分别计时 Windows 的 UDP 端口归属查询和重复排除同一非目标进程。后者不含 Windows 查表。
+
+在装有商店版 ChatGPT 的测试机上，可选运行 `packet-tests.exe --check-installed-skydive`。测试用低版本基准模拟更新，检查当前商店包、签名、清单、内容和错误摘要，并确认同版和更低版本不能走新增规则。不会改动安装文件或启动 Skydive。此项不能证明真实进程已经转发。
 
 用 `packet-tests.exe --bench-tcp-owner` 建立 16 对本机连接，分别测每批 1、4、16 条。`screen` 只做初筛，`selected` 逐条增加一次复核。对照 `single` 和 `batch` 的每条耗时与 CPU 周期。一次五轮对照中，后台另有 1024 对回环连接。每批 16 条时，双栈初筛的 CPU 周期减少约 94%，带复核时减少约 47%。单条差异很小。测试不含驱动收发、进程核验和代理延迟，真实收益取决于同时到达的请求数。
 

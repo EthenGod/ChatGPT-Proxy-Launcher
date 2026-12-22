@@ -45,18 +45,31 @@ inline bool listenAt(Net& server, Endpoint& local) {
 // calls. Never copy stale rows, cache PIDs or retain a one-off peak forever.
 struct OwnerRows {
     const DWORD floor,limit;
-    DWORD capacity=0, small=0;
+    DWORD capacity=0, small=0, hint=0;
     std::unique_ptr<BYTE[]> data;
     OwnerRows(DWORD initial,DWORD maximum):floor(initial),limit(maximum){}
+    void releasePeak(DWORD keep) {
+        if(capacity>keep) {
+            // Remember only the allocation size. The next burst can usually
+            // query once, without retaining this whole table during idle.
+            hint=small ? 0 : capacity;
+            data.reset();
+            capacity=small=0;
+        }
+    }
     template<class Query> bool read(DWORD stride,Query query) {
         if(!stride || floor<sizeof(DWORD) || floor>limit)return false;
-        DWORD next=capacity && small<32 ? capacity : floor;
+        DWORD next=capacity && small<32 ? capacity : std::max(floor,hint);
+        hint=0;
         for(int i=0;i<4;++i) {
             if(next!=capacity) {
                 // Do not discard a working table if an optional shrink fails.
                 if(auto replacement=new(std::nothrow) BYTE[next]) {
                     data.reset(replacement);
                     capacity=next;
+                } else if(!capacity && next>floor && !i) {
+                    next=floor;
+                    continue;
                 } else if(next>capacity)return false;
                 small=0;
             }
@@ -85,6 +98,10 @@ struct TcpOwners {
     OwnerRows rows{16384,16*1024*1024};
     ADDRESS_FAMILY family=AF_UNSPEC;
     void invalidate() { family=AF_UNSPEC; }
+    void beforeReceive() {
+        invalidate();
+        rows.releasePeak(512*1024);
+    }
     template<class Query=decltype(&GetExtendedTcpTable)>
     DWORD lookup(const Endpoint& from,const Endpoint& to,Query query=GetExtendedTcpTable) {
         if(from.si_family!=to.si_family || (from.si_family!=AF_INET && from.si_family!=AF_INET6))return 0;

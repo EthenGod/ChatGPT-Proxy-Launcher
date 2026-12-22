@@ -39,6 +39,8 @@ $files = @(
     'extensions/chatroute/Session.h'
     'extensions/chatroute/SocksUdp.h'
     'extensions/chatroute/SocketIo.h'
+    'extensions/chatroute/TargetFiles.cpp'
+    'extensions/chatroute/TargetFiles.h'
     'extensions/chatroute/Targets.h'
     'extensions/chatroute/Worker.cpp'
     # locales
