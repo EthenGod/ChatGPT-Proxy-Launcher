@@ -3,7 +3,7 @@
 // Never open a WinDivert handle.
 namespace {
 constexpr BYTE binding[20]={0,1,0,0,0x21,0x12,0xa4,0x42,1,2,3,4,5,6,7,8,9,10,11,12};
-bool CheckRtcFamily(bool v6) {
+bool CheckRtcFamily(bool v6,bool measure=false) {
     const int family=v6?AF_INET6:AF_INET;
     BYTE source[16]{},dest[16]{};
     CHECK(inet_pton(family,v6?"2001:db8::1":"192.0.2.1",source)==1);
@@ -101,17 +101,85 @@ bool CheckRtcFamily(bool v6) {
     p.addr.Outbound=TRUE;
     p.parse();
     CHECK(datagram(p,a,b) && samePeer(a,app) && samePeer(b,peer));
+    // Check all accepted lengths with the in-place layout used by the relay.
+    const UINT header=v6?40:20;
+    auto payload=p.raw+header+8;
+    auto frame=payload-remote.length;
+    memcpy(frame,remote.prefix,remote.length);
+    memset(payload,0,2);
+    CHECK(remote.reply(frame,remote.length+2,p.raw,p.addr)==header+10);
+    const auto complement=p.udp->Checksum;
+    memcpy(frame,remote.prefix,remote.length);
+    memcpy(payload,&complement,2);
+    CHECK(remote.reply(frame,remote.length+2,p.raw,p.addr)==header+10 && p.udp->Checksum==0xffff);
+    for(UINT size=1;size<=rtcMax;++size) {
+        memcpy(frame,remote.prefix,remote.length);
+        payload[size-1]=static_cast<BYTE>(size*37+3);
+        const auto total=remote.reply(frame,remote.length+size,p.raw,p.addr);
+        CHECK(total==header+8+size && p.addr.UDPChecksum && p.udp->Checksum);
+        const auto udp=p.udp->Checksum;
+        const auto ip=v6 ? 0 : p.ip->Checksum;
+        CHECK(api.HelperCalcChecksums(p.raw,total,&p.addr,0) && p.udp->Checksum==udp &&
+              (v6 || (p.addr.IPChecksum && p.ip->Checksum==ip)));
+    }
+    if(measure) {
+        using Clock=std::chrono::steady_clock;
+        for(int size : {80,1200,8192}) {
+            unsigned total=0;
+            const int loops=100000;
+            const auto start=Clock::now();
+            for(int i=0;i<loops;++i) {
+                memcpy(frame,remote.prefix,remote.length);
+                payload[0]=static_cast<BYTE>(i);
+                total+=remote.reply(frame,remote.length+size,p.raw,p.addr);
+                total+=p.udp->Checksum;
+            }
+            const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count()/loops;
+            printf("udp_reply IPv%d size=%d ns=%.2f check=%u\n",v6?6:4,size,ns,total);
+        }
+    }
     return true;
 }
 bool CheckLifetime() {
     CHECK(route::SameUser(GetCurrentProcess()) && route::InSession(GetCurrentProcessId()));
-    VerifiedTarget entry;
+    ProcessPin entry;
     entry.id=1234;
     CHECK(!entry.live(entry.id));
     // A signaled process handle must never authorize a recycled PID.
     entry.process.h=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     CHECK(entry.process.h && entry.live(entry.id) && !entry.live(entry.id+1));
-    CHECK(SetEvent(entry.process.h) && !entry.live(entry.id));
+    Kernel copy,unused;
+    CHECK(!entry.copyForWait(entry.id+1,unused) && entry.copyForWait(entry.id,copy));
+    CHECK(WaitForSingleObject(copy.h,0)==WAIT_TIMEOUT);
+    CHECK(SetEvent(entry.process.h) && !entry.live(entry.id) && !entry.copyForWait(entry.id,unused));
+    CHECK(WaitForSingleObject(copy.h,0)==WAIT_OBJECT_0);
+
+    TargetCache cache;
+    const auto pid=GetCurrentProcessId();
+    CHECK(!cache.authorized(0) && !cache.authorized(pid) && !cache.next);
+    // The packet fixture itself is not a target. Simulate an expired cache
+    // entry with the same PID, then force ring wrap and verify eviction.
+    cache.mismatch[0].take(pid,entry.process);
+    CHECK(!cache.classify(pid) && cache.next==1 && cache.other[0].live(pid));
+    CHECK(!cache.classify(pid) && cache.next==1);
+    for(unsigned i=0;i<std::size(cache.other);++i) {
+        for(auto& pin:cache.other)pin.id=0;
+        CHECK(!cache.classify(pid));
+    }
+    CHECK(cache.next==std::size(cache.other)+1 && cache.other[0].live(pid));
+
+    WCHAR path[2048];
+    const auto n=GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
+    CHECK(n && n<ARRAYSIZE(path));
+    Kernel image(CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    LARGE_INTEGER length{},offset{};
+    CHECK(GetFileSizeEx(image.h,&length) && length.QuadPart>0);
+    CHECK(matchFile(image.h,length.QuadPart+1,LibHash)==Match::Different);
+    CHECK(SetFilePointerEx(image.h,{},&offset,FILE_CURRENT) && !offset.QuadPart);
+    CHECK(matchFile(image.h,length.QuadPart,LibHash)==Match::Different);
+    // A short read at EOF must not become a cached digest rejection.
+    CHECK(matchFile(image.h,length.QuadPart,LibHash)==Match::Unavailable);
+    CHECK(matchFile(INVALID_HANDLE_VALUE,length.QuadPart,LibHash)==Match::Unavailable);
     HANDLE stop=udpStopEvent();
     CHECK(stop && WaitForSingleObject(stop,0)==WAIT_TIMEOUT);
     stopUdp();
@@ -126,13 +194,35 @@ bool bindLocal(SOCKET s,Endpoint& ep,bool v6=false) {
     int n=v6?sizeof(sockaddr_in6):sizeof(sockaddr_in);
     return !bind(s,sa,n) && !getsockname(s,sa,&n);
 }
-bool BenchOwner() {
+bool CheckOwner(bool measure=false) {
     WSADATA ws{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&ws));
     struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
-    Net app(socket(AF_INET,SOCK_DGRAM,0));
-    Endpoint local{};
-    CHECK(bindLocal(app,local) && udpOwner(local)==GetCurrentProcessId());
+    const auto pid=GetCurrentProcessId();
+    Net app,other;
+    Endpoint local{},v6{};
+    // Pick a free port in both families, without assuming a quiet host.
+    for(int attempt=0;attempt<8;++attempt) {
+        app.s=socket(AF_INET,SOCK_DGRAM,0);
+        other.s=socket(AF_INET6,SOCK_DGRAM,0);
+        DWORD yes=1;
+        CHECK(bindLocal(app,local) && !setsockopt(other,IPPROTO_IPV6,IPV6_V6ONLY,
+            reinterpret_cast<const char*>(&yes),sizeof(yes)));
+        v6=endpoint(AF_INET6,&in6addr_loopback,portOf(local));
+        if(udpOwner(local)==pid && !bind(other,reinterpret_cast<sockaddr*>(&v6),sizeof(sockaddr_in6)))break;
+        app.close();
+        other.close();
+    }
+    CHECK(app.s!=INVALID_SOCKET && !udpOwner(local) && udpOwner(v6)==pid);
+    other.close();
+    CHECK(udpOwner(local)==pid && !udpOwner(v6));
+    if(!measure) {
+        app.close();
+        CHECK(!udpOwner(local) && !udpOwner(Endpoint{}));
+        return true;
+    }
+    TargetCache cache;
+    CHECK(!cache.classify(pid));
     LARGE_INTEGER rate{},begin{},end{};
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&begin);
@@ -140,6 +230,12 @@ bool BenchOwner() {
     QueryPerformanceCounter(&end);
     printf("ChatRoute UDP owner mean %.1f us (1000 loopback checks)\n",
         (end.QuadPart-begin.QuadPart)*1000.0/rate.QuadPart);
+    QueryPerformanceCounter(&begin);
+    for(int i=0;i<10000;++i)CHECK(!cache.classify(pid));
+    QueryPerformanceCounter(&end);
+    CHECK(cache.next==1);
+    printf("ChatRoute repeated non-target mean %.3f us (10000 checks)\n",
+        (end.QuadPart-begin.QuadPart)*100.0/rate.QuadPart);
     printf("UDP receive storage: %zu bytes per flow; %zu bytes at capacity\n",
         sizeof(UdpPacket::raw),rtcLimit*sizeof(UdpPacket::raw));
     return true;

@@ -37,6 +37,9 @@ if ((Get-TargetDigest (Join-Path $runtime 'WinDivert.dll') 'WinDivert.dll') -ne 
     throw 'Expected WinDivert 2.2.2-A x64 DLL and header.'
 }
 @(
+    "constexpr auto SkySize = $((Get-Item -LiteralPath $SkydiveExe).Length)LL;"
+    "constexpr auto MeetSize = $((Get-Item -LiteralPath $MeetingsExe).Length)LL;"
+    "constexpr auto LibSize = $((Get-Item -LiteralPath (Join-Path $runtime 'WinDivert.dll')).Length)LL;"
     "constexpr char SkyHash[] = ""$sky"";"
     "constexpr char MeetHash[] = ""$meet"";"
     "constexpr char LibHash[] = ""$lib"";"
@@ -44,14 +47,20 @@ if ((Get-TargetDigest (Join-Path $runtime 'WinDivert.dll') 'WinDivert.dll') -ne 
 
 Push-Location -LiteralPath $root
 try {
-    $compile = "call tools\msvc-env.cmd && cl /nologo @tools\msvc-common.rsp /O2 /MT /guard:cf /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\ /Fe:$folder\package\ChatRoute.exe extensions\chatroute\Controller.cpp extensions\chatroute\Worker.cpp src\AutomationJson.cpp src\AutomationIO.cpp /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib"
+    # Keep the relay speed-optimized. The controller and JSON/file helpers run only on setup and exit.
+    $cl = "cl /nologo @tools\msvc-common.rsp /MT /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\"
+    $common = "$folder\AutomationJson.obj $folder\AutomationIO.obj"
+    $libs = 'ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib'
+    $compile = "call tools\msvc-env.cmd && $cl /O1 /guard:cf /c extensions\chatroute\Controller.cpp src\AutomationJson.cpp src\AutomationIO.cpp" +
+        " && $cl /O2 /guard:cf /Fe:$folder\package\ChatRoute.exe extensions\chatroute\Worker.cpp $folder\Controller.obj $common" +
+        " /link /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT $libs"
     & cmd.exe /d /c $compile | Out-Host
     if ($LASTEXITCODE) { throw "ChatRoute build failed ($LASTEXITCODE)" }
     if ($TestPackets -or $WithSetup) {
         $testSdk = Join-Path $build 'sdk'
         $null = [IO.Directory]::CreateDirectory($testSdk)
         Copy-Item -LiteralPath (Join-Path $runtime 'WinDivert.dll') -Destination $testSdk
-        $testCompile = "call tools\msvc-env.cmd && cl /nologo @tools\msvc-common.rsp /O2 /MT /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\ /Fe:$folder\packet-tests.exe tests\chatroute-packets.cpp $folder\AutomationJson.obj $folder\AutomationIO.obj /link ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib"
+        $testCompile = "call tools\msvc-env.cmd && $cl /O2 /Fe:$folder\packet-tests.exe tests\chatroute-packets.cpp $common /link $libs"
         & cmd.exe /d /c $testCompile | Out-Host
         if ($LASTEXITCODE) { throw "Packet test build failed ($LASTEXITCODE)" }
         & (Join-Path $build 'packet-tests.exe') | Out-Host

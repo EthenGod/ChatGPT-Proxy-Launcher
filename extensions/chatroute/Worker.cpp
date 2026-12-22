@@ -4,6 +4,7 @@
 #include "Session.h"
 #include "../../src/AutomationIO.h"
 #include <windivert.h>
+#include <emmintrin.h>
 
 namespace route::relay {
 
@@ -26,7 +27,7 @@ struct Api {
         file+=L"sdk\\WinDivert.dll";
         automation::CheckPlainPath(file);
         Kernel pin(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
-        if(!matches(pin.h,LibHash))return false;
+        if(matchFile(pin.h,LibSize,LibHash)!=Match::Exact)return false;
         module=LoadLibraryExW(file.c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!module)return false;
 #define LOAD(name) resolve(name,module,"WinDivert" #name)
@@ -36,22 +37,106 @@ struct Api {
     }
 } api;
 #undef API
+
+// x64, at most 65536 bytes. PMADDWD sums pairs of signed words.
+// Flip the sign bit and compensate once for the 32768 bias per word.
+inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
+    if(length>=16) {
+        const auto bias=_mm_set1_epi16(SHRT_MIN),ones=_mm_set1_epi16(1);
+        auto lanes=_mm_setzero_si128();
+        sum+=(length&~15u)*16384u;
+        auto pairs=[&](const BYTE* p) {
+            const auto block=_mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            return _mm_madd_epi16(_mm_xor_si128(block,bias),ones);
+        };
+        while(length>=64) {
+            const auto a=_mm_add_epi32(pairs(bytes),pairs(bytes+16));
+            const auto b=_mm_add_epi32(pairs(bytes+32),pairs(bytes+48));
+            lanes=_mm_add_epi32(lanes,_mm_add_epi32(a,b));
+            bytes+=64;
+            length-=64;
+        }
+        while(length>=16) {
+            lanes=_mm_add_epi32(lanes,pairs(bytes));
+            bytes+=16;
+            length-=16;
+        }
+        lanes=_mm_add_epi32(lanes,_mm_srli_si128(lanes,8));
+        sum+=_mm_cvtsi128_si32(_mm_add_epi32(lanes,_mm_srli_si128(lanes,4)));
+    }
+    while(length>=2) {
+        USHORT word;
+        memcpy(&word,bytes,2);
+        sum+=word;
+        bytes+=2;
+        length-=2;
+    }
+    if(length)sum+=*bytes;
+    sum=(sum&0xffffu)+(sum>>16);
+    return static_cast<USHORT>(~(sum+(sum>>16)));
+}
+// On a plain IP packet the two addresses immediately precede the segment.
+// Include them directly without materializing or copying a pseudo-header.
+inline USHORT transportSum(BYTE* packet,UINT n,bool v6,USHORT protocol) {
+    const UINT start=v6?8:12;
+    return checksum(packet+start,n-start,htons(protocol)+htons(static_cast<USHORT>(n-(v6?40:20))));
+}
 template<UINT capacity> struct PacketBuffer {
     unsigned char raw[capacity]; UINT n{};
     WINDIVERT_ADDRESS addr{};
     PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
     PWINDIVERT_UDPHDR udp{};
+    bool plain=false;
+    bool plainTcp() {
+        if(n<40 || n>capacity)return false;
+        UINT header;
+        if(raw[0]==0x45 && raw[9]==IPPROTO_TCP) {
+            const auto v4=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
+            if(ntohs(v4->Length)!=n || (ntohs(v4->FragOff0)&0x3fff))return false;
+            header=20;
+        }else if((raw[0]>>4)==6 && raw[6]==IPPROTO_TCP && n>=60) {
+            if(ntohs(reinterpret_cast<PWINDIVERT_IPV6HDR>(raw)->Length)+40u!=n)return false;
+            header=40;
+        }else return false;
+        const auto segment=reinterpret_cast<PWINDIVERT_TCPHDR>(raw+header);
+        if(segment->HdrLength<5 || header+segment->HdrLength*4u>n)return false;
+        if(header==20)ip=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
+        else ip6=reinterpret_cast<PWINDIVERT_IPV6HDR>(raw);
+        tcp=segment;
+        return true;
+    }
     void parse() {
         ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
-        api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
+        plain=plainTcp();
+        if(!plain && n<=capacity)
+            api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
     }
-    void reflect(USHORT proxy){
-        if(tcp->DstPort==htons(443))tcp->DstPort=proxy;
-        else tcp->SrcPort=htons(443);
+    bool reflect(USHORT proxy){
+        const bool request=tcp->DstPort==htons(443);
+        auto& port=request ? tcp->DstPort : tcp->SrcPort;
+        const auto before=port;
+        port=request ? proxy : htons(443);
         if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
         else std::swap(ip->SrcAddr,ip->DstAddr);
         addr.Outbound=FALSE;
-        api.HelperCalcChecksums(raw,n,&addr,0);
+        // Only ordinary, complete packets have a contiguous pseudo-header.
+        if(!plain)return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
+        if(ip && !addr.IPChecksum) {
+            ip->Checksum=0;
+            ip->Checksum=checksum(raw,20);
+            addr.IPChecksum=TRUE;
+        }
+        if(!addr.TCPChecksum) {
+            tcp->Checksum=0;
+            tcp->Checksum=transportSum(raw,n,ip6!=nullptr,IPPROTO_TCP);
+            addr.TCPChecksum=TRUE;
+            return true;
+        }
+        // RFC 1624 eq. 3. All three words use the same network byte order.
+        UINT sum=(tcp->Checksum ^ 0xffffu)+(before ^ 0xffffu)+port;
+        sum=(sum&0xffffu)+(sum>>16);
+        tcp->Checksum=static_cast<USHORT>(~(sum+(sum>>16)));
+        return true;
     }
     bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
 };
@@ -89,21 +174,19 @@ struct Flow {
         if(worker.joinable())worker.join();
         cancel.Reset();
         if(channel!=INVALID_HANDLE_VALUE){api.Close(channel);channel=INVALID_HANDLE_VALUE;}
-        if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+        listener.close();
     }
     void forward(Packet& packet){
         while(packet.read(channel)){
-            if((packet.ip || packet.ip6) && packet.tcp)packet.reflect(portOf(local));
+            if((packet.ip || packet.ip6) && packet.tcp && !packet.reflect(portOf(local)))break;
             if(!packet.sendTo(channel))break;
         }
         stop();
     }
     void waitClient(Counts& counts){
         const auto deadline=GetTickCount64()+5500;
-        u_long nonblocking=1;
-        if(ioctlsocket(listener,FIONBIO,&nonblocking))return;
-        const TcpIo io{cancel.value};
-        while(io.wait(listener,POLLRDNORM,deadline)){
+        SocketIo io(listener,cancel.value,FD_ACCEPT|FD_CLOSE);
+        while(io.wait(FD_ACCEPT,deadline)){
             Endpoint remote{};int len=sizeof(remote);
             Net client(accept(listener,reinterpret_cast<sockaddr*>(&remote),&len));
             if(client.s==INVALID_SOCKET){
@@ -111,11 +194,12 @@ struct Flow {
                 return;
             }
             if(!samePeer(remote,peer))continue;
-            closesocket(listener.s);listener.s=INVALID_SOCKET;
+            io.detach();
+            listener.close();
             forwardTls(client,counts,cancel.value);break;
         }
     }
-    bool start(Packet& pkt,Counts& counts){
+    bool start(const Packet& pkt,Counts& counts){
         finish();
         std::unique_ptr<Packet> packet(new(std::nothrow) Packet);
         if(!packet)return false;
@@ -148,17 +232,17 @@ struct Flow {
                     packet->joinReader(channel,io);
                 }catch(...){Count(counts.skipped);}
                 api.Close(channel);channel=INVALID_HANDLE_VALUE;
-                if(listener.s!=INVALID_SOCKET){closesocket(listener.s);listener.s=INVALID_SOCKET;}
+                listener.close();
                 done=true;
             });
         }catch(...){done=true;finish();return false;}
-        pkt.reflect(portOf(local));
         return true;
     }
 };
 void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
+    TargetCache targets;
     unsigned sendFailures=0;
     while(packet.read(h)){
         bool consumed=false;
@@ -167,14 +251,20 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 auto p=packet.tcp->SrcPort,q=packet.tcp->DstPort;
                 const auto a=packet.ip6 ? endpoint(AF_INET6,packet.ip6->SrcAddr,p) : endpoint(AF_INET,&packet.ip->SrcAddr,p);
                 const auto b=packet.ip6 ? endpoint(AF_INET6,packet.ip6->DstAddr,q) : endpoint(AF_INET,&packet.ip->DstAddr,q);
-                auto owner=tcpOwner(a,b);
-                int app=authorized(owner);
-                if(app && tcpOwner(a,b)==owner){
+                const auto owner=tcpOwner(a,b);
+                const int app=targets.authorized(owner);
+                if(app && tcpOwner(a,b)==owner && targets.approved[app-1].live(owner)){
                     auto& counts=session.targets[app-1];
                     Count(packet.ip6 ? counts.ipv6 : counts.ipv4);
                     auto slot=std::find_if(flows.begin(),flows.end(),[](const Flow& f){return f.done.load();});
                     // Never redirect a connection without a functioning exact-tuple handler.
                     if(slot==flows.end() || !slot->start(packet,counts)) Count(counts.skipped);
+                    else if(!packet.reflect(portOf(slot->local))){
+                        // The rewritten SYN must not be sent with a bad checksum.
+                        consumed=true;
+                        slot->stop();
+                        Count(counts.skipped);
+                    }
                 }
             } else if(!ending && (rtcPort || quicPort) && packet.udp) {
                 Endpoint from{},to{};
@@ -185,11 +275,11 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 const bool quic=valid && quicPort && port==443 && quicInitial(bytes,size);
                 if(quic || (valid && rtcPort && (port==3478 || port==443) && rtcRequest(bytes,size))){
                     const auto pid=udpOwner(from);
-                    // Pin the process before verifying its identity. A new owner
-                    // with a recycled PID must not inherit the old association.
-                    Kernel process(pid ? OpenProcess(SYNCHRONIZE,FALSE,pid) : nullptr);
-                    const int app=process.h ? authorized(pid) : 0;
-                    if(app && udpOwner(from)==pid && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
+                    // Copy only the verified process handle. Do not reopen a
+                    // potentially recycled PID between lookup and handoff.
+                    Kernel process;
+                    const int app=targets.authorized(pid);
+                    if(app && udpOwner(from)==pid && targets.approved[app-1].copyForWait(pid,process)){
                         auto& counts=quic ? session.quic[app-1] : session.rtc[app-1];
                         Count(counts.selected);
                         consumed=true; // Do not retry a selected request directly on proxy failure.
@@ -210,8 +300,8 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
             if(packet.sendTo(h))sendFailures=0;
             else if(GetLastError()==ERROR_INVALID_HANDLE || ++sendFailures>=3)break;
         }
-        for(auto& f:flows)if(f.done)f.finish();
-        if(rtcPort || quicPort)for(auto& f:streams)if(f.done)f.finish();
+        for(auto& f:flows)if(f.worker.joinable() && f.done)f.finish();
+        if(rtcPort || quicPort)for(auto& f:streams)if(f.worker.joinable() && f.done)f.finish();
     }
     ending=true;
     if(rtcPort || quicPort) stopUdp();
@@ -257,7 +347,7 @@ bool LibraryAvailable(){
             relay::api.HelperCompileFilter(relay::initialFilter(true,true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
     } catch(...) { return false; }
 }
-int Serve(Session& session,HANDLE owner,USHORT port){
+int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
     using namespace relay;
     if(!LibraryAvailable()){Set(session,LibraryFailed);return 11;}
     if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
@@ -273,7 +363,8 @@ int Serve(Session& session,HANDLE owner,USHORT port){
             static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort));
         Pulse(session);
         Set(session,Online);
-        while(!ending && !Stopped(session) && WaitForSingleObject(owner,300)==WAIT_TIMEOUT)
+        if(!SetEvent(signals.ready.value))ending=true;
+        while(!ending && !Stopped(session) && signals.wait(owner,monitor.native_handle()))
             Pulse(session);
         Set(session,Closing);
         ending=true;

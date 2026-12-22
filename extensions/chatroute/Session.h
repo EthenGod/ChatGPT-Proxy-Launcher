@@ -58,6 +58,14 @@ inline ULONGLONG ActiveMillis() {
     return QueryUnbiasedInterruptTime(&ticks) ? ticks/10000 : GetTickCount64();
 }
 inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,ActiveMillis()); }
-int Serve(Session& session, HANDLE owner, USHORT port);
+// Local handles only. Keep the shared layout and the stop flag compatible.
+struct Signals {
+    automation::Handle ready, stop;
+    bool wait(HANDLE owner,HANDLE monitor=nullptr) const {
+        const HANDLE events[]={owner,stop.value,monitor};
+        return WaitForMultipleObjects(monitor?3:2,events,FALSE,900)==WAIT_TIMEOUT;
+    }
+};
+int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals);
 bool LibraryAvailable();
 }

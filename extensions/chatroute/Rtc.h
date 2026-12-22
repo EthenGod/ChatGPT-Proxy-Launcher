@@ -116,13 +116,18 @@ struct RtcPeer {
             ip->Version=4; ip->HdrLength=5; ip->Protocol=IPPROTO_UDP; ip->TTL=64;
             ip->Length=htons(static_cast<USHORT>(size+header));
             ip->SrcAddr=remote.Ipv4.sin_addr.s_addr; ip->DstAddr=local.Ipv4.sin_addr.s_addr;
+            ip->Checksum=checksum(packet,20);
+            addr.IPChecksum=TRUE;
         }
         auto udp=reinterpret_cast<PWINDIVERT_UDPHDR>(packet+header);
         udp->SrcPort=portOf(remote); udp->DstPort=portOf(local);
         udp->Length=htons(static_cast<USHORT>(size));
         if (wire+length!=packet+header+8) memcpy(udp+1,wire+length,size-8);
+        const auto sum=transportSum(packet,header+size,v6,IPPROTO_UDP);
+        udp->Checksum=sum ? sum : 0xffff; // UDP reserves zero for an absent checksum.
+        addr.UDPChecksum=TRUE;
         addr.Outbound=FALSE;
-        return api.HelperCalcChecksums(packet,header+size,&addr,0) ? header+size : 0;
+        return header+size;
     }
 };
 
@@ -178,12 +183,12 @@ struct RtcFlow {
     bool run(HANDLE channel,UdpPacket& packet,HANDLE process,DWORD pid,USHORT port,RtcCounts& counts) const {
         Kernel data{CreateEventW(nullptr,TRUE,FALSE,nullptr)}, ctrl{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         rtc::Association proxy;
-        if (!proxy.open(port)) return false;
+        const HANDLE stop=udpStopEvent();
+        if (!stop || !data.h || !ctrl.h || !proxy.open(port,stop)) return false;
         Count(counts.associated);
         const auto owned=[&] {return WaitForSingleObject(process,0)==WAIT_TIMEOUT &&
                                     udpOwner(peer.local)==pid;};
-        const HANDLE stop=udpStopEvent();
-        if (!stop || !data.h || !ctrl.h || WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
+        if (WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
             WSAEventSelect(proxy.control,ctrl.h,FD_CLOSE|FD_READ)) return false;
         WINDIVERT_ADDRESS addr=packet.addr;
         if (ending || !owned() || !peer.sendPacket(proxy.data,packet)) return false;

@@ -32,14 +32,19 @@ std::wstring SessionName(const std::wstring& sid) {
     return L"Local\\ChatRoute.v1." + sid;
 #endif
 }
+std::wstring SignalName(LONG64 nonce,bool ready) {
+    return (ready ? L"Local\\ChatRoute.ready." : L"Local\\ChatRoute.stop.")+std::to_wstring(nonce);
+}
 struct Shared {
     Handle mapping;
+    Signals signals;
     Session* data = nullptr;
     bool existing = false;
     explicit Shared(bool create) {
         std::wstring sid;
         if (automation::CurrentUserSid(sid)) throw Invalid("user");
         const auto name = SessionName(sid);
+        LONG64 nonce=0;
         if (create) {
             const auto acl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + sid + L")";
             PSECURITY_DESCRIPTOR sd = nullptr;
@@ -48,11 +53,24 @@ struct Shared {
             SECURITY_ATTRIBUTES security{sizeof(security),sd,FALSE};
             mapping.Reset(CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,sizeof(Session),name.c_str()));
             existing = GetLastError()==ERROR_ALREADY_EXISTS;
+            if (mapping && !existing) {
+                if (BCryptGenRandom(nullptr,reinterpret_cast<BYTE*>(&nonce),sizeof(nonce),
+                                    BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0 || !nonce) return;
+                const auto signal=[&](Handle& handle,bool ready) {
+                    const auto key=SignalName(nonce,ready);
+                    const auto event=CreateEventW(&security,TRUE,FALSE,key.c_str());
+                    const bool fresh=event && GetLastError()!=ERROR_ALREADY_EXISTS;
+                    handle.Reset(event);
+                    return fresh;
+                };
+                if (!signal(signals.ready,true) || !signal(signals.stop,false)) return;
+            }
         } else {
             mapping.Reset(OpenFileMappingW(FILE_MAP_READ|FILE_MAP_WRITE,FALSE,name.c_str()));
             existing = true;
         }
         if (mapping) data=static_cast<Session*>(MapViewOfFile(mapping.value,FILE_MAP_READ|FILE_MAP_WRITE,0,0,sizeof(Session)));
+        if (data && !existing) data->nonce=nonce;
     }
     ~Shared() { if (data) UnmapViewOfFile(data); }
 };
@@ -108,11 +126,16 @@ int Worker(const wchar_t* key) {
     auto& s=*shared.data;
     Handle owner;
     const DWORD port=s.port;
-    if (s.state!=Starting || Stopped(s) || !port || port>65535 || !s.nonce ||
-        std::to_wstring(s.nonce)!=key || s.deadline<=GetTickCount64() || !Controller(s,owner) ||
+    const LONG64 nonce=s.nonce;
+    if (s.state!=Starting || Stopped(s) || !port || port>65535 || !nonce ||
+        std::to_wstring(nonce)!=key || s.deadline<=GetTickCount64() || !Controller(s,owner) ||
         InterlockedCompareExchange(&s.worker,static_cast<LONG>(GetCurrentProcessId()),0)!=0) return 4;
+    auto& signals=shared.signals;
+    signals.ready.Reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(nonce,true).c_str()));
+    signals.stop.Reset(OpenEventW(SYNCHRONIZE,FALSE,SignalName(nonce,false).c_str()));
+    if (!signals.ready || !signals.stop) return 4;
     if (!DriverRunning()) { Set(s,DriverFailed); return 5; }
-    return Serve(s,owner.value,static_cast<USHORT>(port));
+    return Serve(s,owner.value,static_cast<USHORT>(port),signals);
 }
 DWORD Spawn(Session& s, bool ask, Handle& child) {
     const auto image=Self(), args=L"--worker "+std::to_wstring(s.nonce);
@@ -165,31 +188,42 @@ int Start(Context& c) {
     s.owner=GetCurrentProcessId(); s.created=Birth(GetCurrentProcess()); s.port=c.port;
     s.rtcPort=c.rtcPort;
     s.quicPort=c.quicPort;
-    s.deadline=c.deadline-1200;
-    if (!s.created || BCryptGenRandom(nullptr,reinterpret_cast<BYTE*>(&s.nonce),sizeof(s.nonce),
-                                     BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0 || !s.nonce) return c.Fail(L"session-unavailable");
+    const auto deadline=c.deadline-1200;
+    s.deadline=deadline;
+    if (!s.created || Stopped(s)) return c.Fail(L"session-unavailable");
+    auto& signals=shared.signals;
     struct Stop {
-        Session& session; Handle& child;
+        Session& session; Handle& child; HANDLE event;
         ~Stop() {
             InterlockedExchange(&session.stop,1);
+            SetEvent(event);
             if (child) WaitForSingleObject(child.value,5000);
         }
-    } stop{s,child};
+    } stop{s,child,signals.stop.value};
     const DWORD err=Spawn(s,c.requestElevation,child);
     if (err) return c.Fail(err==ERROR_CANCELLED ? L"elevation-cancelled" :
         err==ERROR_ELEVATION_REQUIRED || err==ERROR_ACCESS_DENIED ? L"permission-denied" : L"worker-start-failed");
-    while (s.state==Starting && !Stopped(s) && GetTickCount64()<s.deadline &&
-           WaitForSingleObject(child.value,40)==WAIT_TIMEOUT) {}
-    if (GetTickCount64()>=s.deadline) return c.Fail(L"worker-timeout");
+    const HANDLE startup[]={child.value,signals.stop.value,signals.ready.value};
+    const auto now=GetTickCount64();
+    if (now>=deadline) return c.Fail(L"worker-timeout");
+    const auto startupWake=WaitForMultipleObjects(3,startup,FALSE,static_cast<DWORD>(deadline-now));
+    if (startupWake==WAIT_TIMEOUT || GetTickCount64()>=deadline)
+        return c.Fail(L"worker-timeout");
+    // A wakeup is not proof of readiness. Check the process and heartbeat as before.
     if (s.state==LibraryFailed) return c.Fail(L"library-invalid");
     if (s.state==DriverFailed) return c.Fail(L"driver-unavailable");
-    if (!Healthy(s) || static_cast<DWORD>(s.worker)!=GetProcessId(child.value) ||
+    if (startupWake!=WAIT_OBJECT_0+2 || !Healthy(s) || static_cast<DWORD>(s.worker)!=GetProcessId(child.value) ||
         WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) return c.Fail(L"worker-not-ready");
     if (!ChatOpen(host)) return c.Fail(L"chat-unavailable");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
     if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
     if (!Healthy(s) || GetTickCount64()>=s.deadline || !c.Send(L"ready")) return 1;
-    while (WaitForSingleObject(child.value,400)==WAIT_TIMEOUT && Healthy(s) && ChatOpen(host)) {}
+    signals.ready.Reset();
+    for (;;) {
+        const HANDLE running[]={child.value,signals.stop.value,host.value};
+        const auto wake=WaitForMultipleObjects(host?3:2,running,FALSE,1000);
+        if ((wake!=WAIT_TIMEOUT && wake!=WAIT_OBJECT_0+2) || !Healthy(s) || !ChatOpen(host)) break;
+    }
     return 0;
 }
 int Stats(Session& session) {
@@ -226,6 +260,8 @@ int Main(int argc, wchar_t** argv) {
             return Healthy(*shared.data) && Socks(static_cast<USHORT>(shared.data->port)) &&
                 !UdpFailure(shared.data->rtcPort,shared.data->quicPort) ? 0 : 4;
         InterlockedExchange(&shared.data->stop,1);
+        Handle stop(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(shared.data->nonce,false).c_str()));
+        if (stop) SetEvent(stop.value);
         return WaitForSingleObject(owner.value,7000)==WAIT_OBJECT_0 ? 0 : 4;
     }
     if (argc==2 && !wcscmp(argv[1],L"--check")) {

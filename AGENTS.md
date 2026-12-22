@@ -40,7 +40,7 @@
 - `frontend/src-tauri/src/mcp_proxy.rs` 处理配置器可选的 [本地 MCP 代理](docs/automation-usage.md#本地-mcp-代理)。文件替换和备份由 `src/SetupCore.cpp` 完成。隔离测试见 `tests/mcp-proxy-tests.ps1` 和 `tests/rust/mcp_proxy.rs`。
 - `tests/TlsRoute.h` 解析握手中的目标，`tests/tls-route-tests.cpp` 验证目标选择和回环转发。`tests/probe-tls-route.py` 是[可选联网试验](docs/launcher-review.md#最小-https-域名选择试验)，不由构建脚本运行。
 - `extensions/chatroute/` 是[独立的链式转发实验](docs/chatroute.md)。用 `build.ps1 -WithSetup` 生成内含组件的配置器。`src/SetupChatRoute.h` 校验本机代理、写入组件并调用注册接口。`Probe.h` 与扩展共用预检。隔离测试用 `tests/chatroute-fixture.cpp` 代替驱动，`tests/chatroute-loopback.h` 仅访问回环地址。
-- `extensions/chatroute/Relay.h` 转发 TCP。`tests/chatroute-stress.h` 提供[异常、长时间运行和开销测试](docs/chatroute.md#资源开销与复测)。常规回归只跑短测。
+- `extensions/chatroute/SocketIo.h` 管理回环代理协商、网络事件和取消。`Relay.h` 转发 TCP。`tests/chatroute-stress.h` 提供[异常、长时间运行和开销测试](docs/chatroute.md#资源开销与复测)。常规回归只跑短测。
 - `extensions/chatroute/Endpoints.h` 匹配双栈连接及所属进程。用 `build.ps1 -TestPackets` 离线检查数据包。可选[出口探针](docs/chatroute.md#单独检查代理出口)不参与构建。
 - `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。

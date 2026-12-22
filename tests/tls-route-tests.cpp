@@ -72,6 +72,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && View(argv[1]) == "--stress") return StressRelay(64);
     if (argc == 2 && View(argv[1]) == "--bench-tcp") return StressRelay(0);
+    if (argc == 2 && View(argv[1]) == "--bench-io") return StressRelay(0,0,true);
     if (argc == 2 && View(argv[1]) == "--loopback") return LoopbackTests();
     if (argc == 2 && View(argv[1]) == "--socks-request") return Request();
     if (argc != 1) return 2;

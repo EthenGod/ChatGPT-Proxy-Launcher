@@ -23,7 +23,7 @@ void ExpectBytes(SOCKET socket, const std::string& expected) {
 void SendBytes(SOCKET socket, std::string bytes) {
     CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), true));
 }
-void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
+void LoopbackCase(const std::string& host, bool deny, bool v6=false, size_t helloSize=0) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -44,7 +44,13 @@ void LoopbackCase(const std::string& host, bool deny, bool v6=false) {
     CHECK(!tcpOwner(source,source));
     CHECK(listenHere(proxy, address));
     proxyPort = address.sin_port;
-    const auto hello = Record(Message(Name(host)));
+    auto extensions=Name(host);
+    if(helloSize) {
+        const auto overhead=Record(Message(extensions)).size()+4;
+        CHECK(helloSize>=overhead);
+        extensions+="\x00\x15"s+Field(std::string(helloSize-overhead,'\0'));
+    }
+    const auto hello = Record(Message(extensions));
     route::Counts counts{};
     automation::Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));
     CHECK(cancel);
@@ -100,6 +106,9 @@ int LoopbackTests() {
     LoopbackCase("chatgpt.com", false, true);
     LoopbackCase("ab.chatgpt.com", true, true);
     LoopbackCase("other.invalid", false, true);
+    LoopbackCase("chatgpt.com",false,false,Buffer::small);
+    LoopbackCase("ab.chatgpt.com",false,true,Buffer::small+1);
+    LoopbackCase("chatgpt.com",false,true,tlsroute::MaxHello+5);
     WSACleanup();
     puts("PASS ChatRoute loopback: IPv4/IPv6 PID, SOCKS5 domains, duplex relay, counters, refusal and unknown SNI.");
     return 0;

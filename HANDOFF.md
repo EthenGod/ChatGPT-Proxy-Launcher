@@ -225,7 +225,11 @@
 - [传输验收](docs/chatroute.md#复测音视频和-quic)分开看首包命中、双向收发和用户实际体验。Skydive 的语音和输入框都可能共享屏幕。由用户在无隐私的可见屏幕上自行变更测试数字，复查两次回答。QUIC 探针用同一出口对照 `--timing` 和 `--baseline`，不能据此断言真实应用用了 QUIC。
 - [IPv6 探针](docs/chatroute.md#单独复测-ipv6)在 Windows 的 asyncio Proactor 下发送 UDP 时使用完整的 `(host, port, flowinfo, scopeid)`。简写二元组可能返回 10022。先确认 `::1` 的双向回环，再比较同一出口的公网请求和 `--baseline`。
 - [ChatRoute 资源复测](docs/chatroute.md#资源开销与复测)用同一份探针交替运行两个版本的 `packet-tests.exe`。分别记录握手、已连接的确认耗时和进程退出。UDP 工作线程共享一次性停止事件，退出前必须先通知再等待线程。接收缓冲在取消重叠读取后仍需保留到操作完成。
-- TCP 的 `FD_CLOSE` 可能和多段未读数据一起到达。保留关闭状态，继续读取到文件尾。用超过单次缓冲容量的数据紧接半关闭复测。检查 `tls-route-tests.exe --bench-tcp` 时分开看空闲、传输和句柄数。长测用 `--soak` 指定秒数，不能据此推断驱动或公网稳定性。
+- TCP 的 `FD_CLOSE` 可能和多段未读数据一起到达。保留关闭状态，继续读取到文件尾。写入返回 `WSAEWOULDBLOCK` 后保留未发部分，等目标套接字的 `FD_WRITE`。反向仍须可读写。用 `--stress` 复测一端停读、反向回复和半关闭。用 `--bench-io` 分开测握手取消和单向传输，用 `--bench-tcp` 看空闲、往返和句柄数。
+- [音视频回环](docs/chatroute.md#复测音视频和-quic)要和独立 ICE 探针分开选依赖。单独 ICE 可用 `aioice 0.10.2`。配合 `aiortc 1.14.0` 跑合成媒体时，新旧转发程序都出现过超时。先用文档指定的 `aiortc 1.17.2` 和 `aioice 0.15.1` 复测，再判断是否是转发回归。
+- ChatRoute 的就绪和停止事件只负责唤醒。不能通过信号直接判定转发就绪。保留工作进程、心跳和代理复核。用 `chain-tests.exe` 的 `--chatroute` 场景检查提前发信号、超时和停止。区分完整停止命令耗时和 TCP 线程取消耗时。
+- ChatRoute 可按存活进程复用文件核验结果。进程号和端口都可能复用，不能缓存端口归属。打开或读取失败也不能当成文件不符长期保留。更换目标程序后用 `build.ps1 -TestPackets` 重新生成固定长度与摘要，再用 `--bench-owner` 分开测查表和匹配。新构建不能沿用旧包的验证标记。
+- WinDivert 的 TCP 校验有效标志只对当前包生效。只有原校验有效、地址对调且只改端口时可增量更新。卸载计算、分片或扩展头保留完整计算。用 `packet-tests.exe --bench-packet` 分开复测两种地址族和不同长度，不把单包结果换算成应用延迟。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 - [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 - [替代工具评估](docs/launcher-review.md#按程序代理的替代方案)要覆盖冷缓存和共享 IP。Meetings 插件存在同名多路径程序，按实际运行路径核对。[缓冲池试验](docs/performance-review.md#按需分配代理缓冲区)需分开看私有提交量和工作集，连续突发期间不要反复缩容。

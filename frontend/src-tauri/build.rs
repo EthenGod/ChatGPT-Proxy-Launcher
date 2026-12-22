@@ -109,7 +109,7 @@ fn main() {
         println!("cargo:rustc-link-lib={library}");
     }
     println!("cargo:rerun-if-changed={}", root.join("src").display());
-    for header in ["Probe.h", "SocksUdp.h"] {
+    for header in ["Probe.h", "SocksUdp.h", "SocketIo.h"] {
         println!(
             "cargo:rerun-if-changed={}",
             root.join("extensions/chatroute").join(header).display()

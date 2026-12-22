@@ -2,6 +2,7 @@
 // Real TCP sockets on loopback. Neither WinDivert nor a user proxy is involved.
 #include <psapi.h>
 #include <chrono>
+#include "../extensions/chatroute/SocksUdp.h"
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Snapshot {
@@ -65,29 +66,137 @@ struct TcpPair {
         CHECK(counts.accepted==1 && counts.upstream==1 && counts.response==1 && !counts.rejected);
     }
 };
-void TestGroup(SOCKET proxy,bool measure) {
+void TestGroup(SOCKET proxy,bool measure,bool small=false) {
     TcpPair flows[16];
-    const std::string data(16384,'q');
+    const std::string data(small?256:16384,'q');
     for(size_t i=0;i<std::size(flows);++i) {
         flows[i].open(proxy,i%2!=0);
         flows[i].exchange(data);
     }
     if(measure) {
-        Sleep(1500);
-        Snapshot idle;
-        idle.print("idle");
-        Sleep(5000);
-        const auto quiet=Snapshot().cycles-idle.cycles;
+        // Exclude the loopback peers, the test clock and process sampling.
+        auto relayCycles=[&] {
+            ULONG64 total=0;
+            for(auto& f:flows) {
+                ULONG64 n{};
+                CHECK(QueryThreadCycleTime(f.thread.native_handle(),&n));
+                total+=n;
+            }
+            return total;
+        };
+        if(small)Snapshot().print("short_messages");
+        else {
+            Sleep(1500);
+            const auto workers=relayCycles();
+            Snapshot idle;
+            idle.print("idle");
+            Sleep(5000);
+            const auto quiet=Snapshot().cycles-idle.cycles;
+            printf("idle5s_cycles=%llu relay_idle_cycles=%llu ",quiet,relayCycles()-workers);
+        }
+        const auto relays=relayCycles();
         const auto start=Clock::now();
         const auto active=Snapshot().cycles;
         for(int n=0;n<64;++n) for(auto& f:flows)f.exchange(data);
         const auto cycles=Snapshot().cycles-active;
         const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-        printf("idle5s_cycles=%llu duplex32MiB_cycles=%llu elapsed_ms=%.2f\n",quiet,cycles,ms);
+        printf("%s_cycles=%llu elapsed_ms=%.2f relay_cycles=%llu\n",
+            small?"short":"duplex32MiB",cycles,ms,relayCycles()-relays);
     }
     for(auto& f:flows)f.close();
 }
+// Start timing only after the proxy received the SOCKS greeting. It never
+// answers, so the worker is waiting for input when cancellation arrives.
+void MeasureCancel(SOCKET proxy) {
+    std::array<double,21> times{};
+    for (auto& time:times) {
+        TcpPair f;
+        f.open(proxy,false,true);
+        Sleep(20);
+        const auto start=Clock::now();
+        CHECK(SetEvent(f.cancel.value));
+        f.join();
+        time=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+        CHECK(!f.counts.upstream);
+    }
+    std::sort(times.begin(),times.end());
+    printf("cancel_us=%.1f p95_us=%.1f max_us=%.1f samples=21\n",times[10],times[19],times[20]);
+}
+void MeasureStream(SOCKET proxy) {
+    TcpPair f;
+    f.open(proxy,false);
+    std::string block(65536,'s');
+    f.exchange(block);
+    const auto start=Clock::now();
+    const auto cycles=Snapshot().cycles;
+    std::thread writer([&]{
+        for(int i=0;i<1024;++i) CHECK(transfer(f.app,block.data(),65536,true));
+        CHECK(!shutdown(f.app,SD_SEND));
+    });
+    std::string copy(block.size(),' ');
+    for(int i=0;i<1024;++i) {
+        CHECK(transfer(f.server,copy.data(),65536,false));
+        CHECK(copy==block);
+    }
+    writer.join();
+    char end;
+    CHECK(!recv(f.server,&end,1,0));
+    printf("stream64MiB_cycles=%llu elapsed_ms=%.2f\n",Snapshot().cycles-cycles,
+        std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+    CHECK(!shutdown(f.server,SD_SEND));
+    f.join();
+}
 void FailureCases(SOCKET proxy) {
+    // A stalled UDP association must wake on shutdown. A SOCKS server
+    // cannot redirect the relay off loopback, even with fragmented replies.
+    for(bool cancel : {true,false}) {
+        automation::Handle stop(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        CHECK(stop);
+        bool connected=false;
+        std::thread client([&]{ connected=route::rtc::Association().open(ntohs(proxyPort),stop.value); });
+        WSAPOLLFD pending{proxy,POLLRDNORM,0};
+        CHECK(WSAPoll(&pending,1,1500)==1);
+        Net server(accept(proxy,nullptr,nullptr));
+        CHECK(timeout(server));
+        ExpectBytes(server,"\5\1\0"s);
+        if(cancel){
+            CHECK(SetEvent(stop.value));
+            CHECK(WaitForSingleObject(client.native_handle(),700)==WAIT_OBJECT_0);
+        }else{
+            SendBytes(server,"\5"s);
+            SendBytes(server,"\0"s);
+            ExpectBytes(server,"\5\3\0\1\x7f\0\0\1"s);
+            char port[2];
+            CHECK(transfer(server,port,2,false) && (port[0] || port[1]));
+            SendBytes(server,"\5\0\0\1\xc0\0\2\1\1\1"s);
+        }
+        client.join();
+        CHECK(!connected);
+    }
+    // The server stops reading a large upload. Its reply must still reach
+    // the app, then the pending upload and the FIN must drain in order.
+    {
+        TcpPair f;
+        f.open(proxy,true);
+        int small=32768;
+        CHECK(!setsockopt(f.server,SOL_SOCKET,SO_RCVBUF,reinterpret_cast<char*>(&small),sizeof(small)));
+        std::string data(4*1024*1024,' ');
+        for(size_t i=0;i<data.size();++i)data[i]=static_cast<char>((i/65536+i)%251);
+        std::thread writer([&]{
+            CHECK(transfer(f.app,data.data(),static_cast<int>(data.size()),true));
+            CHECK(!shutdown(f.app,SD_SEND));
+        });
+        Sleep(100);
+        SendBytes(f.server,"continue"s);
+        WSAPOLLFD fd{f.app,POLLRDNORM,0};
+        CHECK(WSAPoll(&fd,1,1800)==1 && (fd.revents&POLLRDNORM));
+        ExpectBytes(f.app,"continue"s);
+        ExpectBytes(f.server,data);
+        writer.join();
+        char byte;
+        CHECK(!recv(f.server,&byte,1,0) && !shutdown(f.server,SD_SEND));
+        f.join();
+    }
     {
         TcpPair f;
         f.open(proxy,false,true);
@@ -136,9 +245,9 @@ void FailureCases(SOCKET proxy) {
         for(auto& f:idle)CHECK(SetEvent(f.cancel.value));
         for(auto& f:idle)f.join();
     }
-    puts("PASS partial SOCKS deadline, cancellation, proxy reset, stalled reader and idle stop");
+    puts("PASS SOCKS deadlines, UDP cancellation and relay rejection, reverse progress, proxy reset and idle stop");
 }
-int StressRelay(unsigned rounds,unsigned seconds=0) {
+int StressRelay(unsigned rounds,unsigned seconds=0,bool detail=false) {
     WSADATA data{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&data));
     {
@@ -148,6 +257,7 @@ int StressRelay(unsigned rounds,unsigned seconds=0) {
         addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
         CHECK(listenHere(proxy,addr));
         proxyPort=addr.sin_port;
+        if(detail)TestGroup(proxy,true,true);
         TestGroup(proxy,false);
         const Snapshot warm;
         warm.print("warm");
@@ -172,6 +282,9 @@ int StressRelay(unsigned rounds,unsigned seconds=0) {
                 sample.print("soak");fflush(stdout);
                 CHECK(sample.handles<=warm.handles+2 && sample.mem.PrivateUsage<=warm.mem.PrivateUsage+4*1024*1024);
             }
+        } else if(detail) {
+            MeasureCancel(proxy);
+            MeasureStream(proxy);
         } else if(!rounds) TestGroup(proxy,true);
         for(unsigned i=0;i<rounds;++i) {
             TestGroup(proxy,false);

@@ -14,16 +14,10 @@
 #include <string>
 #include "../../tests/TlsRoute.h"
 #include "Session.h"
+#include "SocketIo.h"
 
 namespace route::relay {
 
-struct Net {
-    SOCKET s=INVALID_SOCKET;
-    explicit Net(SOCKET v=INVALID_SOCKET):s(v){}
-    Net(const Net&)=delete;
-    ~Net(){if (s!=INVALID_SOCKET) closesocket(s);}
-    operator SOCKET() const {return s;}
-};
 std::atomic_bool ending{false};
 USHORT proxyPort;
 bool listenHere(Net& server,sockaddr_in& here){
@@ -34,131 +28,135 @@ bool listenHere(Net& server,sockaddr_in& here){
         !bind(server,reinterpret_cast<sockaddr*>(&here),len) &&
         !getsockname(server,reinterpret_cast<sockaddr*>(&here),&len) && !listen(server,2);
 }
-// All sockets in the relay are nonblocking. A slow SOCKS peer cannot reset
-// a handshake deadline by trickling a byte just before each receive timeout.
-struct TcpIo {
-    HANDLE cancel;
-    bool stopped() const { return ending || WaitForSingleObject(cancel,0)!=WAIT_TIMEOUT; }
-    bool wait(SOCKET s,short events,ULONGLONG limit) const {
-        WSAPOLLFD p{s,events,0};
-        while (!stopped()) {
-            const auto now=GetTickCount64();
-            if (now>=limit) return false;
-            const int n=WSAPoll(&p,1,static_cast<int>(std::min<ULONGLONG>(limit-now,150)));
-            if(n) return n>0 && (p.revents&events)!=0;
-        }
-        return false;
+inline bool connectProxy(SocketIo& io,std::string_view host){
+    if(host.empty() || host.size()>255 || !io.dial(proxyPort,GetTickCount64()+800))return false;
+    const auto deadline=GetTickCount64()+3500;
+    if(!io.greet(deadline))return false;
+    BYTE msg[262]={5,1,0,3,static_cast<BYTE>(host.size())};
+    memcpy(msg+5,host.data(),host.size());
+    msg[5+host.size()]=1; msg[6+host.size()]=187;
+    if(!io.exact(msg,static_cast<int>(host.size())+7,true,deadline) ||
+       !io.exact(msg,4,false,deadline) || msg[0]!=5 || msg[1] || msg[2])return false;
+    int bytes=msg[3]==1?4:msg[3]==4?16:0;
+    if(msg[3]==3 && io.exact(msg,1,false,deadline))bytes=msg[0];
+    return bytes>0 && io.exact(msg,bytes+2,false,deadline);
+}
+
+constexpr int capacity=tlsroute::MaxHello+5*tlsroute::MaxRecords;
+struct Buffer {
+    static constexpr int small=2048,bulk=65536;
+    std::unique_ptr<char[]> bytes;
+    int length=0;
+    bool resize(int wanted,int keep=0) {
+        auto next=new(std::nothrow) char[wanted];
+        if(!next)return false;
+        if(keep)memcpy(next,bytes.get(),keep);
+        bytes.reset(next);
+        length=wanted;
+        return true;
     }
-    bool exact(SOCKET s,char* data,int length,bool write,ULONGLONG limit) const {
-        while(length && !ending && GetTickCount64()<limit) {
-            const int n=write?send(s,data,length,0):recv(s,data,length,0);
-            if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK) {
-                if(!wait(s,write?POLLWRNORM:POLLRDNORM,limit)) return false;
-                continue;
+    bool prepare(int previous) {
+        if(!bytes) {
+            if(previous>small && resize(previous>capacity?bulk:capacity))return true;
+            return resize(small);
+        }
+        // Preserve the smaller allocation if an optional upgrade fails.
+        if(previous==length && length<bulk)resize(length==small?capacity:bulk);
+        return true;
+    }
+};
+
+// Both directions share the normal buffer. Only a blocked send retains a
+// private block. Keep servicing the reverse path, even through a half-close.
+struct Direction {
+    Buffer queued;
+    int offset=0, size=0;
+    ULONGLONG deadline=0;
+    bool eof=false;
+
+    bool pump(SocketIo& src,SocketIo& dst,Buffer& scratch,ULONGLONG& drain) {
+        if(eof || (queued.bytes && !(dst.ready&FD_WRITE)))return true;
+        if(queued.bytes) scratch=std::move(queued);
+        else {
+            if(!(src.ready&(FD_READ|FD_CLOSE)))return true;
+            if(!scratch.prepare(size))return false;
+            src.ready&=~FD_READ;
+            size=recv(src.socket,scratch.bytes.get(),scratch.length,0);
+            if(size<0)return WSAGetLastError()==WSAEWOULDBLOCK && !(src.ready&FD_CLOSE);
+            if(!size){
+                if(drain || shutdown(dst.socket,SD_SEND))return false;
+                eof=true;
+                drain=GetTickCount64()+3500;
+                return true;
+            }
+            offset=0;
+        }
+        while(offset<size){
+            const int n=send(dst.socket,scratch.bytes.get()+offset,size-offset,0);
+            if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK){
+                dst.ready&=~FD_WRITE;
+                queued=std::move(scratch);
+                if(!deadline)deadline=GetTickCount64()+3500;
+                return true;
             }
             if(n<=0)return false;
-            length-=n; data+=n;
-            if(length && stopped())return false;
+            offset+=n;
         }
-        return length==0;
-    }
-    bool connectProxy(SOCKET s,std::string_view host) const {
-        sockaddr_in dest{}; dest.sin_family=AF_INET; dest.sin_port=proxyPort;
-        dest.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-        u_long nonblocking=1;
-        if(ioctlsocket(s,FIONBIO,&nonblocking))return false;
-        if(connect(s,reinterpret_cast<sockaddr*>(&dest),sizeof(dest))){
-            int error=0, size=sizeof(error);
-            if(WSAGetLastError()!=WSAEWOULDBLOCK || !wait(s,POLLWRNORM,GetTickCount64()+800) ||
-               getsockopt(s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&size) || error)return false;
-        }
-        const auto deadline=GetTickCount64()+3500;
-        char msg[272]={5,1,0};
-        const auto io=[&](int length,bool write){return exact(s,msg,length,write,deadline);};
-        if(!io(3,true)||!io(2,false)||msg[0]!=5||msg[1]!=0)return false;
-        msg[0]=5; msg[1]=1; msg[2]=0; msg[3]=3; msg[4]=static_cast<char>(host.size());
-        memcpy(msg+5,host.data(),host.size());
-        msg[5+host.size()]=1; msg[6+host.size()]=static_cast<char>(187);
-        if(!io(static_cast<int>(host.size())+7,true)||!io(4,false)||
-           msg[0]!=5||msg[1]!=0||msg[2]!=0)return false;
-        int bytes=msg[3]==1?4:msg[3]==4?16:0;
-        if(msg[3]==3 && io(1,false))bytes=static_cast<unsigned char>(msg[0]);
-        return bytes>0 && io(bytes+2,false);
+        deadline=0;
+        // FD_CLOSE is delivered only once. Resume a deferred read even if
+        // its notification was collected while the other end was blocked.
+        return !(src.ready&(FD_CLOSE|FD_READ)) || SetEvent(src.event);
     }
 };
 
 void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
     Count(counters.accepted);
-    TcpIo io{cancel};
-    u_long nonblocking=1;
-    if(ioctlsocket(client,FIONBIO,&nonblocking))return;
+    SocketIo app(client,cancel);
+    if(!app.event)return;
     tlsroute::Hello hello;
     tlsroute::Result r{tlsroute::State::More};
-    constexpr int capacity=tlsroute::MaxHello+5*tlsroute::MaxRecords;
-    std::unique_ptr<char[]> buffer(new(std::nothrow) char[capacity]);
-    if(!buffer)return;
+    Buffer buffer;
+    if(!buffer.resize(Buffer::small))return;
     int used=0;
     const auto deadline=GetTickCount64()+7000;
-    while(used<capacity && r.state==tlsroute::State::More && !io.stopped() && GetTickCount64()<deadline){
-        const int n=recv(client,buffer.get()+used,capacity-used,0);
+    while(used<capacity && r.state==tlsroute::State::More && !ending && GetTickCount64()<deadline){
+        app.ready&=~FD_READ;
+        if(used==buffer.length && !buffer.resize(capacity,used))return;
+        const int n=recv(client,buffer.bytes.get()+used,buffer.length-used,0);
         if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK &&
-           io.wait(client,POLLRDNORM,std::min(deadline,GetTickCount64()+3500)))continue;
+           app.wait(FD_READ,std::min(deadline,GetTickCount64()+3500)))continue;
         if(n<=0)break;
-        r=hello.Feed({buffer.get()+used,static_cast<size_t>(n)});
+        r=hello.Feed({buffer.bytes.get()+used,static_cast<size_t>(n)});
         used+=n;
     }
     if(r.state!=tlsroute::State::Selected){ Count(counters.rejected); return; }
     Net upstream(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));
-    if(upstream.s==INVALID_SOCKET || !io.connectProxy(upstream,r.host) ||
-       !io.exact(upstream,buffer.get(),used,true,GetTickCount64()+3500))return;
+    SocketIo proxy(upstream,cancel,ProxyEvents);
+    if(!connectProxy(proxy,r.host) || !proxy.exact(buffer.bytes.get(),used,true,GetTickCount64()+3500))return;
     Count(counters.upstream);
+    HANDLE events[]={cancel,app.event,proxy.event};
+    Direction request,response;
     bool responded=false;
-    const SOCKET sockets[]={client,upstream.s};
-    automation::Handle a(CreateEventW(nullptr,TRUE,FALSE,nullptr)),b(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    HANDLE events[]={cancel,a.value,b.value};
-    struct Detach {
-        SOCKET client,proxy;
-        ~Detach(){WSAEventSelect(client,nullptr,0); WSAEventSelect(proxy,nullptr,0);}
-    } detach{client,upstream.s};
-    if(!a || !b || WSAEventSelect(client,a.value,FD_READ|FD_CLOSE) ||
-       WSAEventSelect(upstream,b.value,FD_READ|FD_CLOSE))return;
     ULONGLONG drain=0;
-    bool closing[2]{};
     while(!ending){
-        // Drop the bulk buffer once on idle, then wait without a polling timer.
-        DWORD wait=buffer?1000:INFINITE;
-        if(drain){
+        if(!request.pump(app,proxy,buffer,drain) || !response.pump(proxy,app,buffer,drain))return;
+        if(!responded && response.size>0 && !response.queued.bytes){ Count(counters.response); responded=true; }
+        ULONGLONG limit=drain;
+        for(auto stalled : {request.deadline,response.deadline})
+            if(stalled && (!limit || stalled<limit))limit=stalled;
+        DWORD wait=buffer.bytes?1000:INFINITE;
+        if(limit){
             const auto now=GetTickCount64();
-            if(now>=drain)return;
-            wait=static_cast<DWORD>(drain-now);
+            if(now>=limit)return;
+            wait=static_cast<DWORD>(limit-now);
         }
         const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,wait);
-        if(wake==WAIT_TIMEOUT && !drain){buffer.reset();continue;}
+        if(wake==WAIT_TIMEOUT && !limit){buffer.bytes.reset();continue;}
         if(wake!=WAIT_OBJECT_0+1 && wake!=WAIT_OBJECT_0+2)return;
-        if(!buffer)buffer.reset(new(std::nothrow) char[capacity]);
-        if(!buffer)return;
-        // Service both ready directions before waiting again.
-        const DWORD first=wake-WAIT_OBJECT_0-1;
-        for(DWORD i=first;i<2;++i){
-            if(i!=first && WaitForSingleObject(events[i+1],0)!=WAIT_OBJECT_0)continue;
-            WSANETWORKEVENTS state{};
-            if(WSAEnumNetworkEvents(sockets[i],events[i+1],&state))return;
-            // FD_CLOSE is delivered once, possibly several reads before EOF.
-            if(state.lNetworkEvents&FD_CLOSE)closing[i]=true;
-            const int n=recv(sockets[i],buffer.get(),capacity,0);
-            if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK && !closing[i])continue;
-            if(!n){
-                // A clean FIN ends just this direction. Allow a bounded final response.
-                if(drain || shutdown(sockets[1-i],SD_SEND))return;
-                drain=GetTickCount64()+3500;
-                if(WSAEventSelect(sockets[i],nullptr,0) || !ResetEvent(events[i+1]))return;
-                continue;
-            }
-            if(n<0 || !io.exact(sockets[1-i],buffer.get(),n,true,drain?drain:GetTickCount64()+3500))return;
-            if(closing[i] && !SetEvent(events[i+1]))return;
-            if(i && !responded){ Count(counters.response); responded=true; }
-        }
+        // Give the opposite socket first priority next time, without a
+        // second kernel wait on every one-way transfer. Stop always wins.
+        if(wake==WAIT_OBJECT_0+1)std::swap(events[1],events[2]);
+        if(!(events[2]==app.event ? app : proxy).collect())return;
     }
 }
-
 } // namespace route::relay
