@@ -88,8 +88,12 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   // A focus refresh can finish while the user is reading a verified program's details.
   const checkInspectedProgram = useCallback((entries: ListedProgram[]) => {
     setInspectedProgram(previous => {
-      if (!previous?.verification) return previous
+      if (!previous?.verification && !previous?.candidate) return previous
       const row = entries.find(entry => entry.id === previous.id)
+      if (previous.candidate) {
+        if (!row || row.candidate !== previous.candidate || row.status !== previous.status) return null
+        return { ...previous, verification: row.verification, sourceProof: row.sourceProof }
+      }
       return row && row.verification === previous.verification && row.revision === previous.revision &&
         row.path === previous.path && row.status === previous.status && row.display?.version === previous.display?.version
         ? previous : null

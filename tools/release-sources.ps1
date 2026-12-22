@@ -25,6 +25,7 @@ $files = @(
     'tools/msvc-env.cmd'
     'tools/release-sources.ps1'
     'tools/sync-verified-programs.ps1'
+    'tools/chatroute-build.cpp'
     'tools/verify-launcher.ps1'
     # Optional companion sources only. The SDK and locally built package stay outside releases.
     'extensions/chatroute/build.ps1'
@@ -161,8 +162,12 @@ $files = @(
     'src/SetupResources.h'
     'src/SetupResources.rc'
     'src/SetupUiCapabilities.json'
+    'src/GitHubSources.h'
+    'src/GitHubRelease.h'
+    'src/GitHubTransport.h'
     'src/VerifiedPrograms.h'
     'src/VerifiedPrograms.json'
+    'src/VerifiedSources.json'
     'src/SetupUiServices.cpp'
     'src/SetupUiServices.h'
     'src/StartupApps.cpp'
@@ -290,6 +295,7 @@ $files = @(
     'tests/ui-response-checks.js'
     'tests/ui-responsive-checks.js'
     'tests/ui-stage1-tests.ps1'
+    'tests/github-program-tests.h'
     'tests/verified-catalog-tests.ps1'
     'tests/webview-download-tests.ps1'
 )

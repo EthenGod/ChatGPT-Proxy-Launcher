@@ -34,7 +34,7 @@ function ProgramIcon({ program }: { program: ListedProgram }) {
 type StatusProps = { status: ListedProgram['status']; t: Translate }
 function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) {
   const adapted = isAdapted(program.status)
-  const level = !adapted ? 'unadapted' : program.verification ? 'verified' : 'adapted'
+  const level = !adapted ? 'unadapted' : !program.verification ? 'adapted' : program.sourceProof ? 'source' : 'verified'
   return <span className="program-badge" data-level={level}>
     {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
     <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
@@ -100,7 +100,9 @@ export function ProgramDetails({ program, t, service, onChanged }: { program: Li
     setOpening(true)
     setMessage('')
     try {
-      await service.openProgramLink(program.id, field, url, !!program.verification)
+      if (program.sourceProof && program.candidate) {
+        await service.openProgramLink(program.id, field, url, true, { candidate: program.candidate, sourceProof: program.sourceProof })
+      } else await service.openProgramLink(program.id, field, url, !!program.verification)
     } catch (cause) {
       if (program.verification && nativeIssue(cause).nativeError === 1237) onChanged()
       else setMessage(t('ui.programs.linkfailed'))
@@ -114,12 +116,14 @@ export function ProgramDetails({ program, t, service, onChanged }: { program: Li
       {display.developer && <div><dt>{t('ui.programs.developer')}</dt><dd dir="auto">{display.developer}</dd></div>}
       <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
     </dl>}
+    {program.sourceProof && <p className="program-description" ref={observeTextReflow}>{t('ui.programs.sourcenote')}</p>}
     <dl className="program-properties">
       {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
         const url = field === 'verification' ? program.verification : display?.[field]
         return url && <div key={field}><dt>
           <Button className="text-button program-link" disabled={opening} aria-describedby={field} onClick={() => void visit(field, url)}>
-            {t(field === 'verification' ? 'ui.programs.verification' : field === 'projectUrl' ? 'ui.programs.project' : 'ui.programs.issues')}<ArrowUpRight size={14} aria-hidden="true" />
+            {t(field === 'verification' ? (program.sourceProof ? 'ui.programs.release' : 'ui.programs.verification')
+              : field === 'projectUrl' ? 'ui.programs.project' : 'ui.programs.issues')}<ArrowUpRight size={14} aria-hidden="true" />
           </Button></dt><dd id={field} dir="ltr" ref={observeTextReflow}>{url}</dd></div>
       })}
       {display && <div><dt>{t('ui.programs.id')}</dt><dd dir="ltr">{program.id}</dd></div>}
@@ -147,10 +151,34 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
   const focusSwitch = useRef<string | null>(null)
+  // The native verifier admits one background request. Keep only the newest refresh waiting behind it.
+  const checks = useRef<{ busy: boolean; next?: () => void }>({ busy: false })
   useEffect(() => {
     if (!active) return
     let current = true
     setPending(true)
+    let expiry: number | undefined
+    const queue = checks.current
+    async function checkSources(result: ProgramList) {
+      if (!service.verifySource) return
+      let entries = result.entries
+      for (const row of result.entries) {
+        if (!current) return
+        if (!row.candidate || row.verification) continue
+        const match = await service.verifySource(row.id, row.candidate).catch(() => undefined)
+        if (!current || !match) continue
+        entries = entries.map(item => item.id === row.id ? { ...item, ...match } : item)
+        setList({ ...result, entries })
+        onRefresh(entries)
+        // Never poll. After expiry the user can explicitly refresh to obtain fresh evidence.
+        expiry ??= window.setTimeout(() => {
+          if (!current) return
+          current = false
+          setList(result)
+          onRefresh(result.entries)
+        }, 5 * 60_000)
+      }
+    }
     void service.listPrograms().then(result => {
       if (!current) return
       if (results.current) previousLayout.current = captureListChange(results.current, result.entries, lastRevision.current !== revision)
@@ -158,12 +186,27 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       setList(result)
       setIssue(null)
       onRefresh(result.entries)
+      if (result.incomplete || !service.verifySource || !result.entries.some(row => row.candidate)) return
+      const run = () => {
+        queue.busy = true
+        queue.next = undefined
+        void checkSources(result).finally(() => {
+          queue.busy = false
+          queue.next?.()
+        })
+      }
+      if (queue.busy) queue.next = run
+      else run()
     }).catch(cause => {
       if (!current) return
       setIssue(nativeIssue(cause))
       onRefresh([])
     }).finally(() => { if (current) setPending(false) })
-    return () => { current = false }
+    return () => {
+      current = false
+      queue.next = undefined
+      window.clearTimeout(expiry)
+    }
   }, [service, active, revision, request, onRefresh])
   useEffect(() => {
     if (!active || locked || pending) return
@@ -198,7 +241,10 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       if (!program.display && !(issue && program.verification)) return program
       const row = { ...program }
       // A failed refresh may keep the previous rows, but cannot confirm their files.
-      if (issue) delete row.verification
+      if (issue) {
+        delete row.verification
+        delete row.sourceProof
+      }
       if (program.display) {
         const translated = program.display.translations?.[language]
         row.name = translated?.displayName ?? program.display.displayName ?? program.name

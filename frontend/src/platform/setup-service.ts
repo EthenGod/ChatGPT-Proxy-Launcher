@@ -50,9 +50,11 @@ export function parseProgramList(value: unknown): ProgramList {
     const verification = isAdapted(row.status)
       && typeof row.verification === 'string' && /^https:\/\/github\.com\/EthenGod\/ChatGPT-Launcher-Verified-Programs\/blob\/[a-f0-9]{40}\/catalog\.json$/.test(row.verification)
       ? row.verification : undefined
+    const candidate = isAdapted(row.status) && !verification && typeof row.candidate === 'string' && /^[a-f0-9]{64}$/.test(row.candidate)
+      ? row.candidate : undefined
     const revision = typeof row.revision === 'string' && /^(?:reg:[0-9a-f]{64}|(?:on|off):\d{1,20}:\d{1,20}:\d{1,20})$/.test(row.revision) ? row.revision : undefined
     return { id: row.id, name: row.name, path: row.path, arguments: row.arguments, status: row.status as ListedProgram['status'],
-      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }), ...(verification && { verification }) }
+      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }), ...(verification && { verification }), ...(candidate && { candidate }) }
   })
   return { entries, incomplete: list.incomplete }
 }
@@ -67,7 +69,7 @@ export function parseSaveResult(value: unknown): SaveResult {
   return { ...(value as SaveResult), options: result.options === null ? null : parseOptions(result.options) }
 }
 
-/** One FIFO for all native work, including preferences. No polling or browser storage. */
+/** Serialize setup actions. Read-only source checks have a separate, bounded worker. */
 export function createSetupService(): DesktopSetupService {
   let tail = Promise.resolve()
   const call = <T,>(command: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> => {
@@ -95,7 +97,14 @@ export function createSetupService(): DesktopSetupService {
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     setProgramEnabled: (key, revision, enabled) => call<void>('set_program_enabled', { key, revision, enabled }),
-    openProgramLink: (id, field, url, requireVerified) => call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified }),
+    verifySource: async (id, candidate) => {
+      const { verification, sourceProof } = nativeRecord(await invoke('verify_program_source', { id, candidate }))
+      if (typeof sourceProof === 'string' && /^[0-9a-f]{64}$/.test(sourceProof) && typeof verification === 'string'
+        && /^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+\/releases\/tag\/[a-zA-Z0-9_.-]+$/.test(verification)
+        && !verification.includes('..')) return { verification, sourceProof }
+    },
+    openProgramLink: (id, field, url, requireVerified, proof) =>
+      call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified, ...(proof && { proof }) }),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }

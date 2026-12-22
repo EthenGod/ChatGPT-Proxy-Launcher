@@ -9,7 +9,7 @@ using automation::Json;
 using automation::Handle;
 using automation::Invalid;
 constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
-constexpr wchar_t Version[] = L"0.3.0";
+constexpr wchar_t Version[] = L"0.4.0";
 
 inline std::wstring Env(PCWSTR key) {
     DWORD n = GetEnvironmentVariableW(key, nullptr, 0);

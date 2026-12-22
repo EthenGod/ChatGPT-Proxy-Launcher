@@ -7,7 +7,7 @@
 #include "AppVersion.h"
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
-#include "VerifiedPrograms.h"
+#include "GitHubTransport.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
@@ -88,6 +88,12 @@ Json Program(const std::wstring& path) {
     result[L"arguments"] = Json(link.arguments);
     return result;
 }
+namespace github = setup::programs::github;
+struct SourceCheck {
+    const std::wstring& expected;
+    std::wstring version;
+    const github::Release* release = nullptr;
+};
 struct ProgramList {
     Json entries = Json::Array();
     std::vector<setup::ui::ProgramIconSource> icons;
@@ -95,11 +101,12 @@ struct ProgramList {
     bool incomplete = false;
     void Add(const std::wstring& id, const std::wstring& name, const std::wstring& path,
         const std::wstring& arguments, PCWSTR status, setup::ui::ProgramIconSource icon = {},
-        std::wstring revision = {}, const std::wstring& verification = {}) {
+        std::wstring revision = {}, const std::wstring& verification = {}, const std::wstring& candidate = {}) {
         auto row = Json::Object();
         row[L"id"] = Json(id); row[L"name"] = Json(name); row[L"path"] = Json(path);
         row[L"arguments"] = Json(arguments); row[L"status"] = Json(status);
         if (!verification.empty()) row[L"verification"] = Json(verification);
+        if (!candidate.empty()) row[L"candidate"] = Json(candidate);
         if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
         const auto size = automation::WriteJson(row).size() + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
@@ -110,7 +117,7 @@ struct ProgramList {
 };
 void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets,
     const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog(),
-    std::wstring_view selected = {}) {
+    std::wstring_view selected = {}, const github::Rules& rules = github::EmbeddedRules(), SourceCheck* check = nullptr) {
     bool dispatchable = true;
     try { chain::ReadPolicy(root); }
     catch (const automation::Invalid&) { dispatchable = false; }
@@ -122,6 +129,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     };
     chain::ManifestSnapshots snapshots;
     for (const auto& item : catalog.programs)
+        if (selected.empty() || selected == item.first) snapshots.try_emplace(item.first);
+    if (!catalog.url.empty()) for (const auto& item : rules)
         if (selected.empty() || selected == item.first) snapshots.try_emplace(item.first);
     if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots)) dispatchable = false;
     if (!dispatchable) list.incomplete = true;
@@ -181,21 +190,69 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         std::string labels;
         auto display = chain::display::Read(entry, isolatedRoot, source.shortcut, snapshot ? &labels : nullptr);
         source.builtin = display.Has(L"icon");
-        std::wstring verification;
+        std::wstring verification, key;
         if (snapshot && (dispatchable || !entry.enabled)) {
-            const auto& versions = catalog.programs.at(record.id);
-            const auto build = versions.find(entry.version);
-            if (build != versions.end() && setup::programs::MatchesBuild(build->second, entry,
-                record.json.At(L"overrides"), std::move(*snapshot), labels, isolatedRoot)) verification = catalog.url;
+            const auto versions = catalog.programs.find(record.id);
+            const auto rule = rules.find(record.id);
+            if (versions != catalog.programs.end() && versions->second.count(entry.version)) {
+                if (setup::programs::MatchesBuild(versions->second.at(entry.version), entry,
+                    record.json.At(L"overrides"), std::move(*snapshot), labels, isolatedRoot)) verification = catalog.url;
+            } else if (rule != rules.end()) {
+                key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels);
+                if (check && key == check->expected) {
+                    check->version = entry.version;
+                    if (check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
+                        *snapshot,labels,isolatedRoot)) verification = check->release->url;
+                }
+            }
         }
         const auto index = list.entries.array.size();
         list.Add(record.id, entry.name, entry.target, arguments, status, std::move(source),
-            setup::programs::RegistrationRevision(record.json), verification);
+            setup::programs::RegistrationRevision(record.json), verification, key);
         if (index < list.entries.array.size()) list.entries.array[index][L"display"] = std::move(display);
     }
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
+// No network on list, launch or toggle. A background request can only recheck an existing eligible row.
+template<class Get, class Save>
+Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
+    const github::Rules& rules, const std::wstring& id, const std::wstring& candidate, Get& get, Save save) {
+    const auto rule = rules.find(id);
+    github::Check(rule != rules.end() && setup::programs::Hex(candidate,64));
+    SourceCheck check{candidate, {}};
+    const auto read = [&] {
+        ProgramList list;
+        std::vector<std::wstring> targets;
+        ListRegistered(root,list,targets,isolatedRoot,catalog,id,rules,&check);
+        github::Check(!list.incomplete && list.entries.array.size() == 1);
+        auto row = std::move(list.entries.array.front());
+        github::Check(row.At(L"candidate").String() == candidate);
+        return row;
+    };
+    read();
+    const auto release = github::Inspect(rule->second, check.version, get);
+    check.release = &release;
+    auto row = read();
+    github::Check(row.At(L"verification").String() == release.url);
+    row[L"sourceProof"] = Json(release.Proof());
+    save(id, release.history);
+    return row;
+}
+
+Json OnlineRow(const setup::Paths& paths, const Json& request, bool isolated) {
+    if (isolated) return Json::Object();
+    try {
+        const auto& id = request.At(L"id").String(128);
+        const auto& rules = github::EmbeddedRules();
+        github::Check(rules.count(id) != 0);
+        github::Transport get;
+        return VerifySource(paths.defaultDirectory,L"",setup::programs::EmbeddedCatalog(),rules,id,
+            request.At(L"candidate").String(64),get,github::Remember);
+    } catch (const automation::Invalid&) { return Json::Object(); }
+    catch (const automation::IoError&) { return Json::Object(); }
+}
+
 void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list,
     bool enabled) {
     automation::CheckPlainPath(folder);
@@ -452,7 +509,7 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             *commit = 1;
             return ERROR_SUCCESS;
         } else if (action == SETUP_OPEN_PROGRAM_LINK) {
-            request.Fields({L"id", L"field", L"url", L"requireVerified"});
+            request.Fields({L"id", L"field", L"url", L"requireVerified", L"candidate", L"sourceProof"});
             const auto& id = request.At(L"id").String(128);
             const auto& field = request.At(L"field").String(16);
             const auto& url = request.At(L"url").String(chain::display::MaxUrl);
@@ -460,13 +517,20 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             const bool requireVerified = verification || (request.Has(L"requireVerified") && request.At(L"requireVerified").Bool());
             if (!chain::ValidId(id) || (!verification && field != L"projectUrl" && field != L"issuesUrl") ||
                 !chain::display::WebLink(url)) return ERROR_INVALID_PARAMETER;
-            if (verification && url != setup::programs::EmbeddedCatalog().url) return ERROR_RETRY;
             // Never use a free-form browser command. Recheck the exact URL the user saw.
             ProgramList list;
-            const setup::programs::Catalog emptyCatalog;
-            std::vector<std::wstring> targets;
-            ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"",
-                requireVerified ? setup::programs::EmbeddedCatalog() : emptyCatalog, id);
+            if (request.Has(L"candidate") || request.Has(L"sourceProof")) {
+                auto row = OnlineRow(paths, request, isolated);
+                if (!requireVerified || !row.Has(L"sourceProof") || !request.Has(L"sourceProof") ||
+                    row.At(L"sourceProof").String() != request.At(L"sourceProof").String(64)) return ERROR_RETRY;
+                list.entries.array.push_back(std::move(row));
+            } else {
+                if (verification && url != setup::programs::EmbeddedCatalog().url) return ERROR_RETRY;
+                const setup::programs::Catalog emptyCatalog;
+                std::vector<std::wstring> targets;
+                ListRegistered(paths.defaultDirectory, list, targets, isolated ? automation::ParentPath(paths.defaultDirectory) : L"",
+                    requireVerified ? setup::programs::EmbeddedCatalog() : emptyCatalog, id);
+            }
             const auto match = std::find_if(list.entries.array.begin(), list.entries.array.end(), [&](const Json& row) {
                 if (row.At(L"id").String() != id || (requireVerified && !row.Has(L"verification"))) return false;
                 if (verification) return row.At(L"verification").String() == url;
@@ -477,8 +541,17 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             if (!isolated && reinterpret_cast<INT_PTR>(ShellExecuteW(reinterpret_cast<HWND>(owner), L"open", url.c_str(),
                 nullptr, nullptr, SW_SHOWNORMAL)) <= 32) return ERROR_OPEN_FAILED;
         } else if (action == SETUP_LIST_PROGRAMS) {
-            request.Fields({});
-            response = Programs(paths, isolated);
+            if (request.Has(L"candidate")) {
+                request.Fields({L"id", L"candidate"});
+                const auto row = OnlineRow(paths, request, isolated);
+                if (row.Has(L"sourceProof")) {
+                    response[L"sourceProof"] = row.At(L"sourceProof");
+                    response[L"verification"] = row.At(L"verification");
+                }
+            } else {
+                request.Fields({});
+                response = Programs(paths, isolated);
+            }
         } else if (action == SETUP_DIRECTORY || action == SETUP_ADD_PROGRAM) {
             const bool program = action == SETUP_ADD_PROGRAM;
             request.Fields({L"initial", L"testSelection"});

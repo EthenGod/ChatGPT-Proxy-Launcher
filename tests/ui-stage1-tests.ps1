@@ -121,6 +121,9 @@ foreach ($exe in @($production, $desktop)) {
     $catalog = [SetupPeResource]::Read($exe, 109, 10)
     $snapshot = [IO.File]::ReadAllBytes((Join-Path $ProjectRoot 'src\VerifiedPrograms.json'))
     Require ([Convert]::ToBase64String($catalog) -ceq [Convert]::ToBase64String($snapshot)) 'Verified catalog resource mismatch'
+    $rules = [SetupPeResource]::Read($exe, 110, 10)
+    $sources = [IO.File]::ReadAllBytes((Join-Path $ProjectRoot 'src\VerifiedSources.json'))
+    Require ([Convert]::ToBase64String($rules) -ceq [Convert]::ToBase64String($sources)) 'Verified sources resource mismatch'
     $bundled = $exe -eq $production -and $env:CHATGPT_CHATROUTE_PACKAGE
     if (!$bundled) {
         $last = if ($exe -eq $desktop) { 106 } else { 108 }

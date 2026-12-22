@@ -1044,6 +1044,58 @@ describe('settings prototype behavior', () => {
     await user.click(screen.getByRole('button', { name: '高级设置' }))
     await waitFor(() => expect(document.querySelector('.tooltip-popup')).toBeNull())
   })
+  it('coalesces overlapping source checks and ignores the stale response', async () => {
+    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
+    let finish!: (result: typeof proof) => void
+    const first = new Promise<typeof proof>(resolve => { finish = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySource: vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined),
+    })
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const program = service.programs.find(p => p.name === 'ChatRoute')!
+    delete program.verification
+    program.candidate = 'b'.repeat(64)
+    mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await waitFor(() => expect(service.verifySource).toHaveBeenCalledTimes(1))
+    for (const count of [2, 3]) {
+      program.candidate = String(count).repeat(64)
+      fireEvent.focus(window)
+      await waitFor(() => expect(service.calls.list).toBe(count))
+      await waitFor(() => expect(row.closest('.program-results')).toHaveAttribute('aria-busy', 'false'))
+    }
+    expect(service.verifySource).toHaveBeenCalledTimes(1)
+    await act(async () => { finish(proof); await first })
+    expect(service.verifySource).toHaveBeenCalledTimes(2)
+    expect(service.verifySource).toHaveBeenLastCalledWith(program.id, '3'.repeat(64))
+    expect(row).not.toHaveTextContent('发布来源匹配')
+    expect(row).toHaveTextContent('已适配')
+  })
+  it('shows a separate asynchronous release match and withdraws it on refresh', async () => {
+    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      openProgramLink: vi.fn(), verifySource: vi.fn().mockResolvedValueOnce(proof).mockRejectedValue(new Error('offline')),
+    })
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const program = service.programs.find(p => p.name === 'ChatRoute')!
+    delete program.verification
+    program.candidate = 'b'.repeat(64)
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await within(row).findByText('发布来源匹配')
+    expect(row).not.toHaveTextContent('已验证')
+    expect(service.verifySource).toHaveBeenCalledWith(program.id, program.candidate)
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText(/逐版人工审核/)).toBeVisible()
+    await user.click(dialog.getByRole('button', { name: '查看发布' }))
+    expect(service.openProgramLink).toHaveBeenCalledWith(program.id, 'verification', proof.verification, true,
+      { candidate: program.candidate, sourceProof: proof.sourceProof })
+    fireEvent.focus(window)
+    await waitFor(() => expect(service.verifySource).toHaveBeenCalledTimes(2))
+    expect(dialog.queryByText('发布来源匹配')).toBeNull()
+    expect(row).toHaveTextContent('已适配')
+  })
   it('keeps verification separate from enabled state and drops stale proof on a failed refresh', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), { openProgramLink: vi.fn() })
     await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })

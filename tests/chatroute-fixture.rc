@@ -2,3 +2,4 @@
 107 RCDATA "extensions\\chatroute\\companion.json"
 108 RCDATA "extensions\\chatroute\\companion.ui.json"
 109 RCDATA "src\\VerifiedPrograms.json"
+110 RCDATA "src\\VerifiedSources.json"

@@ -12,15 +12,21 @@ fn main() {
     let root = manifest.parent().unwrap().parent().unwrap();
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let catalog_path = root.join("src/VerifiedPrograms.json");
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(fs::read(&catalog_path).unwrap()) {
-        write!(digest, "{byte:02x}").unwrap();
+    let source_path = root.join("src/VerifiedSources.json");
+    for (path, field) in [
+        (&catalog_path, "SnapshotSha256"),
+        (&source_path, "SourceSnapshotSha256"),
+    ] {
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(fs::read(path).unwrap()) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        let pin = format!("inline constexpr wchar_t {field}[] = L\"{digest}\";");
+        assert!(
+            include_str!("../../src/VerifiedPrograms.h").contains(&pin),
+            "Unapproved verification catalog. Check the reviewed commit and digest."
+        );
     }
-    let pin = format!("inline constexpr wchar_t SnapshotSha256[] = L\"{digest}\";");
-    assert!(
-        include_str!("../../src/VerifiedPrograms.h").contains(&pin),
-        "Unapproved verification catalog. Check the reviewed commit and digest."
-    );
     let version_header = fs::read_to_string(root.join("src/AppVersion.h")).unwrap();
     assert!(
         version_header.contains(&format!("#define APP_RELEASE_VERSION \"{version}\"")),
@@ -104,6 +110,7 @@ fn main() {
         "dwmapi",
         "iphlpapi",
         "ws2_32",
+        "winhttp",
         "runtimeobject",
     ] {
         println!("cargo:rustc-link-lib={library}");
@@ -150,6 +157,7 @@ fn main() {
         route_rc.push_str(&format!("\n{id} RCDATA \"{file}\""));
     };
     resource(109, catalog_path);
+    resource(110, source_path);
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
@@ -160,6 +168,16 @@ fn main() {
     if let Some(dir) = package {
         let dir = PathBuf::from(dir);
         assert!(dir.is_absolute(), "Expected an absolute package directory");
+        let package_manifest = dir.join("companion.json");
+        println!("cargo:rerun-if-changed={}", package_manifest.display());
+        let supplied: serde_json::Value =
+            serde_json::from_slice(&fs::read(package_manifest).unwrap()).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../extensions/chatroute/companion.json"))
+                .unwrap();
+        for field in ["id", "version", "entry"] {
+            assert_eq!(supplied[field], expected[field], "Wrong ChatRoute package");
+        }
         resource(104, dir.join("ChatRoute.exe"));
         resource(105, dir.join("sdk/WinDivert.dll"));
         resource(106, dir.join("sdk/LICENSE"));
@@ -190,6 +208,7 @@ fn main() {
                 "choose_setup_directory",
                 "add_setup_program",
                 "list_setup_programs",
+                "verify_program_source",
                 "open_program_link",
                 "set_program_enabled",
                 "configure_chatroute",

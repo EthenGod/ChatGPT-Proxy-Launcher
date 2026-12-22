@@ -160,6 +160,35 @@ async fn list_setup_programs(
     action(&state, Action::ListPrograms, serde_json::json!({}), 0).await
 }
 #[tauri::command]
+async fn verify_program_source(
+    id: String,
+    candidate: String,
+) -> Result<serde_json::Value, BridgeError> {
+    // No UI handles or setup writes. Never queue network work ahead of a save or a close.
+    static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if cfg!(any(
+        feature = "test-harness",
+        feature = "ui-prototype",
+        feature = "program-sample"
+    )) {
+        return Err(BridgeError::native(ERROR_ACCESS_DENIED));
+    }
+    tokio::task::spawn_blocking(move || {
+        let Ok(_guard) = CHECK.try_lock() else {
+            return Ok(serde_json::json!({}));
+        };
+        bridge::action(
+            Action::ListPrograms,
+            &serde_json::json!({"id":id,"candidate":candidate}),
+            None,
+            0,
+        )
+        .1
+    })
+    .await
+    .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?
+}
+#[tauri::command]
 async fn set_program_enabled(
     state: tauri::State<'_, NativeState>,
     key: String,
@@ -175,6 +204,12 @@ async fn set_program_enabled(
     .await?;
     Ok(())
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceProof {
+    candidate: String,
+    source_proof: String,
+}
 #[tauri::command]
 async fn open_program_link(
     state: tauri::State<'_, NativeState>,
@@ -183,14 +218,16 @@ async fn open_program_link(
     field: String,
     url: String,
     require_verified: bool,
+    proof: Option<SourceProof>,
 ) -> Result<(), BridgeError> {
-    let _: serde_json::Value = action(
-        &state,
-        Action::OpenProgramLink,
-        serde_json::json!({"id":id,"field":field,"url":url,"requireVerified":require_verified}),
-        owner(&window)?,
-    )
-    .await?;
+    let mut request =
+        serde_json::json!({"id":id,"field":field,"url":url,"requireVerified":require_verified});
+    if let Some(proof) = proof {
+        request["candidate"] = proof.candidate.into();
+        request["sourceProof"] = proof.source_proof.into();
+    }
+    let _: serde_json::Value =
+        action(&state, Action::OpenProgramLink, request, owner(&window)?).await?;
     Ok(())
 }
 #[tauri::command]
@@ -443,6 +480,7 @@ fn main() {
             choose_setup_directory,
             add_setup_program,
             list_setup_programs,
+            verify_program_source,
             open_program_link,
             set_program_enabled,
             configure_chatroute,

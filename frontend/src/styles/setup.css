@@ -253,7 +253,7 @@ button svg { flex-shrink: 0; }
 .program-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; }
 .program-badge, .program-state { display: inline-flex; flex: none; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; line-height: 18px; }
 .program-badge { padding: 1px 6px; border-radius: var(--radius-small); background: var(--gray-4); color: var(--gray-11); }
-.program-badge[data-level="adapted"] { background: var(--blue-3); color: var(--blue-11); }
+.program-badge[data-level="adapted"], .program-badge[data-level="source"] { background: var(--blue-3); color: var(--blue-11); }
 .program-badge[data-level="verified"] { background: var(--green-3); color: var(--green-11); }
 .program-state, .program-chevron { color: var(--gray-11); }
 .program-state[data-warning], .program-message > svg { color: var(--amber-11); }

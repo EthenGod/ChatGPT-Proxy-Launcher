@@ -20,10 +20,9 @@ inline bool Available(bool isolated) {
     return isolated || FindResourceW(nullptr, MAKEINTRESOURCEW(104), RT_RCDATA) != nullptr;
 }
 
-inline std::string Asset(WORD id, bool isolated) {
+inline std::string Asset(WORD id, bool isolated, HMODULE module = GetModuleHandleW(nullptr)) {
     // Isolated roots may exercise registration but never receive a working worker or DLL.
     if (isolated && id != 107 && id != 108) return "isolated ChatRoute fixture";
-    const auto module = GetModuleHandleW(nullptr);
     const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
     if (!resource) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
     const auto size = SizeofResource(module, resource);

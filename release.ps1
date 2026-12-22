@@ -34,6 +34,13 @@ foreach ($name in $sourceNames) {
 
 Push-Location $projectRoot
 try {
+    $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
+    if ($hasRoute -and !$TestPackage) {
+        $commit = git rev-parse --verify HEAD
+        if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
+        $changes = git status --porcelain --untracked-files=normal
+        if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging ChatRoute.' }
+    }
     & $env:ComSpec /d /c tests\analyze.cmd
     if ($LASTEXITCODE -ne 0) { throw ('Static analysis failed with exit code ' + $LASTEXITCODE + '. No release files updated.') }
     & $env:ComSpec /d /c tests\test-build.cmd
@@ -68,6 +75,42 @@ try {
     }
 
     $uploads = @('ChatGPTLauncherSetup.exe', 'ChatGPTProxyLauncher.exe', 'ChatGPTLauncher-source.zip')
+    $attachment = 'chatroute.build.json'
+    $mode = 'absent'
+    $sourceCommit = '0' * 40
+    if ($hasRoute) {
+        $mode = 'embedded'
+        if (!$TestPackage) {
+            $sourceCommit = $commit
+            $head = git rev-parse --verify HEAD
+            if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
+            $tag = git tag --list "v$releaseVersion"
+            if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
+            if ($tag) {
+                $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
+                if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
+            }
+        }
+    } elseif (!$TestPackage -and (Test-Path -LiteralPath (Join-Path $releaseDir $attachment))) {
+        throw 'Existing release has a ChatRoute build manifest. Check the package selection.'
+    }
+    & (Join-Path $projectRoot 'work\chatroute-build.exe') (Join-Path $stage $binaryNames[0]) "v$releaseVersion" $sourceCommit (Join-Path $stage $attachment) $mode
+    if ($LASTEXITCODE) { throw "Embedded ChatRoute verification failed ($LASTEXITCODE)." }
+    if ($hasRoute) {
+        $uploads += $attachment
+        if (!$TestPackage) {
+            $current = Get-Content -LiteralPath (Join-Path $stage $attachment) -Raw | ConvertFrom-Json
+            foreach ($old in Get-ChildItem -Path (Join-Path $projectRoot 'Releases\v*\chatroute.build.json') -File -ErrorAction SilentlyContinue) {
+                $prior = Get-Content -LiteralPath $old.FullName -Raw | ConvertFrom-Json
+                if ($prior.version -cne $current.version) { continue }
+                foreach ($key in @('id','entry','entrySha256','manifestSha256','displaySha256','files')) {
+                    if (($prior.$key | ConvertTo-Json -Compress) -cne ($current.$key | ConvertTo-Json -Compress)) {
+                        throw 'ChatRoute bytes changed. Increase the component version.'
+                    }
+                }
+            }
+        }
+    }
     $checksums = foreach ($name in $uploads) { (Get-Sha256 (Join-Path $stage $name)) + '  ' + $name }
     [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
     & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes
