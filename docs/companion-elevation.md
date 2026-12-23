@@ -47,7 +47,9 @@ $request = (Resolve-Path '.\docs\examples\chatroute-elevation-v1.json').Path
 & .\work\check-companion-elevation.exe $request 'D:\Review\chatroute.build.json' 'D:\Review\package'
 ```
 
-构建清单采用 [ChatRoute 发布清单](chatroute.md#随配置器发布)的字段。对于 WinDivert 操作，程序包包含 `companion.json`、`companion.ui.json`、原生 EXE、`sdk/WinDivert.dll` 和申请中另列的专用工作程序（如有）。额外工作程序的文件名和摘要写入构建清单的 `files`。检查清单声明的文件，不自动枚举其余内容。审核人还须检查实际加载的全部代码和 DLL 搜索路径。
+构建清单采用 [ChatRoute 发布清单](chatroute.md#随配置器发布)的字段。申请文件和构建清单放在程序包外。WinDivert 程序包的根目录只允许 `companion.json`、`companion.ui.json`、原生 EXE、申请中另列的专用工作程序（如有）和 `sdk` 目录。额外工作程序的文件名和摘要写入构建清单的 `files`。
+
+`sdk` 内只允许 `WinDivert.dll` 和可选的 `LICENSE`。预审发现额外文件、子目录或重解析点时拒绝受理。启动清单只读取一次，摘要和入口验证使用同一份内容。审核人还须检查实际加载的全部代码和 DLL 搜索路径。
 
 - `0` 表示材料匹配，输出 `REVIEW REQUIRED` 和申请原始字节的 SHA-256。必须继续人工审核。工具不验证远端身份、程序行为、签名、安装目录权限或用户同意。
 - `1` 表示材料不符或无法检查。按错误原因补正。禁止用待验包重新生成预期摘要来消除错误。

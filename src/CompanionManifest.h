@@ -33,6 +33,8 @@ std::wstring Join(const std::wstring& directory, const std::wstring& leaf);
 bool ValidId(const std::wstring& id);
 int CompareVersion(const std::wstring& left, const std::wstring& right);
 Entry ReadManifest(const std::wstring& file, const Json& overrides = Json::Object(), ManifestPathFilter canRead = nullptr, Json* snapshot = nullptr);
+// Validate a single already-read snapshot, resolving relative entries against its absolute file path.
+Entry ParseManifest(std::wstring absoluteFile, const Json& manifest, const Json& overrides, ManifestPathFilter canRead);
 void ValidateOverrides(const Json& overrides);
 // Disabled registrations remain manageable even when their package is unavailable.
 Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead = nullptr, Json* snapshot = nullptr);

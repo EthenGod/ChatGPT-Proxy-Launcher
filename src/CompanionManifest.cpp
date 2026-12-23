@@ -95,15 +95,21 @@ Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, 
     if (entry.id != id) throw Invalid("manifest-id-changed");
     return entry;
 }
+// Only the manifest and explicit host can select a drive.
+static std::wstring ManifestPath(const std::wstring& path, ManifestPathFilter canRead) {
+    auto full = automation::FullPath(path);
+    if (canRead && !canRead(full)) throw Invalid("manifest-drive-unavailable");
+    return full;
+}
 Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
-    // Relative entries stay inside the package. Only the manifest and explicit host can select a drive.
-    const auto absolutePath = [canRead](const std::wstring& path) {
-        auto full = automation::FullPath(path);
-        if (canRead && !canRead(full)) throw Invalid("manifest-drive-unavailable");
-        return full;
-    };
-    Entry e; e.manifestPath = absolutePath(file);
-    auto j = automation::ParseJson(automation::ReadBytes(e.manifestPath));
+    auto path = ManifestPath(file, canRead);
+    auto manifest = automation::ParseJson(automation::ReadBytes(path));
+    auto entry = ParseManifest(std::move(path), manifest, overrides, canRead);
+    if (snapshot) *snapshot = std::move(manifest);
+    return entry;
+}
+Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
+    Entry e; e.manifestPath = std::move(absoluteFile);
     j.Fields({L"schemaVersion", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
     if (j.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
     e.id = j.At(L"id").String(128); if (!ValidId(e.id)) throw Invalid("invalid-id");
@@ -145,7 +151,7 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
     }
     if (entry.Has(L"hostPath")) {
         if (e.kind == companions::Kind::Exe || e.kind == companions::Kind::Batch) throw Invalid("unexpected-host-path");
-        e.host = absolutePath(entry.At(L"hostPath").String()); automation::CheckPlainPath(e.host);
+        e.host = ManifestPath(entry.At(L"hostPath").String(), canRead); automation::CheckPlainPath(e.host);
         if (companions::FileKind(e.host.c_str()) != companions::Kind::Exe || !companions::HostFile(e.host)) throw Invalid("runtime-missing");
     }
     if (j.Has(L"dependsOn")) {
@@ -178,7 +184,6 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
     if (j.Has(L"config")) e.config = j.At(L"config");
     ApplyOverrides(e, overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
-    if (snapshot) *snapshot = std::move(j);
     return e;
 }
 std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots) {

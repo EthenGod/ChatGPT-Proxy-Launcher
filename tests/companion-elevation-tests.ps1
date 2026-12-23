@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $root = Split-Path $PSScriptRoot
 $tool = Join-Path $root 'work\check-companion-elevation.exe'
-$folder = Join-Path $root ('work\review case ' + [Guid]::NewGuid().ToString('N'))
+$review = Join-Path $root ('work\review case ' + [Guid]::NewGuid().ToString('N'))
+$folder = Join-Path $review 'package'
 $null = [IO.Directory]::CreateDirectory((Join-Path $folder 'sdk'))
 $utf8 = [Text.UTF8Encoding]::new($false)
 function Write-ReviewFile([string]$Name, [string]$Value) {
@@ -15,10 +16,11 @@ function Get-ReviewHash([string]$Name) {
 }
 function Test-ReviewResult([string]$Expected, [string]$Raw = '') {
     if (!$Raw) { $Raw = ConvertTo-Json $request -Depth 8 -Compress }
-    Write-ReviewFile 'request.json' $Raw
-    $line = & $tool (Join-Path $folder 'request.json') (Join-Path $folder 'build.json') $folder
+    $application = Join-Path $review 'request.json'
+    [IO.File]::WriteAllText($application, $Raw, $utf8)
+    $line = & $tool $application (Join-Path $review 'build.json') $folder
     if ($Expected -eq 'pending') {
-        if ($LASTEXITCODE -ne 0 -or $line -cne "REVIEW REQUIRED. No permission granted. requestSha256=$(Get-ReviewHash 'request.json')") {
+        if ($LASTEXITCODE -ne 0 -or $line -cne "REVIEW REQUIRED. No permission granted. requestSha256=$((Get-FileHash -LiteralPath $application).Hash.ToLowerInvariant())") {
             throw "Expected manual review, got $line"
         }
     } elseif ($LASTEXITCODE -ne 1 -or $line -cnotlike "BLOCKED: $Expected") {
@@ -26,8 +28,9 @@ function Test-ReviewResult([string]$Expected, [string]$Raw = '') {
     }
 }
 function Update-ReviewBuild {
-    Write-ReviewFile 'build.json' (ConvertTo-Json $build -Depth 8 -Compress)
-    $request.buildSha256 = Get-ReviewHash 'build.json'
+    $record = Join-Path $review 'build.json'
+    [IO.File]::WriteAllText($record, (ConvertTo-Json $build -Depth 8 -Compress), $utf8)
+    $request.buildSha256 = (Get-FileHash -LiteralPath $record).Hash.ToLowerInvariant()
 }
 
 $example = [IO.File]::ReadAllText((Join-Path $root 'docs\examples\chatroute-elevation-v1.json'))
@@ -49,6 +52,7 @@ Write-ReviewFile 'companion.json' $manifest
 Write-ReviewFile 'companion.ui.json' '{"id":"org.example.relay"}'
 Write-ReviewFile 'Control.exe' 'inert sample'
 Write-ReviewFile 'sdk\WinDivert.dll' 'inert dependency'
+Write-ReviewFile 'sdk\LICENSE' 'notice'
 $build = [ordered]@{
     schemaVersion=1; repositoryId=$request.repositoryId; sourceCommit=$request.sourceCommit; tag='v1.0.0'
     id=$request.id; version=$request.version; entry='Control.exe'; entrySha256=(Get-ReviewHash 'Control.exe')
@@ -103,4 +107,11 @@ foreach ($name in @('Control.exe','Relay.exe','sdk\WinDivert.dll','companion.ui.
 $build.files['extra.dll'] = 'a'*64
 Update-ReviewBuild
 Test-ReviewResult 'worker-or-dependency-mismatch'
+$build.files.Remove('extra.dll')
+Update-ReviewBuild
+Test-ReviewResult 'pending'
+Write-ReviewFile 'sdk\unlisted.dll' 'inert'
+Test-ReviewResult 'unexpected-package-entry'
+Move-Item -LiteralPath (Join-Path $folder 'sdk\unlisted.dll') -Destination (Join-Path $folder 'other.exe')
+Test-ReviewResult 'unexpected-package-entry'
 Write-Host 'PASS elevation intake: exact package, evidence, identities, duplicate and missing fields, no self-approval, separate worker and tamper checks'
