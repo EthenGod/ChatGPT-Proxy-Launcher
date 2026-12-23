@@ -76,6 +76,7 @@ inline constexpr ItemRule ItemErrors[]={
     {Origin::Runner,L"random-unavailable","prepare","notice.detail.randomunavailable"},
     {Origin::Runner,L"launch-error","prepare"},
     {Origin::Runner,L"chain-lock-failed","lock"},
+    {Origin::Runner,L"chain-requires-standard-user","standarduser"},
     {Origin::Runner,L"launcher-path-unavailable","launcherpath"},
     {Origin::Runner,L"chain-read-failed","chainfailed"},
     {Origin::Runner,L"invalid-policy","policy"},

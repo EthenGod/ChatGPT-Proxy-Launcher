@@ -310,6 +310,15 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             if (options.needResult) initialize();
             return report;
         }
+        // Both dispatch paths use CreateProcessW with the launcher's primary token.
+        // Never let a user-writable shortcut or manifest inherit an elevated token.
+        TOKEN_ELEVATION elevation{};
+        DWORD bytes = 0;
+        if (!GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &elevation, sizeof(elevation), &bytes) ||
+            bytes != sizeof(elevation) || elevation.TokenIsElevated) {
+            interrupted(L"chain-requires-standard-user");
+            return report;
+        }
         initialize();
         automation::UserLock lock;
         const DWORD locked = lock.Acquire(Join(options.root, L"chain-start"), 0);
