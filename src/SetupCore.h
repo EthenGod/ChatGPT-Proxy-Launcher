@@ -70,7 +70,7 @@ Result ParseArguments(const std::wstring& arguments, Options& options);
 
 // Deployment owns file validation, commit and rollback (SetupCore.cpp).
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId);
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased);
 Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,

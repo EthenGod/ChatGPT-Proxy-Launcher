@@ -458,17 +458,27 @@ std::wstring Join(const std::wstring& directory, const std::wstring& file) {
     return directory + (!directory.empty() && directory.back() == L'\\' ? L"" : L"\\") + file;
 }
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId) {
-    if (path != Join(Parent(path), L"config.toml") || (!backupId.empty()
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased) {
+    if (path != Join(Parent(path), L"config.toml") || (rebased && backupId.empty()) || (!backupId.empty()
         && (backupId.size() != 32 || backupId.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)))
         return {ERROR_INVALID_PARAMETER, {}};
     automation::CheckPlainPath(path);
     Snapshot original{true, std::move(expected)};
     std::vector<BYTE> name;
-    if (!backupId.empty()) PrepareEnvRename(name, path + L".launcher-" + backupId + L".bak");
+    const auto backup = path + L".launcher-" + backupId + L".bak";
+    if (!backupId.empty() && !rebased) PrepareEnvRename(name, backup);
     EnvChange change;
+    EnvChange newBackup;
     auto result = WriteEnv(path, original, replacement, change);
     if (result && !change.original) return {ERROR_INVALID_HANDLE, {}, {}, CommitState::Incomplete};
+    if (result && rebased) {
+        // The displaced file still contains the previous managed fields. Publish
+        // the clean baseline with current-user access and never replace a backup.
+        // Keep the original handle for undo until the new backup is durable.
+        try { result = WriteEnv(backup, Snapshot{}, *rebased, newBackup); }
+        catch (const std::bad_alloc&) { result.code = ERROR_NOT_ENOUGH_MEMORY; }
+        catch (...) { result.code = ERROR_GEN_FAILURE; }
+    }
     if (result && !name.empty()) {
         // Rename the verified, displaced original without replacing any existing backup.
         if (SetFileInformationByHandle(change.original.value, FileRenameInfo, name.data(),

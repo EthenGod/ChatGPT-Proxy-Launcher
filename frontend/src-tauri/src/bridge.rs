@@ -50,6 +50,8 @@ unsafe extern "C" {
         before_len: usize,
         after: *const u8,
         after_len: usize,
+        rebased: *const u8,
+        rebased_len: usize,
         commit: *mut u32,
     ) -> u32;
     fn setup_bridge_action(
@@ -90,10 +92,12 @@ pub fn commit_mcp(
     id: &str,
     before: &[u8],
     after: &[u8],
+    rebased: Option<&[u8]>,
 ) -> Result<(), (u32, u32)> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let id: Vec<_> = id.encode_utf16().chain([0]).collect();
+    let (base, base_len) = bytes(rebased);
     let mut commit = 0;
     let code = unsafe {
         setup_bridge_commit_mcp(
@@ -103,6 +107,8 @@ pub fn commit_mcp(
             before.len(),
             after.as_ptr(),
             after.len(),
+            base,
+            base_len,
             &mut commit,
         )
     };
