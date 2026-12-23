@@ -98,6 +98,8 @@
 
 ## 后台部署与链式启动
 
+- [管理员权限申请](docs/companion-elevation.md)单独审核。预审用原始发布清单，不能像来源核验一样还原端口和提权选项。预审退出码 0 只表示可交人工审核。系统授权和来源标记互不替代。两类附加程序都用启动器进程令牌派发，权限不明或已提权时须在读取扩展和快捷方式前统一跳过。
+
 - 性能实验的原始补丁留在 `bbeed22`，基线固定为 `cca4774`。不要把旧补丁重新套到当前调度器。普通启动跳过空报告，显式调用仍须返回状态和退出码。快捷方式只在确实需要修复时才查备份目录。见[复测记录](docs/performance-review.md#v130-快捷方式检查和空调度)。
 
 - v1.1.0 提供后台部署与链式启动。先读 `docs/developer-guide.md`，完整命令见 `docs/automation-usage.md`，接口见 `docs/automation-design.md` 和 `docs/companion-protocol-v1.md`。Schema、PowerShell 回执辅助函数和示例位于 `docs/schemas/`、`docs/examples/`。复审见 `docs/automation-maintenance.md`。本地打包与 GitHub 上传是两步。

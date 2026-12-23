@@ -13,6 +13,7 @@
 - `features/setup/SetupStatus.tsx` 显示底部的操作结果、退出提醒、输入问题入口和偏好警告。
 - `features/setup/CompanionPrograms.tsx` 显示附加程序。只读命令 `list_setup_programs` 合并普通启动目录和注册扩展。清单由现有 C++ 协议解析器校验。`src/CompanionDisplay.h` 只在配置器读取[展示文件](docs/companion-protocol-v1.md#扩展展示信息)并校验链接。`src/SetupProgramIcons.*` 读取本地图标资源和 Windows 文件类型图标。
 - `src/SetupProgramToggle.h` 处理单项启停。注册扩展只改 `overrides.enabled`。普通入口在 `StartupApps` 和 `.cgl-disabled` 之间移动。
+- 链式启动的[管理员权限申请](docs/companion-elevation.md)由 `tools/check-companion-elevation.cpp` 离线预审，测试见 `tests/companion-elevation-tests.ps1`。`src/CompanionRunner.cpp` 在派发两类入口前检查启动器权限。
 - `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。`src/FileSha256.h` 由附加程序与通知程序共用。目录同步离线测试见 `tests/verified-catalog-tests.ps1`。
 - `src/GitHubSources.h` 读取独立审核的来源规则，`src/GitHubRelease.h` 核对不可变发布，`src/GitHubTransport.h` 限制联网并记录版本。隔离测试在 `tests/github-program-tests.h`。`tools/chatroute-build.cpp` 从暂存配置器提取组件摘要。
 - `frontend/desktop.ps1 -Command sample` 生成可双击的附加程序示例版。示例存于 `platform/mock.ts`，只在内存中操作。`tests/ui-prototype-tests.ps1 -Sample` 和 `tests/ui-program-sample-checks.js` 验证独立窗口与示例场景。`tests/ui-program-clip-checks.js` 逐帧检查语言过渡时的列表裁剪。

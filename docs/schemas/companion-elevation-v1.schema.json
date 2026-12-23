@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "链式启动管理员权限申请 v1（只供审核）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "id", "version", "repositoryId", "sourceCommit", "buildSha256",
+    "operation", "consent", "worker", "necessity", "alternatives", "inputs", "scope", "shutdown", "tests"
+  ],
+  "$defs": {
+    "evidence": {"type": "string", "maxLength": 1024, "pattern": "\\S"}
+  },
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "id": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$"},
+    "version": {"type": "string", "maxLength": 32, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "repositoryId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "sourceCommit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "buildSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "operation": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+      "description": "只描述一项操作。允许提交新名称，未定义审核规则的操作一律禁止放行。"
+    },
+    "consent": {"enum": ["each-start", "once-per-build"]},
+    "worker": {"type": "string", "maxLength": 80, "pattern": "^[A-Za-z0-9_-]+\\.exe$"},
+    "necessity": {"$ref": "#/$defs/evidence"},
+    "alternatives": {"$ref": "#/$defs/evidence"},
+    "inputs": {"$ref": "#/$defs/evidence"},
+    "scope": {"$ref": "#/$defs/evidence"},
+    "shutdown": {"$ref": "#/$defs/evidence"},
+    "tests": {"$ref": "#/$defs/evidence"}
+  }
+}

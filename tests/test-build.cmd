@@ -28,6 +28,10 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\contract-tests.obj /Fe:work\c
 if errorlevel 1 exit /b %errorlevel%
 work\contract-tests.exe "%CD%"
 if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\check-companion-elevation.obj /Fe:work\check-companion-elevation.exe tools\check-companion-elevation.cpp work\CompanionManifest.obj work\AutomationJson.obj work\AutomationIO.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib advapi32.lib crypt32.lib version.lib
+if errorlevel 1 exit /b %errorlevel%
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0companion-elevation-tests.ps1"
+if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\file-tests.obj /Fe:work\file-tests.exe tests\file-tests.cpp work\AutomationJson.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib advapi32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\file-tests.exe "%CD%\work"
