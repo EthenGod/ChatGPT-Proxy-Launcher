@@ -12,6 +12,8 @@
 
 先创建 ChatGPT 进程，再启动扩展。扩展失败不撤销 ChatGPT 启动，也不强制结束任何应用。
 
+普通入口和注册扩展都需要启动器使用普通权限。已提权或无法确认权限时，调度器跳过两类入口，报告 `chain-requires-standard-user`。应用已创建，显式结果为 `partial` 和退出码 10。管理员权限按[独立申请与审核规范](companion-elevation.md)处理，不在 v1 清单或覆盖项中增加放行字段。
+
 按应用 ID 备用启动时，Windows 可能交回已有实例。启动器核对返回进程的创建时间和主应用 ID。复用已有进程或不能确认新进程时，不派发普通附加程序或注册扩展。显式链式调用返回 50，`processCreated=false`、`chainStatus=not-started`、`entries=[]`。已确认的旧进程用 `nativeError=183`，无法核验时返回相应错误。此时 ChatGPT 可能已打开。
 
 必须区分三个状态：

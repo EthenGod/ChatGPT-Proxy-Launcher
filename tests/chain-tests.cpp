@@ -94,6 +94,18 @@ static BOOL WINAPI FakeUserObject(HANDLE, int, PVOID data, DWORD, LPDWORD) { sta
 #undef StartNotice
 #undef GetUserObjectInformationW
 static bool denyChainLock=false;
+enum class ElevationTest { Normal, Elevated, Unreadable, ShortRead, Actual };
+static ElevationTest elevationTest = ElevationTest::Normal;
+static unsigned elevationChecks = 0;
+static BOOL WINAPI TestTokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS kind, LPVOID data, DWORD size, PDWORD written) {
+    if (kind != TokenElevation || token != GetCurrentProcessToken() || elevationTest == ElevationTest::Actual)
+        return GetTokenInformation(token, kind, data, size, written);
+    ++elevationChecks;
+    if (elevationTest == ElevationTest::Unreadable || size != sizeof(TOKEN_ELEVATION)) return FALSE;
+    static_cast<TOKEN_ELEVATION*>(data)->TokenIsElevated = elevationTest == ElevationTest::Elevated;
+    *written = elevationTest == ElevationTest::ShortRead ? 0 : sizeof(TOKEN_ELEVATION);
+    return TRUE;
+}
 namespace automation {
 struct TestChainLock {
     UserLock lock;
@@ -103,6 +115,7 @@ struct TestChainLock {
 };
 }
 #define UserLock TestChainLock
+#define GetTokenInformation TestTokenInformation
 #define CreateJobObjectW TestCreateJob
 #define QueryInformationJobObject TestQueryJob
 #define GetEnvironmentStringsW TestEnvironmentStrings
@@ -112,6 +125,7 @@ struct TestChainLock {
 #define WaitForSingleObject TestWaitForProcess
 #define SHGetKnownFolderPath TestKnownFolder
 #include "../src/CompanionRunner.cpp"
+#undef GetTokenInformation
 #undef UserLock
 #undef SHGetKnownFolderPath
 #undef native
@@ -288,6 +302,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(CreateDirectoryW(base.c_str(), nullptr)); wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
         protocolTempRoot = base + L"\\";
         if (routeTest) { const auto code = chatroute_tests::Run(base, self); CoUninitialize(); return code; }
+        if (benchmark || contextBenchmark) elevationTest = ElevationTest::Actual;
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
         {
@@ -326,6 +341,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         {
             chain::RunOptions noFolders{Join(base,L"no-folders"),self,0};
+            const auto checksBefore = elevationChecks;
             for (const bool guarded : {false, true}) {
                 if (guarded) REQUIRE(SetEnvironmentVariableW(automation::contract::Guard,L"1"));
                 Json ordinary, explicitResult;
@@ -349,6 +365,30 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(explicitResult.At(L"exitCode").Integer(0,10)==(guarded ? 10 : 0));
                 printf("PASS idle dispatch: guarded=%d allocations ordinary=%zu explicit=%zu\n",guarded,ordinaryCalls,explicitCalls);
             }
+            REQUIRE(elevationChecks == checksBefore);
+        }
+        {
+            Case guarded(base, L"privilege", self, L"task");
+            guarded.document[L"config"][L"requestElevation"] = Json(true);
+            guarded.Save();
+            guarded.Register();
+            REQUIRE(CopyFileW(self,Join(guarded.package,L"Other.exe").c_str(),TRUE));
+            REQUIRE(setup::AddCompanionProgram(guarded.paths,Join(guarded.package,L"Other.exe")));
+            const auto checksBefore = elevationChecks;
+            for (const auto state : {ElevationTest::Elevated, ElevationTest::Unreadable, ElevationTest::ShortRead}) {
+                elevationTest = state;
+                const auto blocked = guarded.Run();
+                REQUIRE(blocked.At(L"chainStatus").String()==L"partial" && blocked.At(L"exitCode").Integer(0,255)==10);
+                REQUIRE(blocked.At(L"entries").array.size()==1 && Last(blocked).At(L"code").String()==L"chain-requires-standard-user");
+                REQUIRE(Last(blocked).At(L"attempts").Integer(0,3)==0 && legacyCalls==0);
+                REQUIRE(GetFileAttributesW(Join(guarded.root,L"capture-1.json").c_str())==INVALID_FILE_ATTRIBUTES);
+            }
+            elevationTest = ElevationTest::Normal;
+            const auto allowed = guarded.Run();
+            REQUIRE(allowed.At(L"entries").array.size()==2 && Last(allowed).At(L"status").String()==L"completed");
+            REQUIRE(legacyCalls==1 && elevationChecks == checksBefore + 4);
+            legacyCalls=0;
+            puts("PASS chain privilege boundary: legacy and registered entries skipped before dispatch, normal launch preserved");
         }
         chain::RunOptions emptyOptions{Join(base, L"allocation-faults"), self, 0};
         REQUIRE(CreateDirectoryW(emptyOptions.root.c_str(), nullptr));

@@ -22,6 +22,8 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 
 ## 通过配置器添加
 
+每次新建转发进程都可能出现 Windows 授权提示。复用健康实例时无需再次授权。不要把用户可写目录中的 ChatRoute 直接登记为高权限任务。见[管理员权限审核示例](companion-elevation.md#chatroute-复核示例)。
+
 1. 用内含 ChatRoute 的配置器展开 **代理**。在 **Skydive 和 Meetings 代理** 一行点击 **添加 ChatRoute**。
 2. 阅读授权与代理范围。填写本机免认证 SOCKS5 或混合端口。默认只选 HTTPS。需要测试语音或 QUIC 时，分别打开 WebRTC 或 QUIC。两个选项共用该端口。
 3. 点击 **加入链式启动**。配置器只检查当前驱动服务状态、本机 SOCKS5 握手和所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。

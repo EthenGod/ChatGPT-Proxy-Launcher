@@ -161,6 +161,7 @@ Send-CglReply -Context $context -Status ready
 
 | 要改的部分 | 从哪里读起 |
 | --- | --- |
+| 管理员权限 | [申请与审核规范](companion-elevation.md)规定准入条件。[离线检查工具](../tools/check-companion-elevation.cpp)核对申请和发布包。[调度器](../src/CompanionRunner.cpp)阻止附加程序继承管理员权限。 |
 | 启动 ChatGPT | [ChatGPTProxyLauncher.cpp](../src/ChatGPTProxyLauncher.cpp) 查找应用、处理启动参数并创建进程。普通附加程序由 [StartupApps.cpp](../src/StartupApps.cpp) 读取，注册扩展的调度见[后台接口模块表](automation-design.md#5-模块)。 |
 | 代理覆盖范围 | [分项对照](proxy-coverage.md)区分启动器、系统代理和 TUN。[代理路径与验证](launcher-review.md#代理路径与验证)说明独立进程、转发方案和验收方法。 |
 | 失败通知 | [NoticeClient.h](../src/NoticeClient.h) 校验并启动独立程序。[LauncherNotice.cpp](../src/LauncherNotice.cpp) 处理通知和点击。[NoticeWindow.cpp](../src/NoticeWindow.cpp) 与 [NoticeWindow.xaml](../src/NoticeWindow.xaml) 显示详情。 |

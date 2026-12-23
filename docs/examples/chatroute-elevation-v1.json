@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.ethengod.chatroute",
+  "version": "0.4.0",
+  "repositoryId": 1416917976,
+  "sourceCommit": "f333da2fb8a7f62965cf8e7dd1d7365d650012db",
+  "buildSha256": "589398594562b7f406bbe1127923a0229c1827ab98d9df01556e0499246bc52b",
+  "operation": "windivert-existing-driver",
+  "consent": "each-start",
+  "worker": "ChatRoute.exe",
+  "necessity": "Worker.cpp 调用 WinDivertOpen 打开已有驱动。普通权限会收到拒绝访问。保留 NO_INSTALL，禁止安装驱动。",
+  "alternatives": "优先使用目标自身的代理设置。通用启动参数无法覆盖这两个原生程序的全部连接。不需要转发时可单独停用。",
+  "inputs": "普通控制进程发起 --worker 和本次随机数。共享内存提供同一用户和会话的进程标识、期限和回环端口。检查共享数据的范围及并发修改。",
+  "scope": "只转发已核对的 Skydive 和 Meetings 目标。说明 TCP 443 初始包对其他程序的影响。WebRTC 和 QUIC 默认关闭，须单独评估。",
+  "shutdown": "控制进程随 ChatGPT 退出。工作进程在控制进程退出或收到停止信号后结束。停用只影响下次派发。没有持久授权。",
+  "tests": "检查拒绝 UAC、驱动缺失、DLL 替换、过期会话、错误目标、复用、停止和宿主退出。隔离替身不能证明真实 UAC 和驱动行为。"
+}
