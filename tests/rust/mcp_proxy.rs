@@ -26,7 +26,7 @@ fn set(home: &Path, local: bool, meetings: bool) {
         ..view
     };
     let task = prepare(home, &current, &req).unwrap();
-    crate::bridge::commit_mcp(&path, &task.backup_id, &current, &task.data).unwrap();
+    task.commit(&path, &current).unwrap();
     let saved = status(home).unwrap();
     assert_eq!((saved.local, saved.meetings), (local, meetings));
 }
@@ -102,6 +102,175 @@ fn stale_save_and_no_eligible_servers_are_rejected_before_writing() {
     assert_eq!(fs::read_dir(home).unwrap().count(), 1);
 }
 
+fn legacy(home: &Path, original: &[u8], saved: &[u8], current: &[u8]) -> Vec<u8> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let mark = format!("{MARK}{id} {} {}\n", digest(original), digest(saved));
+    let bytes = [mark.as_bytes(), current].concat();
+    fs::write(
+        home.join(format!("config.toml.launcher-{id}.bak")),
+        original,
+    )
+    .unwrap();
+    fs::write(home.join("config.toml"), &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn legacy_update_resets_local_keeps_meetings_and_preserves_the_new_runtime() {
+    let original = b"notify = ['old']\n[mcp_servers.node_repl]\ncommand = 'old'\nenv_vars = ['BASE']\n[mcp_servers.node_repl.env]\nVERSION = 'one'\n";
+    let home = fixture(original);
+    let path = home.join("config.toml");
+    let updated = b"notify = ['new']\n[projects.new]\ntrust_level = 'trusted'\n[mcp_servers.node_repl]\ncommand = 'new'\nenv_vars = ['BASE']\n[mcp_servers.node_repl.env]\nVERSION = 'two'\n";
+    let meetings = b"\n[mcp_servers.chatgpt-meetings]\ncommand = 'old.cmd'\nenv_vars = [\"HTTPS_PROXY\", \"NO_PROXY\"]\n";
+    let saved = [
+        merge(&home, original, None, Target::Local)
+            .unwrap()
+            .as_slice(),
+        meetings,
+    ]
+    .concat();
+    let now = [updated.as_slice(), meetings].concat();
+    let current = legacy(&home, original, &saved, &now);
+    let view = status(&home).unwrap();
+    assert_eq!((view.local, view.meetings), (false, true));
+    assert_eq!(execute(&home, &["check".into()]), Ok(10));
+    assert_eq!(read(&path).unwrap(), current);
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    assert_eq!(
+        plan(&home, &current, Target::Restore).unwrap().data,
+        updated
+    );
+    set(&home, true, true);
+    let saved_again = read(&path).unwrap();
+    assert!(saved_again.ends_with(meetings));
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 3);
+    assert_eq!(execute(&home, &["check".into()]), Ok(0));
+    set(&home, true, false);
+    set(&home, false, false);
+    assert_eq!(read(&path).unwrap(), updated);
+}
+
+#[test]
+fn toggling_meetings_never_opts_in_a_new_local_server() {
+    let original = b"[mcp_servers.demo]\ncommand = 'trusted'\n";
+    let home = fixture(original);
+    let path = home.join("config.toml");
+    let meetings = b"\n[mcp_servers.chatgpt-meetings]\ncommand = 'old.cmd'\n";
+    let new_server = b"\n[mcp_servers.new]\ncommand = 'other'\n";
+    let saved = [
+        merge(&home, original, None, Target::Local)
+            .unwrap()
+            .as_slice(),
+        meetings,
+    ]
+    .concat();
+    let now = [saved.as_slice(), new_server].concat();
+    legacy(&home, original, &saved, &now);
+    set(&home, true, false);
+    let mut updated = read(&path).unwrap();
+    let doc = parse(&updated).unwrap();
+    assert!(doc["mcp_servers"]["new"].get("env_vars").is_none());
+    assert_eq!(var_count(doc["mcp_servers"].get("demo")), PROXY.len());
+    // A second external edit must still admit a scoped restore.
+    let extra = b"env_vars = ['LOG_LEVEL']\n# unrelated\n";
+    updated.extend_from_slice(extra);
+    fs::write(&path, updated).unwrap();
+    set(&home, false, false);
+    assert_eq!(
+        read(&path).unwrap(),
+        [original.as_slice(), new_server, extra].concat()
+    );
+}
+
+#[test]
+fn meetings_toggle_does_not_restore_a_user_removed_proxy_name() {
+    let original = b"[mcp_servers.demo]\ncommand = 'demo'\nenv_vars = [\"HTTPS_PROXY\"]\n";
+    let home = fixture(original);
+    let path = home.join("config.toml");
+    let mut saved = merge(&home, original, None, Target::Local).unwrap();
+    saved.extend_from_slice(b"\n[mcp_servers.chatgpt-meetings]\ncommand = 'old.cmd'\n");
+    let edited = std::str::from_utf8(&saved)
+        .unwrap()
+        .replace("\"HTTPS_PROXY\", ", "");
+    legacy(&home, original, &saved, edited.as_bytes());
+    set(&home, true, false);
+    let mut current = fs::read_to_string(&path).unwrap();
+    assert!(!current.contains("HTTPS_PROXY"));
+    current.push_str("# new setting\n");
+    fs::write(&path, current).unwrap();
+    set(&home, false, false);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[mcp_servers.demo]\ncommand = 'demo'\nenv_vars = []\n# new setting\n"
+    );
+}
+
+#[test]
+fn unrelated_edits_and_custom_variables_survive_restore() {
+    let original = "\u{feff}# header\r\n[mcp_servers.demo]\r\ncommand = 'demo'\r\nenv_vars = ['https_proxy'] # keep\r\n";
+    let home = fixture(original.as_bytes());
+    let path = home.join("config.toml");
+    set(&home, true, false);
+    let active = fs::read_to_string(&path).unwrap();
+    let edit = |s: &str| {
+        s.replace("'demo'", "'updated'")
+            .replace("['https_proxy'", "['OTHER', 'https_proxy'")
+            + "# later\r\n"
+    };
+    fs::write(&path, edit(&active)).unwrap();
+    assert!(status(&home).unwrap().local);
+    set(&home, false, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), edit(original));
+}
+
+#[test]
+fn conflicting_managed_edits_and_unproven_headers_are_read_only() {
+    let home = fixture(LOCAL);
+    let path = home.join("config.toml");
+    set(&home, true, false);
+    let active = fs::read_to_string(&path).unwrap();
+    for text in [
+        active.replace("\"NO_PROXY\"", "\"CUSTOM\""),
+        active.replace("\"NO_PROXY\"", "{ name = 'NO_PROXY' }"),
+        active.replace("\"NO_PROXY\"", "\"NO_PROXY\", \"NO_PROXY\""),
+        active.replace("\"NO_PROXY\"", "\"no_proxy\""),
+        format!("{active}{MARK}bad\n"),
+    ] {
+        fs::write(&path, &text).unwrap();
+        assert!(matches!(status(&home), Err(CHANGED)));
+        assert_eq!(execute(&home, &["restore".into()]), Err(CHANGED));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    let saved = [
+        LOCAL,
+        b"[mcp_servers.chatgpt-meetings]\ncommand = 'old.cmd'\n",
+    ]
+    .concat();
+    let edited = [
+        LOCAL,
+        b"[mcp_servers.chatgpt-meetings]\ncommand = 'custom.cmd'\n",
+    ]
+    .concat();
+    let current = legacy(&home, LOCAL, &saved, &edited);
+    assert!(matches!(status(&home), Err(CHANGED)));
+    assert_eq!(execute(&home, &["restore".into()]), Err(CHANGED));
+    assert_eq!(read(&path).unwrap(), current);
+}
+
+#[test]
+fn rebased_backup_collision_rolls_back_without_replacing_either_file() {
+    let home = fixture(LOCAL);
+    let path = home.join("config.toml");
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let backup = home.join(format!("config.toml.launcher-{id}.bak"));
+    fs::write(&backup, b"keep").unwrap();
+    let (_, commit) =
+        crate::bridge::commit_mcp(&path, &id, LOCAL, b"pending", Some(b"new")).unwrap_err();
+    assert_ne!(commit, 3);
+    assert_eq!(read(&backup).unwrap(), b"keep");
+    assert_eq!(read(&path).unwrap(), LOCAL);
+}
+
 #[test]
 fn failed_deployment_rolls_back_only_the_pending_mcp_edit() {
     let home = fixture(LOCAL);
@@ -131,7 +300,7 @@ fn native_write_conflict_preserves_newer_bytes_and_reports_win32_status() {
     let home = fixture(LOCAL);
     let path = home.join("config.toml");
     let (error, commit) =
-        crate::bridge::commit_mcp(&path, "", b"wrong snapshot", b"replacement").unwrap_err();
+        crate::bridge::commit_mcp(&path, "", b"wrong snapshot", b"replacement", None).unwrap_err();
     assert_eq!(error, windows_sys::Win32::Foundation::ERROR_RETRY);
     assert_eq!(commit, 0);
     assert_eq!(read(&path).unwrap(), LOCAL);

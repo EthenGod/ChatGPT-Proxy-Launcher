@@ -68,8 +68,14 @@ Invoke-ProxyCheck 0 @('check')
 Invoke-ProxyCheck 0 @('enable')
 Assert-ProxyTest ((Read-ProxyFixture) -ceq $active) 'not idempotent'
 Write-ProxyFixture ($active + '# new change')
+Invoke-ProxyCheck 0 @('check')
+Assert-ProxyTest ((Read-ProxyFixture) -ceq ($active + '# new change')) 'check changed the file'
+Invoke-ProxyCheck 0 @('restore')
+Assert-ProxyTest ((Read-ProxyFixture).EndsWith('# new change')) 'lost external change'
+Assert-ProxyTest (!(Read-ProxyFixture).Contains('NODE_USE_ENV_PROXY')) 'did not remove owned variables'
+Write-ProxyFixture ($active.Replace('"NODE_USE_ENV_PROXY"', '"OTHER"'))
 Invoke-ProxyCheck 21 @('restore')
-Assert-ProxyTest ((Read-ProxyFixture).EndsWith('# new change')) 'overwrote concurrent work'
+Assert-ProxyTest ((Read-ProxyFixture).Contains('"OTHER"')) 'overwrote conflicting local change'
 Write-ProxyFixture $active
 Invoke-ProxyCheck 0 @('restore')
 Assert-ProxyTest ((Read-ProxyFixture) -ceq $original) 'restore did not preserve all original bytes'
@@ -113,6 +119,24 @@ Invoke-ProxyCheck 0 @('enable','--meetings')
 $active = Read-ProxyFixture
 Assert-ProxyTest ($active.Contains('[mcp_servers.chatgpt-meetings]') -and $active.Contains('"CODEX_HOME", "HTTPS_PROXY", "NO_PROXY"')) 'incorrect Meetings declaration'
 Invoke-ProxyCheck 0 @('check','--meetings')
+Write-ProxyFixture ($active.Replace('launch_meetings_mcp.cmd', 'custom.cmd'))
+Invoke-ProxyCheck 21 @('check','--meetings')
+Invoke-ProxyCheck 21 @('restore')
+Assert-ProxyTest ((Read-ProxyFixture).Contains('custom.cmd')) 'overwrote modified Meetings'
+# A desktop update refreshed a command and reset both local variable lists.
+$marker = $active.Substring(0, $active.IndexOf("`n", [StringComparison]::Ordinal) + 1)
+$updated = $original.Replace("command = 'node'", "command = 'new-node'") + "`r`n"
+$meetingStart = $active.IndexOf('[mcp_servers.chatgpt-meetings]', [StringComparison]::Ordinal)
+$refreshed = $marker + $updated + "`r`n" + $active.Substring($meetingStart)
+Write-ProxyFixture $refreshed
+Invoke-ProxyCheck 10 @('check')
+Invoke-ProxyCheck 10 @('check','--meetings')
+Assert-ProxyTest ((Read-ProxyFixture) -ceq $refreshed) 'update check changed config'
+Invoke-ProxyCheck 0 @('enable')
+Invoke-ProxyCheck 0 @('check','--meetings')
+Invoke-ProxyCheck 0 @('restore')
+Assert-ProxyTest ((Read-ProxyFixture) -ceq $updated) 'restore lost the updated runtime or retained proxy edits'
+Write-ProxyFixture $active
 Invoke-ProxyCheck 0 @('enable')
 Assert-ProxyTest ((Read-ProxyFixture) -ceq $active) 'local-only enable removed Meetings'
 [IO.File]::AppendAllText((Join-Path $package '.mcp.json'),' ',$utf8)

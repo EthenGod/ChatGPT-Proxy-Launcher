@@ -645,14 +645,18 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
 }
 
 extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t* backupId,
-    const uint8_t* before, size_t beforeLength, const uint8_t* after, size_t afterLength, uint32_t* commit) noexcept {
-    if (!commit || !path || !backupId || !before || !after || beforeLength > 1024 * 1024 || afterLength > 1024 * 1024)
+    const uint8_t* before, size_t beforeLength, const uint8_t* after, size_t afterLength,
+    const uint8_t* rebased, size_t rebasedLength, uint32_t* commit) noexcept {
+    if (!commit || !path || !backupId || !before || !after || beforeLength > 1024 * 1024 || afterLength > 1024 * 1024
+        || rebasedLength > 1024 * 1024 || (!rebased && rebasedLength) || (rebased && !*backupId))
         return ERROR_INVALID_PARAMETER;
     *commit = 0;
     try {
+        std::vector<BYTE> base;
+        if (rebased) base.assign(rebased, rebased + rebasedLength);
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
             std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
-            reinterpret_cast<const wchar_t*>(backupId));
+            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr);
         *commit = DescribeCommit(result.commit).code;
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }
