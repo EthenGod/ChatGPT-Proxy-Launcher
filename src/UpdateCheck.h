@@ -2,6 +2,7 @@
 #pragma once
 #include "ReleaseVersion.h"
 #include "GitHubTransport.h"
+#include <future>
 
 namespace updates {
 namespace api=setup::programs::github;
@@ -81,11 +82,12 @@ Release Inspect(const Json& data, Get& get) {
     Require(data.At(L"immutable").Bool() && item->At(L"state").String()==L"uploaded");
     const auto size=static_cast<size_t>(item->At(L"size").Integer(1,2048));
     const auto path=Base+L"/releases/assets/"+std::to_wstring(api::Id(item->At(L"id")));
+    auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
+    auto tag=std::async([&]{return api::TagRef(metadata,Base,r.tag);});
     const auto bytes=get(path,api::Format::Manifest);
     const auto hash=setup::programs::Sha256(bytes);
     Require(bytes.size()==size && hash.size()==64 && item->At(L"digest").String()==L"sha256:"+hash);
-    auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
-    Labels(r,api::Document(bytes),api::ResolveTag(metadata,Base,api::TagRef(metadata,Base,r.tag)));
+    Labels(r,api::Document(bytes),api::ResolveTag(metadata,Base,tag.get()));
     return r;
 }
 template<class Get>
@@ -93,46 +95,61 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
                      const std::wstring& branch={},const std::wstring& installedFix={}) {
     Require(Branch(branch));
     auto metadata=[&](const std::wstring& path){return api::Document(get(Base+path,api::Format::Metadata),api::MaxMetadata);};
+    const bool list=preview || !branch.empty();
+    // The worker only reads a public path in our fixed repository. Its future joins before
+    // this scope can release the transport. Inspect no release until the owner is checked.
+    auto first=std::async([&]{return metadata(list?L"/releases?per_page=8&page=1":L"/releases/latest");});
     api::Repository(metadata(L""),Repository,1416917976,168217836);
-    std::wstring head;
-    if (!branch.empty()) {
-        auto ref=metadata(L"/branches/"+Escape(branch));
-        head=ref.At(L"commit").At(L"sha").String(40);
-        Require(ref.At(L"name").String()==branch && setup::programs::Hex(head,40));
-    }
     Json stable, recent;
-    if (!preview && head.empty()) stable=metadata(L"/releases/latest");
+    if (!list) stable=first.get();
     else {
-        // Limit page size and attempts. An incomplete search cannot certify "up to date".
-        std::vector<Json> releases;
+        std::wstring head;
+        if (!branch.empty()) {
+            const auto ref=metadata(L"/branches/"+Escape(branch));
+            head=ref.At(L"commit").At(L"sha").String(40);
+            Require(ref.At(L"name").String()==branch && setup::programs::Hex(head,40) &&
+                head.find_first_not_of(L'0')!=head.npos);
+        }
+        using Rank=std::pair<std::wstring,long long>;
+        Rank newestPreview;
+        struct Candidate { Rank rank; Json* row; };
         for (int page=1;page<=4;++page) {
-            auto rows=metadata(L"/releases?per_page=8&page="+std::to_wstring(page));
+            auto rows=page==1?first.get():metadata(L"/releases?per_page=8&page="+std::to_wstring(page));
             Require(rows.type==Json::Type::Array && rows.array.size()<=8);
-            bool foundStable=false;
+            std::array<Candidate,8> order{};
+            size_t count=0;
             for (auto& row : rows.array) {
                 if (row.At(L"draft").Bool()) continue;
-                const auto tag=row.At(L"tag_name").String(128);
-                try { if (FromTag(tag).Stable()==row.At(L"prerelease").Bool()) continue; }
+                const bool beta=row.At(L"prerelease").Bool();
+                if (beta && !preview) continue;
+                const auto& tag=row.At(L"tag_name").String(128);
+                try { if (FromTag(tag).Stable()==beta) continue; }
                 catch (const automation::Invalid&) { continue; }
-                if (!preview && row.At(L"prerelease").Bool()) continue;
+                order[count++]={{api::Date(row.At(L"published_at")),api::Id(row.At(L"id"))},&row};
+            }
+            // Sort references, never full release records. Only compare tags that can still win.
+            std::sort(order.begin(),order.begin()+count,[](const auto& a,const auto& b){return a.rank>b.rank;});
+            for (size_t i=0;i<count;++i) {
+                auto& row=*order[i].row;
+                const bool beta=row.At(L"prerelease").Bool();
+                if (beta && order[i].rank<=newestPreview) continue;
                 if (!head.empty()) {
-                    const auto result=metadata(L"/compare/"+tag+L"..."+head+L"?per_page=1");
-                    const auto status=result.At(L"status").String();
+                    // Page one includes every changed file, which can exceed the metadata budget.
+                    const auto& tag=row.At(L"tag_name").String();
+                    const auto result=metadata(L"/compare/"+tag+L"..."+head+L"?per_page=1&page=2");
+                    const auto& status=result.At(L"status").String();
                     if (status==L"behind" || status==L"diverged") continue;
                     Require(status==L"ahead" || status==L"identical");
                 }
-                if (!row.At(L"prerelease").Bool()) foundStable=true;
-                releases.emplace_back(std::move(row));
+                if (!beta) {
+                    if (newestPreview<=order[i].rank) recent=Json{};
+                    stable=std::move(row);
+                    break;
+                }
+                newestPreview=order[i].rank;
+                recent=std::move(row);
             }
-            if (foundStable || rows.array.size()<8) break;
-        }
-        std::sort(releases.begin(),releases.end(),[](const Json& a,const Json& b) {
-            const auto x=api::Date(a.At(L"published_at")), y=api::Date(b.At(L"published_at"));
-            return x==y ? api::Id(a.At(L"id"))>api::Id(b.At(L"id")) : x>y;
-        });
-        for (const auto& row : releases) {
-            if (!row.At(L"prerelease").Bool()) { stable=row; break; }
-            if (!recent.Has(L"id")) recent=row;
+            if (stable.Has(L"id") || rows.array.size()<8) break;
         }
     }
     Require(!stable.At(L"prerelease").Bool());

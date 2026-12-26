@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <thread>
 #include <atomic>
+#include <climits>
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 20; } } while (0)
 using namespace automation;
 using namespace setup;
@@ -34,6 +35,18 @@ int wmain(int argc, wchar_t** argv) {
         const auto slice = std::string_view(framed).substr(6, framed.size() - 12);
         const std::string expected = R"(["a\"b\\c/d","\u0008\u000c\u000a\u000d\u0009","😀中"])" "\n";
         REQUIRE(WriteJson(ParseJson(slice, slice.size())) == expected);
+        REQUIRE(ParseJson("-0").Integer(0, 0) == 0);
+        REQUIRE(ParseJson("9223372036854775807").Integer(0, LLONG_MAX) == LLONG_MAX);
+        REQUIRE(ParseJson("-9223372036854775808").Integer(LLONG_MIN, -1) == LLONG_MIN);
+        REQUIRE(ParseJson("-9.223372036854775808e18").Integer(LLONG_MIN, LLONG_MIN) == LLONG_MIN);
+        const auto outOfRange=[](const char* input, long long lo, long long hi) {
+            try { ParseJson(input).Integer(lo, hi); } catch (const Invalid&) { return true; }
+            return false;
+        };
+        for (const auto* input : {"9223372036854775808","-9223372036854775809","9999999999999999999",
+                                  "18446744073709551616","1e19","-9223372036854775809.0"})
+            REQUIRE(outOfRange(input, LLONG_MIN, LLONG_MAX));
+        REQUIRE(outOfRange("-1",0,1) && outOfRange("0",1,2) && outOfRange("-0",-2,-1));
         REQUIRE(ParseJson("1.0").Integer(1, 1) == 1);
         REQUIRE(ParseJson("1.23e2").Integer(0, 255) == 123);
         bool fractionalRejected = false;

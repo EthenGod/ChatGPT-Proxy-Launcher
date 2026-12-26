@@ -60,8 +60,8 @@ Reject 'download.norelease'
 $routes['/releases/latest'] = @{tag_name='v1.2.0'; draft=$false}
 Reject 'download.norelease'
 $routes['/releases/latest'] = $stable
-$stableCompare = '/compare/v1.1.3...' + $tip + '?per_page=1'
-$betaCompare = '/compare/v1.2.0-beta.1...' + $tip + '?per_page=1'
+$stableCompare = '/compare/v1.1.3...' + $tip + '?per_page=1&page=2'
+$betaCompare = '/compare/v1.2.0-beta.1...' + $tip + '?per_page=1&page=2'
 $routes[$stableCompare] = @{status='ahead'}
 $routes[$betaCompare] = @{status='identical'}
 Check 'v1.2.0-beta.1' Preview 'refactor/ui'
@@ -72,7 +72,7 @@ foreach ($candidate in @($beta2, $beta3)) {
     $tagName = $candidate.tag_name
     $routes[$page1] += $candidate
     $routes['/releases/tags/' + $tagName] = $candidate
-    $routes['/compare/' + $tagName + '...' + $tip + '?per_page=1'] = @{status='identical'}
+    $routes['/compare/' + $tagName + '...' + $tip + '?per_page=1&page=2'] = @{status='identical'}
     Check $tagName Preview 'refactor/ui'
     Check $tagName Preview 'refactor/ui' $tagName
     Reject 'download.norelease' Stable 'refactor/ui' $tagName
@@ -80,10 +80,10 @@ foreach ($candidate in @($beta2, $beta3)) {
 Check 'v1.2.0-beta.2' Preview 'refactor/ui' 'v1.2.0-beta.2'
 Check 'v1.2.0-beta.1' Preview 'refactor/ui' 'v1.2.0-beta.1'
 Check 'v1.1.3' Stable 'refactor/ui'
-$routes['/compare/v1.2.0-beta.3...' + $tip + '?per_page=1'] = @{status='diverged'}
+$routes['/compare/v1.2.0-beta.3...' + $tip + '?per_page=1&page=2'] = @{status='diverged'}
 Check 'v1.2.0-beta.2' Preview 'refactor/ui'
 Reject 'download.norelease' Preview 'refactor/ui' 'v1.2.0-beta.3'
-$routes['/compare/v1.2.0-beta.2...' + $tip + '?per_page=1'] = @{status='diverged'}
+$routes['/compare/v1.2.0-beta.2...' + $tip + '?per_page=1&page=2'] = @{status='diverged'}
 Check 'v1.2.0-beta.1' Preview 'refactor/ui'
 foreach ($status in 'behind','diverged') {
     $routes[$betaCompare] = @{status=$status}

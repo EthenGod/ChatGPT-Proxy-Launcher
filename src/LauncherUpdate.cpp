@@ -87,6 +87,7 @@ bool Toast(const Recommendation& choice) {
     if (RegSetKeyValueW(HKEY_CURRENT_USER,key.c_str(),L"DisplayName",REG_SZ,display,sizeof(display))) return false;
     const auto notifier=w::ToastNotificationManager::CreateToastNotifier(app);
     if (notifier.Setting()!=w::NotificationSetting::Enabled) return false;
+    l10n::Initialize();
     winrt::Windows::Data::Xml::Dom::XmlDocument xml;
     xml.LoadXml(L"<toast activationType=\"protocol\" launch=\""+Link(choice.tag)+
         L"\"><visual><binding template=\"ToastGeneric\"><text>ChatGPT Launcher</text><text/></binding></visual></toast>");

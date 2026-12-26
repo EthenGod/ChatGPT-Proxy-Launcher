@@ -75,8 +75,8 @@ param([switch]$Headless, [string]$Request, [string]$Result,
                 $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool]) { continue }
             if ($Channel -eq 'Stable' -and ($release.prerelease -or $name -cnotmatch $stablePattern)) { continue }
             if ($Branch) {
-                # target_commitish can be stale when the release uses an existing tag.
-                $comparison = Invoke-RestMethod -Uri ($api + '/compare/' + $name + '...' + $head + '?per_page=1') -TimeoutSec 30
+                # Compare the actual tag. Page two omits the potentially large changed-file list.
+                $comparison = Invoke-RestMethod -Uri ($api + '/compare/' + $name + '...' + $head + '?per_page=1&page=2') -TimeoutSec 30
                 if ($comparison.status -cin @('diverged', 'behind')) { continue }
                 if ($comparison.status -cnotin @('ahead', 'identical')) { throw (Get-SetupText 'download.invalidbranch') }
             }
