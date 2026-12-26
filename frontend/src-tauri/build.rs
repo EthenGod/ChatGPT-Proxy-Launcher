@@ -12,11 +12,13 @@ fn main() {
     let root = manifest.parent().unwrap().parent().unwrap();
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let catalog_path = root.join("src/VerifiedPrograms.json");
+    let project_path = root.join("src/VerifiedProjects.json");
     let source_path = root.join("src/VerifiedSources.json");
     let settings_path = root.join("src/VerifiedSettings.json");
     for (path, field) in [
         (&settings_path, "SettingsSnapshotSha256"),
         (&catalog_path, "SnapshotSha256"),
+        (&project_path, "ProjectSnapshotSha256"),
         (&source_path, "SourceSnapshotSha256"),
     ] {
         let mut digest = String::with_capacity(64);
@@ -160,6 +162,7 @@ fn main() {
     };
     resource(109, catalog_path);
     resource(110, source_path);
+    resource(117, project_path);
     resource(111, settings_path);
     let helper_dir = if launcher_dir == "outputs" {
         "work"

@@ -140,7 +140,7 @@ export class MockSetupService implements PreviewSetupService {
     this.snapshot.chatRoute = !remove
     this.programs = this.programs.filter(p => p.id !== chatRouteId)
     if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
-      verification: 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + verifiedSnapshot.commit + '/catalog.json',
+      verificationKind: 'program', verification: 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + verifiedSnapshot.commit + '/catalog.json',
       display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
       path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
   }

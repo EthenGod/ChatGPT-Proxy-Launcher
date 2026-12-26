@@ -14,6 +14,8 @@ inline constexpr wchar_t SnapshotSha256[] = L"a04010b852428d6720626d306e3d2a1703
 
 inline constexpr wchar_t SourceSnapshotSha256[] = L"177e3e87c78b26cf2f2831b8724f3cdf565992d110977448728c3a523c2f8693";
 
+inline constexpr wchar_t ProjectSnapshotSha256[] = L"fbbed68891abfeeea654ab8044e66f90dc78edc42dcece6796009505f40d2061";
+
 inline constexpr wchar_t SettingsSnapshotSha256[] = L"74f80242b4275606689c4779f7ec8728dc79ffd8eaa46781e2ea334c507cdba6";
 
 struct Catalog {

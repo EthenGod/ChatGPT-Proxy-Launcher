@@ -161,16 +161,19 @@ async fn list_setup_programs(
 }
 #[tauri::command]
 async fn verify_program_source(
-    id: String,
-    candidate: String,
+    candidates: Vec<serde_json::Value>,
+    fresh: bool,
 ) -> Result<serde_json::Value, BridgeError> {
     // No UI handles or setup writes. Never queue network work ahead of a save or a close.
     static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if cfg!(any(
-        feature = "test-harness",
-        feature = "ui-prototype",
-        feature = "program-sample"
-    )) {
+    if candidates.is_empty()
+        || candidates.len() > 128
+        || cfg!(any(
+            feature = "test-harness",
+            feature = "ui-prototype",
+            feature = "program-sample"
+        ))
+    {
         return Err(BridgeError::native(ERROR_ACCESS_DENIED));
     }
     tokio::task::spawn_blocking(move || {
@@ -179,7 +182,7 @@ async fn verify_program_source(
         };
         bridge::action(
             Action::ListPrograms,
-            &serde_json::json!({"id":id,"candidate":candidate}),
+            &serde_json::json!({"candidates":candidates,"fresh":fresh}),
             None,
             0,
         )

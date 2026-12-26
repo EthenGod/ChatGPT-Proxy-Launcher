@@ -111,7 +111,7 @@ inline bool Advances(const Json& previous, const Json& current) {
     return Date(current.At(L"published")) > Date(previous.At(L"published")) &&
         previous.At(L"tag").String() != current.At(L"tag").String();
 }
-// No files, URLs, proxy settings, credentials or positive cache. Serialize compare-and-set across configurators.
+// Only rollback history is persisted. Serialize compare-and-set across configurators.
 inline void Remember(const std::wstring& id, const Json& history) {
     automation::UserLock lock;
     Check(lock.Acquire(L"GitHubVerificationHistory",500) == ERROR_SUCCESS);

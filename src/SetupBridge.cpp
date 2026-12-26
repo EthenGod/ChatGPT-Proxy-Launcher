@@ -9,6 +9,7 @@
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
+#include "GitHubBatch.h"
 #include "UpdateRuntime.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
@@ -91,12 +92,6 @@ Json Program(const std::wstring& path) {
     return result;
 }
 namespace github = setup::programs::github;
-struct SourceCheck {
-    const std::wstring& expected;
-    std::wstring version;
-    const github::Release* release = nullptr;
-    bool customSettings = false;
-};
 struct ProgramList {
     Json entries = Json::Array();
     std::vector<setup::ui::ProgramIconSource> icons;
@@ -120,7 +115,11 @@ struct ProgramList {
 };
 void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std::wstring>& activeTargets,
     const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog(),
-    std::wstring_view selected = {}, const github::Rules& rules = github::EmbeddedRules(), SourceCheck* check = nullptr) {
+    std::wstring_view selected = {}, const github::Rules& rules = github::EmbeddedRules(), github::SourceChecks* checks = nullptr,
+    const github::Rules& projects = github::EmbeddedProjects(), bool preparing = false) {
+    const auto wanted = [&](const std::wstring& id) {
+        return checks ? checks->count(id) != 0 : selected.empty() || selected == id;
+    };
     bool dispatchable = true;
     try { chain::ReadPolicy(root); }
     catch (const automation::Invalid&) { dispatchable = false; }
@@ -132,9 +131,9 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     };
     chain::ManifestSnapshots snapshots;
     for (const auto& item : catalog.programs)
-        if (selected.empty() || selected == item.first) snapshots.try_emplace(item.first);
+        if (wanted(item.first)) snapshots.try_emplace(item.first);
     if (!catalog.url.empty()) for (const auto& item : rules)
-        if (selected.empty() || selected == item.first) snapshots.try_emplace(item.first);
+        if (wanted(item.first)) snapshots.try_emplace(item.first);
     if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots)) dispatchable = false;
     if (!dispatchable) list.incomplete = true;
     std::set<std::wstring_view> blocked;
@@ -154,7 +153,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         }
     }
     for (auto& record : records) {
-        if (!selected.empty() && selected != record.id) continue;
+        if (!wanted(record.id)) continue;
         if (record.error == L"manifest-drive-unavailable") {
             list.incomplete = true;
             list.Add(record.id, record.id, record.json.At(L"manifestPath").String(), L"", L"unavailable");
@@ -201,11 +200,12 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
                 if (setup::programs::MatchesBuild(versions->second.at(entry.version), entry,
                     record.json.At(L"overrides"), std::move(*snapshot), labels, isolatedRoot)) verification = catalog.url;
             } else if (rule != rules.end()) {
-                key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels);
-                if (check && key == check->expected) {
+                key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels,projects);
+                auto* check = checks ? &checks->at(record.id) : nullptr;
+                if (check && !key.empty() && key == check->expected) {
                     check->version = entry.version;
                     check->customSettings = record.json.At(L"overrides").Has(L"settings");
-                    if (check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
+                    if (!preparing && check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
                         *snapshot,labels,isolatedRoot)) verification = check->release->url;
                 }
             }
@@ -218,30 +218,107 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
-// No network on list, launch or toggle. A background request can only recheck an existing eligible row.
+// The UI list never waits for GitHub. Read the dependency graph once per phase, not once per item.
 template<class Get, class Save>
-Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
-    const github::Rules& rules, const std::wstring& id, const std::wstring& candidate, Get& get, Save save) {
-    const auto rule = rules.find(id);
-    github::Check(rule != rules.end() && setup::programs::Hex(candidate,64));
-    SourceCheck check{candidate, {}};
-    const auto read = [&] {
+Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
+    const github::Rules& rules, const github::Rules& projects, github::SourceChecks checks, Get& get, Save save,
+    github::Recent* recent = nullptr, bool fresh = false) {
+    github::Check(!checks.empty() && checks.size() <= 128);
+    for (const auto& [id,check] : checks)
+        github::Check(rules.count(id) && setup::programs::Hex(check.expected,64));
+    const auto since = GetTickCount64();
+    const auto token = recent ? recent->Begin(checks,rules,projects,fresh,since) : 0;
+    const auto read = [&](bool preparing) {
         ProgramList list;
         std::vector<std::wstring> targets;
-        ListRegistered(root,list,targets,isolatedRoot,catalog,id,rules,&check);
-        github::Check(!list.incomplete && list.entries.array.size() == 1);
-        auto row = std::move(list.entries.array.front());
-        github::Check(row.At(L"candidate").String() == candidate);
-        return row;
+        ListRegistered(root,list,targets,isolatedRoot,catalog,{},rules,&checks,projects,preparing);
+        github::Check(!list.incomplete);
+        return std::move(list.entries);
     };
-    read();
-    const auto release = github::Inspect(rule->second, check.version, get, check.customSettings);
-    check.release = &release;
-    auto row = read();
-    github::Check(row.At(L"verification").String() == release.url);
-    row[L"sourceProof"] = Json(release.Proof());
-    save(id, release.history);
-    return row;
+    const bool cold = std::any_of(checks.begin(),checks.end(),[](const auto& pair) { return !pair.second.cached; });
+    if (cold) {
+        read(true);
+        github::Reads<Get> requests(get);
+        for (auto& [id,item] : checks) {
+            if (item.cached || item.version.empty()) continue;
+            try {
+                const auto& rule = rules.at(id);
+                item.release = std::make_shared<github::Release>(github::Inspect(
+                    rule,item.version,requests,github::TrustedProject(projects,rule)));
+                item.since = since;
+            } catch (const automation::Invalid&) {} catch (const automation::IoError&) {}
+        }
+        requests.NextPhase();
+        for (auto& [id,item] : checks) {
+            if (!item.release || item.cached) continue;
+            try {
+                github::Confirm(*item.release,rules.at(id),requests,item.customSettings);
+            } catch (const automation::Invalid&) { item.release.reset(); }
+            catch (const automation::IoError&) { item.release.reset(); }
+        }
+    }
+    auto rows = read(false);
+    auto result = Json::Array();
+    github::SourceChecks verified;
+    for (auto& row : rows.array) {
+        if (!row.Has(L"candidate") || !row.Has(L"verification")) continue;
+        const auto& id = row.At(L"id").String();
+        auto& item = checks.at(id);
+        if (!item.release || row.At(L"candidate").String() != item.expected ||
+            row.At(L"verification").String() != item.release->url) continue;
+        try {
+            save(id,item.release->history);
+            const auto elapsed = GetTickCount64() - item.since;
+            github::Check(elapsed < github::DisplayMs);
+            row[L"remainingMs"] = Json::Number(static_cast<long long>(github::DisplayMs - elapsed));
+            row[L"sourceProof"] = Json(item.release->Proof());
+            row[L"verificationKind"] = Json(item.release->project ? L"project" : L"source");
+            if (recent && elapsed < github::ReuseMs) verified.emplace(id,std::move(item));
+            result.array.push_back(std::move(row));
+        } catch (const automation::Invalid&) {} catch (const automation::IoError&) {}
+    }
+    if (recent && !recent->Finish(token,std::move(verified))) return Json::Array();
+    return result;
+}
+
+template<class Get, class Save>
+Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
+    const github::Rules& rules, const std::wstring& id, const std::wstring& candidate, Get& get, Save save,
+    const github::Rules& projects = github::EmbeddedProjects()) {
+    github::SourceChecks checks;
+    checks.try_emplace(id,candidate);
+    auto rows = VerifySources(root,isolatedRoot,catalog,rules,projects,std::move(checks),get,save);
+    github::Check(rows.array.size() == 1);
+    return std::move(rows.array.front());
+}
+
+github::Recent recentSources;
+Json OnlineProofs(const setup::Paths& paths, const Json& request, bool isolated) {
+    request.Fields({L"candidates",L"fresh"});
+    auto proofs = Json::Array();
+    if (isolated) return proofs;
+    const auto& group = request.At(L"candidates");
+    github::Check(group.type == Json::Type::Array && group.array.size() <= 128);
+    github::SourceChecks checks;
+    for (const auto& item : group.array) {
+        item.Fields({L"id",L"candidate"});
+        github::Check(checks.try_emplace(item.At(L"id").String(128),item.At(L"candidate").String(64)).second);
+    }
+    std::unique_ptr<github::Transport> session;
+    auto get = [&](const std::wstring& path, github::Format format) {
+        if (!session) session = std::make_unique<github::Transport>();
+        return (*session)(path,format);
+    };
+    const auto rows = VerifySources(paths.defaultDirectory,L"",setup::programs::EmbeddedCatalog(),
+        github::EmbeddedRules(),github::EmbeddedProjects(),std::move(checks),get,github::Remember,
+        &recentSources,request.At(L"fresh").Bool());
+    for (const auto& row : rows.array) {
+        auto proof = Json::Object();
+        for (auto field : {L"id",L"candidate",L"verification",L"verificationKind",L"sourceProof",L"remainingMs"})
+            proof[field] = row.At(field);
+        proofs.array.push_back(std::move(proof));
+    }
+    return proofs;
 }
 
 Json OnlineRow(const setup::Paths& paths, const Json& request, bool isolated) {
@@ -250,6 +327,7 @@ Json OnlineRow(const setup::Paths& paths, const Json& request, bool isolated) {
         const auto& id = request.At(L"id").String(128);
         const auto& rules = github::EmbeddedRules();
         github::Check(rules.count(id) != 0);
+        recentSources.Invalidate();
         github::Transport get;
         return VerifySource(paths.defaultDirectory,L"",setup::programs::EmbeddedCatalog(),rules,id,
             request.At(L"candidate").String(64),get,github::Remember);
@@ -589,13 +667,8 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             if (!isolated && reinterpret_cast<INT_PTR>(ShellExecuteW(reinterpret_cast<HWND>(owner), L"open", url.c_str(),
                 nullptr, nullptr, SW_SHOWNORMAL)) <= 32) return ERROR_OPEN_FAILED;
         } else if (action == SETUP_LIST_PROGRAMS) {
-            if (request.Has(L"candidate")) {
-                request.Fields({L"id", L"candidate"});
-                const auto row = OnlineRow(paths, request, isolated);
-                if (row.Has(L"sourceProof")) {
-                    response[L"sourceProof"] = row.At(L"sourceProof");
-                    response[L"verification"] = row.At(L"verification");
-                }
+            if (request.Has(L"candidates")) {
+                response[L"proofs"] = OnlineProofs(paths,request,isolated);
             } else {
                 request.Fields({});
                 response = Programs(paths, isolated);

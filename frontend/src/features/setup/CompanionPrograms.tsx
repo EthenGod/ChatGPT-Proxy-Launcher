@@ -35,7 +35,10 @@ function ProgramIcon({ program }: { program: ListedProgram }) {
 type StatusProps = { status: ListedProgram['status']; t: Translate }
 function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) {
   const adapted = isAdapted(program.status)
-  const level = !adapted ? 'unadapted' : !program.verification ? 'adapted' : program.sourceProof ? 'source' : 'verified'
+  const kind = program.verification && (program.candidate
+    ? program.sourceProof && program.verificationKind !== 'program' && program.verificationKind
+    : program.verificationKind === 'program' && 'program')
+  const level = !adapted ? 'unadapted' : !kind ? 'adapted' : kind === 'source' ? 'source' : 'verified'
   return <span className="program-badge" data-level={level}>
     {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
     <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
@@ -119,7 +122,10 @@ export function ProgramDetails({ program, t, service, onChanged, onSaved }: { on
     </dl>}
     {isAdapted(program.status) && program.revision?.startsWith('reg:') &&
       <ProgramSettings program={program} service={service} t={t} onSaved={onSaved} />}
-    {program.sourceProof && <p className="program-description" ref={observeTextReflow}>{t('ui.programs.sourcenote')}</p>}
+    {program.verification && <p className="program-description" ref={observeTextReflow}>
+      {t(program.verificationKind === 'project' ? 'ui.programs.projectnote'
+        : program.sourceProof ? 'ui.programs.sourcenote' : 'ui.programs.programnote')}
+    </p>}
     <dl className="program-properties">
       {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {
         const url = field === 'verification' ? program.verification : display?.[field]
@@ -150,6 +156,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const [pending, setPending] = useState(false)
   const showLoading = useDelayedLoading(active && pending && !list && !issue)
   const [request, refresh] = useReducer(n => n + 1, 0)
+  const forceCheck = useRef(false)
   const results = useRef<HTMLDivElement>(null)
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
@@ -163,24 +170,27 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     let expiry: number | undefined
     const queue = checks.current
     async function checkSources(result: ProgramList) {
-      if (!service.verifySource) return
-      let entries = result.entries
-      for (const row of result.entries) {
+      if (!service.verifySources || !current) return
+      const candidates = result.entries.flatMap(({ id, candidate, verification }) =>
+        candidate && !verification ? [{ id, candidate }] : [])
+      if (!candidates.length) return
+      const fresh = forceCheck.current
+      forceCheck.current = false
+      const matches = await service.verifySources(candidates, fresh).catch(() => [])
+      if (!current || !matches.length) return
+      const byId = new Map(matches.map(match => [match.id, match]))
+      const entries = result.entries.map(row => {
+        const proof = byId.get(row.id)
+        return proof && proof.candidate === row.candidate ? { ...row, ...proof } : row
+      })
+      setList({ ...result, entries })
+      onRefresh(entries)
+      // A focus refresh cannot extend the original evidence lifetime. Never poll.
+      expiry = window.setTimeout(() => {
         if (!current) return
-        if (!row.candidate || row.verification) continue
-        const match = await service.verifySource(row.id, row.candidate).catch(() => undefined)
-        if (!current || !match) continue
-        entries = entries.map(item => item.id === row.id ? { ...item, ...match } : item)
-        setList({ ...result, entries })
-        onRefresh(entries)
-        // Never poll. After expiry the user can explicitly refresh to obtain fresh evidence.
-        expiry ??= window.setTimeout(() => {
-          if (!current) return
-          current = false
-          setList(result)
-          onRefresh(result.entries)
-        }, 5 * 60_000)
-      }
+        setList(result)
+        onRefresh(result.entries)
+      }, Math.min(...matches.map(match => match.remainingMs)))
     }
     void service.listPrograms().then(result => {
       if (!current) return
@@ -189,7 +199,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       setList(result)
       setIssue(null)
       onRefresh(result.entries)
-      if (result.incomplete || !service.verifySource || !result.entries.some(row => row.candidate)) return
+      if (result.incomplete || !service.verifySources || !result.entries.some(row => row.candidate)) return
       const run = () => {
         queue.busy = true
         queue.next = undefined
@@ -246,6 +256,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       // A failed refresh may keep the previous rows, but cannot confirm their files.
       if (issue) {
         delete row.verification
+        delete row.verificationKind
         delete row.sourceProof
       }
       if (program.display) {
@@ -262,7 +273,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       <div className="programs-label"><h2 ref={observeTextReflow} id="programs-title">{t('ui.programs')}</h2>{help}</div>
       <div className="program-actions">
         <Hint label={t('ui.programs.refresh')}><Button className="icon-button program-refresh" disabled={locked || pending}
-          focusableWhenDisabled={pending && !locked} aria-label={t('ui.programs.refresh')} aria-busy={pending} onClick={refresh}>
+          focusableWhenDisabled={pending && !locked} aria-label={t('ui.programs.refresh')} aria-busy={pending} onClick={() => { forceCheck.current = true; refresh() }}>
           <RefreshCw size={15} style={{ transform: 'rotate(' + request * 180 + 'deg)' }} /></Button></Hint>
         <Hint label={t('setup.action.openstartup')}><Button className="icon-button" disabled={locked} aria-label={t('setup.action.openstartup')} onClick={onOpen}><FolderOpen size={16} /></Button></Hint>
         <Button className="control-button program-add" disabled={locked} onClick={onAdd}><Plus size={15} />{t('setup.action.add')}</Button>

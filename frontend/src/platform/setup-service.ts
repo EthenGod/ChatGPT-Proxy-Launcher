@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
 import { isAdapted } from '../features/setup/contract'
-import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, ProgramForm, ProgramResult, UpdateInfo, ProgramDisplay, Detection } from '../features/setup/contract'
+import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, SourceProof, ProgramForm, ProgramResult, UpdateInfo, ProgramDisplay, Detection } from '../features/setup/contract'
 import type { MessageKey } from '../i18n'
 import catalog from '../../../locales/zh-CN.json'
 
@@ -54,7 +54,7 @@ export function parseProgramList(value: unknown): ProgramList {
       ? row.candidate : undefined
     const revision = typeof row.revision === 'string' && /^(?:reg:[0-9a-f]{64}|(?:on|off):\d{1,20}:\d{1,20}:\d{1,20})$/.test(row.revision) ? row.revision : undefined
     return { id: row.id, name: row.name, path: row.path, arguments: row.arguments, status: row.status as ListedProgram['status'],
-      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }), ...(verification && { verification }), ...(candidate && { candidate }) }
+      ...(icon && { icon }), ...(display && { display }), ...(revision && { revision }), ...(verification && { verification, verificationKind: 'program' }), ...(candidate && { candidate }) }
   })
   return { entries, incomplete: list.incomplete }
 }
@@ -108,11 +108,23 @@ export function createSetupService(): DesktopSetupService {
       call<ProgramResult>('program_settings', { request: { id, revision, manifest, values, restart } }),
     chooseSettingFile: async () => (await call<{ path: string }>('choose_setting_file')).path || undefined,
     setProgramEnabled: (key, revision, enabled) => call<void>('set_program_enabled', { key, revision, enabled }),
-    verifySource: async (id, candidate) => {
-      const { verification, sourceProof } = nativeRecord(await invoke('verify_program_source', { id, candidate }))
-      if (typeof sourceProof === 'string' && /^[0-9a-f]{64}$/.test(sourceProof) && typeof verification === 'string'
-        && /^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+\/releases\/tag\/[a-zA-Z0-9_.-]+$/.test(verification)
-        && !verification.includes('..')) return { verification, sourceProof }
+    verifySources: async (candidates, fresh) => {
+      const { proofs } = nativeRecord(await invoke('verify_program_source', { candidates, fresh }))
+      if (!Array.isArray(proofs) || proofs.length > candidates.length) return []
+      const pending = new Map(candidates.map(({ id, candidate }) => [id, candidate]))
+      const matches: SourceProof[] = []
+      for (const proof of proofs) {
+        const { id, candidate, verification, verificationKind, sourceProof, remainingMs } = nativeRecord(proof)
+        if (typeof id !== 'string' || typeof candidate !== 'string' || pending.get(id) !== candidate
+          || !/^[a-f0-9]{64}$/.test(candidate) || (verificationKind !== 'source' && verificationKind !== 'project')
+          || typeof sourceProof !== 'string' || !/^[a-f0-9]{64}$/.test(sourceProof) || typeof verification !== 'string'
+          || !/^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+\/releases\/tag\/[a-zA-Z0-9_.-]+$/.test(verification)
+          || verification.includes('..') || typeof remainingMs !== 'number' || !Number.isInteger(remainingMs)
+          || remainingMs <= 0 || remainingMs > 300_000) return []
+        pending.delete(id)
+        matches.push({ id, candidate, verification, verificationKind, sourceProof, remainingMs })
+      }
+      return matches
     },
     openProgramLink: (id, field, url, requireVerified, proof) =>
       call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified, ...(proof && { proof }) }),

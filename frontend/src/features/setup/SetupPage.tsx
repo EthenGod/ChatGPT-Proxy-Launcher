@@ -698,7 +698,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         ? <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
           onSaved={revision => {
             setInspectedProgram(current => current?.id === inspectedProgram.id && current.revision === inspectedProgram.revision
-              ? { ...current, revision, verification: undefined, candidate: undefined, sourceProof: undefined } : current)
+              ? { ...current, revision, verification: undefined, verificationKind: undefined, candidate: undefined, sourceProof: undefined } : current)
             setProgramRevision(previous => previous + 1)
           }}
           onChanged={() => {

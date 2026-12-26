@@ -61,16 +61,20 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         return doc;
     };
     const auto rules = github::LoadRules(directory(source));
+    const auto projectBytes = setup::chatroute::Asset(117,false);
+    REQUIRE(Sha256(projectBytes) == ProjectSnapshotSha256);
+    REQUIRE(github::ApprovedRules(projectBytes, ProjectSnapshotSha256).size() == github::EmbeddedProjects().size());
+    REQUIRE(github::ApprovedRules(embedded, ProjectSnapshotSha256).empty());
     for (auto path : {L"CON.dll", L"aux/x.dll", L"SDK/windivert.DLL",L"../test",L"file:stream",L"sdk",
         L"ChatRoute.exe", L"Companion.ui.json", L"file~1.dll", L"bad\\name"}) {
         auto bad = source;
         bad[L"dependencies"].array.emplace_back(path);
         REQUIRE(rejected([&] { github::LoadRules(directory(bad)); }));
     }
-    const auto candidate = [&](const Catalog& pins, const github::Rules& sources) {
+    const auto candidate = [&](const Catalog& pins, const github::Rules& sources, const github::Rules& projects = {}) {
         ProgramList programs;
         std::vector<std::wstring> targets;
-        ListRegistered(root,programs,targets,isolated,pins,id,sources);
+        ListRegistered(root,programs,targets,isolated,pins,id,sources,nullptr,projects);
         const auto& row = programs.entries.array.at(0);
         return row.Has(L"candidate") ? row.At(L"candidate").String() : std::wstring{};
     };
@@ -89,10 +93,20 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         else REQUIRE(candidate(catalog,approved)==key);
     }
     REQUIRE(candidate({},rules).empty());
+    auto unpinned = catalog;
+    unpinned.programs.clear();
+    REQUIRE(candidate(unpinned,rules).empty());
+    REQUIRE(candidate(unpinned,rules,rules) == key);
+    auto different = source;
+    different[L"id"] = Json(L"org.example.other");
+    REQUIRE(!github::TrustedProject(rules,different));
+    different = source;
+    different[L"ownerId"] = Json::Number(321);
+    REQUIRE(candidate(unpinned,rules,github::LoadRules(directory(different))).empty());
     auto collision = catalog;
     collision.programs[id][version] = build;
     collision.programs[id][version][L"entrySha256"] = Json(std::wstring(64,L'a'));
-    REQUIRE(candidate(collision,rules).empty());
+    REQUIRE(candidate(collision,rules).empty() && candidate(collision,rules,rules).empty());
     for (auto field : {L"developer",L"repository",L"minimumVersion",L"launchPolicySha256"}) {
         auto bad = source;
         bad[field] = Json(field == std::wstring_view(L"minimumVersion") ? L"99.0.0" :
@@ -162,13 +176,61 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         if (fault == L"state") list.front()[L"state"] = Json(L"starter");
         if (fault == L"duplicate") list.push_back(list.front());
         int repos = 0, releases = 0, downloads = 0, refs = 0, annotated = 0;
+        std::atomic<int> requests{0};
+        auto newer = latest, nextBuild = attachment;
+        newer[L"id"] = Json::Number(10);
+        newer[L"url"] = Json(L"https://api.github.com" + base + L"/releases/10");
+        newer[L"tag_name"] = nextBuild[L"tag"] = Json(L"suite-v6");
+        nextBuild[L"version"] = Json(L"2.0.1");
+        newer[L"assets"].array.push_back(asset(L"chatroute.build.json",18,WriteJson(nextBuild)));
+        bool revoke = false;
+        const bool project = fault == L"project" || fault == L"project-revoked";
+        const bool prior = fault == L"prior";
+        const bool shared = fault == L"shared";
+        auto companion = rule, otherBuild = data;
+        const std::wstring otherId = L"org.example.other";
+        const auto registry = setup::Join(root,automation::contract::RegistryFolder);
+        const auto otherPath = setup::Join(registry,otherId+L".json");
+        auto live = directory(rule);
+        std::string registration;
+        if (shared) {
+            const auto folder = setup::Join(isolated,L"second-component");
+            github::Check(CreateDirectoryW(folder.c_str(),nullptr) != FALSE);
+            auto definition = ParseJson(original);
+            auto display = ParseJson(setup::chatroute::Asset(108,true));
+            auto record = ParseJson(automation::ReadBytes(setup::Join(registry,id+L".json")));
+            companion[L"id"] = otherBuild[L"id"] = definition[L"id"] = display[L"id"] = record[L"id"] = Json(otherId);
+            companion[L"release"][L"asset"] = Json(L"other.build.json");
+            companion[L"dependencies"] = Json::Array();
+            otherBuild[L"files"] = Json::Object();
+            companion[L"launchPolicySha256"] = otherBuild[L"manifestSha256"] = Json(Sha256(WriteJson(definition)));
+            otherBuild[L"displaySha256"] = Json(Sha256(WriteJson(display)));
+            Put(setup::Join(folder,L"companion.json"),WriteJson(definition));
+            Put(setup::Join(folder,L"companion.ui.json"),WriteJson(display));
+            Put(setup::Join(folder,L"ChatRoute.exe"),fixture);
+            record[L"manifestPath"] = Json(setup::Join(folder,L"companion.json"));
+            registration = WriteJson(record);
+            Put(otherPath,registration);
+            list.push_back(asset(L"other.build.json",19,WriteJson(otherBuild)));
+            live[L"sources"].array.push_back(companion);
+        }
         auto get = [&](const std::wstring& path, github::Format format) {
+            ++requests;
+            if (fault == L"bench") std::this_thread::sleep_for(std::chrono::milliseconds(10));
             if (fault == L"timeout") throw automation::Invalid("timeout");
             if (path == base) {
                 if (++repos == 2 && fault == L"transfer") repo[L"id"] = Json::Number(888);
                 return WriteJson(repo);
             }
-            if (path == base + L"/releases/latest") {
+            if (path == base + L"/releases?per_page=6&page=1") {
+                auto page = Json::Array();
+                if (prior) page.array = {newer,release};
+                return WriteJson(page);
+            }
+            if (prior && path == base + L"/releases/latest") { ++releases; return WriteJson(newer); }
+            if (prior && path == base + L"/releases/assets/18") return WriteJson(nextBuild);
+            if (path == base + L"/releases/7" ||
+                path == base + (assets ? L"/releases/tags/" + tag : L"/releases/latest")) {
                 if (++releases == 2 && fault == L"race") list.front()[L"id"] = Json::Number(999);
                 return WriteJson(release);
             }
@@ -188,22 +250,110 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
                 ++downloads;
                 return WriteJson(data) + (fault == L"body" ? " " : "");
             }
+            if (shared && path == base + L"/releases/assets/19") return WriteJson(otherBuild);
             if (path == hub) return WriteJson(official);
+            if (path == hub + L"/contents/trusted-projects.json?ref=main" && format == github::Format::Catalog) {
+                if (fault == L"project-revoked") return std::string(R"({"schemaVersion":1,"sources":[]})");
+                return WriteJson(directory(shared ? companion : rule));
+            }
             if (path == hub + L"/contents/github-sources.json?ref=main" && format == github::Format::Catalog) {
-                if (fault == L"revoked") return std::string(R"({"schemaVersion":1,"sources":[]})");
+                if (revoke || fault == L"revoked") return std::string(R"({"schemaVersion":1,"sources":[]})");
                 if (fault == L"local") Put(package,original.substr(0,original.size()-1)+" ");
-                return WriteJson(directory(rule));
+                return WriteJson(live);
             }
             throw std::runtime_error("unexpected endpoint");
         };
         const auto sources = github::LoadRules(directory(rule));
         bool saved = false;
         const auto save = [&](const auto&,const Json& value) { history = value; saved = true; };
-        const auto row = VerifySource(root,isolated,catalog,sources,id,key,get,save);
+        if (fault == L"bench" || fault == L"warm") {
+            github::Recent cache;
+            auto run = [&](bool fresh = false) {
+                github::SourceChecks items;
+                items.try_emplace(id,key);
+                saved = false;
+                return VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,&cache,fresh);
+            };
+            for (int i = 0; i < 6; ++i) {
+                requests = 0;
+                const auto start = std::chrono::steady_clock::now();
+                auto rows = run();
+                if (fault == L"bench") printf("TRUST %d calls=%d %.2f ms\n",i,requests.load(),
+                    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+                if (!saved || rows.array.size() != 1 || requests != (i ? 0 : 10) ||
+                    rows.array.front().At(L"verificationKind").String() != L"source") return false;
+            }
+            if (fault == L"bench") return true;
+            const auto exe = setup::Join(automation::ParentPath(package),build.At(L"entry").String());
+            auto changed = fixture;
+            changed.back() ^= 1;
+            Put(exe,changed);
+            const auto stale = run();
+            Put(exe,fixture);
+            if (!stale.array.empty() || saved || requests || run().array.empty() || !requests) return false;
+            revoke = true;
+            if (!run(true).array.empty() || saved || !run().array.empty()) return false;
+            return true;
+        }
+        if (shared) {
+            const auto both = github::LoadRules(live);
+            const auto trusted = github::LoadRules(directory(companion));
+            ProgramList programs;
+            std::vector<std::wstring> targets;
+            ListRegistered(root,programs,targets,isolated,catalog,{},both,nullptr,trusted);
+            github::SourceChecks group;
+            for (const auto& item : programs.entries.array)
+                group.try_emplace(item.At(L"id").String(),item.At(L"candidate").String());
+            const auto rows = VerifySources(root,isolated,catalog,both,trusted,std::move(group),get,save);
+            automation::RemoveUnchangedFile(otherPath,registration);
+            if (rows.array.size() != 2 || requests != 12 || repos != 2 || refs != 2) return false;
+            for (const auto& item : rows.array) {
+                const bool isOther = item.At(L"id").String() == otherId;
+                if (item.At(L"verificationKind").String() != (isOther ? L"project" : L"source")) return false;
+            }
+            printf("TRUST same repo, 2 components, distinct grants: %d calls\n",requests.load());
+            return true;
+        }
+        const auto row = VerifySource(root,isolated,project ? unpinned : catalog,sources,id,key,get,save,
+            project ? sources : github::Rules{});
+        if (row.At(L"verificationKind").String() != (project ? L"project" : L"source")) return false;
+        if (project && row.At(L"sourceProof").String() == github::Hash(history)) return false;
         return saved && Hex(row.At(L"sourceProof").String(),64) && repos == 2 && releases == 2 &&
             refs == 2 && annotated == (assets ? 0 : 1) && downloads == (assets ? 0 : 1);
     };
+    REQUIRE(test(L"bench") && test(L"warm") && test(L"shared"));
+    REQUIRE(test(L"prior"));
     REQUIRE(test(L""));
+    const auto previous = history;
+    REQUIRE(test(L"project") && github::Advances(previous,history));
+    {
+        github::Recent cache;
+        const auto group = [&] {
+            github::SourceChecks items;
+            items.try_emplace(id,key);
+            return items;
+        };
+        auto warm = group();
+        auto& match = warm.at(id);
+        match.since = 20;
+        match.release = std::make_shared<github::Release>();
+        match.release->history = previous;
+        auto empty = group();
+        auto token = cache.Begin(empty,rules,{},false,20);
+        REQUIRE(cache.Finish(token,github::SourceChecks(warm)));
+        auto hit = group();
+        token = cache.Begin(hit,rules,{},false,20+github::ReuseMs-1);
+        REQUIRE(hit.at(id).cached && cache.Finish(token,std::move(hit)));
+        auto expired = group();
+        token = cache.Begin(expired,rules,{},false,20+github::ReuseMs);
+        REQUIRE(!expired.at(id).cached && cache.Finish(token,github::SourceChecks(warm)));
+        auto revised = group();
+        token = cache.Begin(revised,rules,rules,false,30);
+        REQUIRE(!revised.at(id).cached);
+        cache.Invalidate();
+        REQUIRE(!cache.Finish(token,std::move(warm)));
+    }
+    REQUIRE(rejected([&] { test(L"project-revoked"); }));
     REQUIRE(github::Advances(history,history));
     auto next = history;
     next[L"release"] = Json::Number(9);

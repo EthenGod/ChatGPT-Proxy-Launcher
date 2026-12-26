@@ -113,8 +113,8 @@ inline Rules LoadRules(const Json& doc) {
     }
     return result;
 }
-inline Rules ApprovedRules(std::string_view bytes) {
-    if (bytes.size() > 65536 || Sha256(bytes) != SourceSnapshotSha256) return {};
+inline Rules ApprovedRules(std::string_view bytes, std::wstring_view pin = SourceSnapshotSha256) {
+    if (bytes.size() > 65536 || Sha256(bytes) != pin) return {};
     const auto snapshot = automation::ParseJson(bytes);
     Check(Hex(snapshot.At(L"commit").String(), 40));
     return LoadRules(snapshot.At(L"catalog"));
@@ -128,13 +128,29 @@ inline const Rules& EmbeddedRules() {
     return rules;
 }
 
+inline const Rules& EmbeddedProjects() {
+    static const Rules projects = []() -> Rules {
+        try { return ApprovedRules(chatroute::Asset(117, false), ProjectSnapshotSha256); }
+        catch (const automation::Invalid&) { return {}; }
+        catch (const IoError&) { return {}; }
+    }();
+    return projects;
+}
+inline bool TrustedProject(const Rules& projects, const Json& source) {
+    const auto match = projects.find(source.At(L"id").String());
+    return match != projects.end() && automation::WriteJson(match->second) == automation::WriteJson(source);
+}
+
 // Never demote a pinned version to a less restrictive online check, even if the local digest failed.
 inline std::wstring Candidate(const Catalog& fixed, const Json& rule, const chain::Entry& entry,
-    const Json& record, Json manifest, const Json& display, std::string_view labels) {
+    const Json& record, Json manifest, const Json& display, std::string_view labels,
+    const Rules& projects = EmbeddedProjects()) {
     try {
         const auto pinned = fixed.programs.find(entry.id);
         if (fixed.url.empty()) return {};
-        if (pinned != fixed.programs.end()) {
+        if (pinned == fixed.programs.end() || pinned->second.empty()) {
+            if (!TrustedProject(projects, rule)) return {};
+        } else {
             if (pinned->second.count(entry.version)) return {};
             for (const auto& item : pinned->second) {
                 if (item.second.At(L"developer").String() != rule.At(L"developer").String() ||

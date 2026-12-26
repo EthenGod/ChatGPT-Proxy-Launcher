@@ -116,6 +116,22 @@ describe('desktop command boundary', () => {
     await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
     expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl, requireVerified: false })
   })
+  it('binds batch proofs to exact candidates and rejects invalid scope, expiry or duplicate results', async () => {
+    const service = createSetupService()
+    const input = { id: 'org.example.demo', candidate: 'b'.repeat(64) }
+    const proof = { ...input, verification: 'https://github.com/example/demo/releases/tag/suite-v5',
+      sourceProof: 'c'.repeat(64), verificationKind: 'project', remainingMs: 10000 }
+    vi.mocked(invoke).mockResolvedValueOnce({ proofs: [proof] })
+    expect(await service.verifySources!([input], true)).toEqual([proof])
+    expect(invoke).toHaveBeenCalledWith('verify_program_source', { candidates: [input], fresh: true })
+    for (const change of [{ id: 'unknown' }, { candidate: '3'.repeat(64) }, { remainingMs: 0 },
+      { verificationKind: 'program' }, { verificationKind: undefined }, { verification: 'https://example.org/demo' }]) {
+      vi.mocked(invoke).mockResolvedValueOnce({ proofs: [{ ...proof, ...change }] })
+      expect(await service.verifySources!([input], false)).toEqual([])
+    }
+    vi.mocked(invoke).mockResolvedValueOnce({ proofs: [proof, proof] })
+    expect(await service.verifySources!([input, { ...input, id: 'other' }], false)).toEqual([])
+  })
   it('accepts only pinned native verification links for valid registrations', () => {
     const url = 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + 'a'.repeat(40) + '/catalog.json'
     const read = (status: string, verification?: string) => parseProgramList({ incomplete: false, entries: [{
