@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionRunner.h"
 #include "CompanionProtocol.h"
+#include "UpdateSchedule.h"
 #include "AppVersion.h"
 #include "NativeMemory.h"
 #include "ProcessEnvironment.h"
@@ -98,10 +99,31 @@ bool DirectoryExists(const std::wstring& path) {
     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) throw Invalid("invalid-startup-directory");
     return true;
 }
-AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& info, const std::wstring& runId, unsigned attempt, ULONGLONG globalDeadline, std::map<companions::Kind, std::wstring>& hosts) {
+// A leaf checker has no readiness consumers. Keep only its handles and context
+// alive while we dispatch the rest, then collect it against the original deadline.
+struct PendingChecker {
+    AttemptFiles files;
+    Handle process;
+    ULONGLONG began=0, deadline=0;
+    size_t index=0;
+    Json Collect() const {
+        const auto now=GetTickCount64();
+        const auto status=WaitForSingleObject(process.value,deadline>now?static_cast<DWORD>(deadline-now):0);
+        DWORD code=0;
+        const auto elapsed=GetTickCount64()-began;
+        if (status==WAIT_TIMEOUT) return Item(updates::CheckerId,L"timeout-running",L"ready-timeout",1,elapsed);
+        if (status!=WAIT_OBJECT_0 || !GetExitCodeProcess(process.value,&code))
+            return Item(updates::CheckerId,L"tracking-unknown",L"exit-query-failed",1,elapsed);
+        return Item(updates::CheckerId,code?L"failed":L"completed",code?L"exit-code-"+std::to_wstring(code):L"",1,elapsed);
+    }
+};
+AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& info, const std::wstring& runId, unsigned attempt, ULONGLONG globalDeadline, std::map<companions::Kind, std::wstring>& hosts, PendingChecker* pending) {
     const auto began = GetTickCount64();
     const auto deadline = std::min(globalDeadline, began + e.timeout);
-    const auto token = Random(), attemptId = Random(); AttemptFiles files; files.Create(token);
+    const auto token = Random(), attemptId = Random();
+    AttemptFiles local;
+    auto& files=pending?pending->files:local;
+    files.Create(token);
     // Context and serialization buffers are no longer needed while waiting for the child.
     {
         auto context = Json::Object();
@@ -179,8 +201,14 @@ AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& inf
         if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
             const DWORD error = GetLastError(); return {L"failed", L"create-process-" + std::to_wstring(error), Transient(error), true};
         }
-        process.Reset(pi.hProcess);
         Handle thread(pi.hThread);
+        if (pending) {
+            pending->process.Reset(pi.hProcess);
+            pending->began=began;
+            pending->deadline=deadline;
+            return {L"pending",L"",false,false};
+        }
+        process.Reset(pi.hProcess);
     }
     bool acknowledged = false, failed = false, retryable = false;
     std::wstring code, success = L"ready"; ULONGLONG observedAt = 0;
@@ -341,6 +369,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             catch (...) { policyError = L"registry-read-failed"; }
         }
         const auto reserve = !records.empty() && companions::HasEntries(legacy) ? std::min<DWORD>(1000, policy.budget / 10) : 0;
+        PendingChecker pending;
         const auto deadline = endOfChain - reserve;
         if (!policyError.empty()) items.array.push_back(Item(L"registry", L"failed", policyError));
         else if (!records.empty()) try {
@@ -370,13 +399,36 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
                         if (dep == records.end() || !success[d.id] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
                     }
+                    const bool builtIn=e.id==updates::CheckerId &&
+                        automation::SamePath(e.target,updates::Image(options.root));
+                    bool defer=false, trusted=false;
+                    Handle pin;
+                    if (dependencies && builtIn) try {
+                        const auto& hours=e.config.At(L"hours").String(3);
+                        const bool valid=hours==L"0" || hours==L"6" || hours==L"12" || hours==L"24" ||
+                            hours==L"72" || hours==L"168";
+                        if (valid && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
+                            e.arguments.size()==1 && e.arguments.front()==L"--check" && e.attempts==1 && e.hidden && !e.safe &&
+                            e.exitCodes.size()==1 && e.exitCodes.front()==0) {
+                            defer=GetTickCount64()+5500>=deadline || !updates::Due(updates::Now(),
+                                updates::ReadTime(L"Last"),updates::ReadTime(L"Retry"),static_cast<unsigned>(std::stoul(hours)));
+                            if (!defer) trusted=updates::Pinned(options.root,pin);
+                        }
+                    } catch (...) { trusted=false; }
                     if (!dependencies) result = Item(r.id, L"skipped-dependency", L"dependency-unavailable");
+                    else if (defer) result=Item(r.id,L"completed");
+                    else if (builtIn && !trusted) result=Item(r.id,L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
                     else {
+                        const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
+                            return std::any_of(other.entry.dependencies.begin(),other.entry.dependencies.end(),
+                                [&](const Dependency& dep){ return dep.id==e.id; });
+                        });
+                        if (overlap) pending.index=items.array.size();
                         const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
                             ++tries;
-                            try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts); }
+                            try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts,overlap?&pending:nullptr); }
                             catch (const Invalid& ex) { outcome = {std::string(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
                             if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
@@ -394,6 +446,8 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         legacyResults = &items; activeRecords = &records;
         try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, endOfChain, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
         legacyResults = nullptr; activeRecords = nullptr;
+        if (pending.process && pending.index<items.array.size() && items.array[pending.index].At(L"status").text==L"pending")
+            items.array[pending.index]=pending.Collect();
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
             report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial");
         }

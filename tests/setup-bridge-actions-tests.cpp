@@ -614,6 +614,27 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(call(SETUP_CHATROUTE, add) != 0 && !commit);
             REQUIRE(automation::ReadBytes(package) == "different file" && GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
         }
+        {
+            const auto checkReg=setup::Join(registry,std::wstring(updates::CheckerId)+L".json");
+            Put(checkReg,"foreign");
+            REQUIRE(!setup::ProvisionUpdate(paths,nullptr,true) && setup::PendingUpdate(paths));
+            REQUIRE(automation::ReadBytes(checkReg)=="foreign");
+            REQUIRE(DeleteFileW(checkReg.c_str()));
+            REQUIRE(call(SETUP_LOCAL_UPDATE,automation::ParseJson(R"({"retry":true})"))==0 && commit==1);
+            REQUIRE(!setup::PendingUpdate(paths));
+            const auto first=automation::ReadBytes(checkReg);
+            const auto checker=chain::ReadManifest(automation::ParseJson(first).At(L"manifestPath").String());
+            REQUIRE(checker.priority==chain::Priority::Low && checker.config.At(L"hours").String()==L"24" &&
+                checker.config.At(L"channel").String()==L"important");
+            REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(checkReg)==first);
+            auto off=automation::ParseJson(first);
+            off[L"overrides"][L"enabled"]=Json(false);
+            Put(checkReg,automation::WriteJson(off));
+            REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(checkReg)==automation::WriteJson(off));
+            REQUIRE(DeleteFileW(checkReg.c_str()));
+            REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && GetFileAttributesW(checkReg.c_str())==INVALID_FILE_ATTRIBUTES);
+            REQUIRE(call(SETUP_LOCAL_UPDATE,automation::ParseJson(R"({"retry":true})"))==ERROR_RETRY && commit==0);
+        }
         const auto manifest = setup::Join(root, L"tool.json");
         auto spec = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.tool","name":"Example Tool","version":"1.0.0","requires":[],"entry":{"runtime":"exe","path":"tool.exe"},"readiness":{"mode":"exit-code"}})");
         Put(manifest, automation::WriteJson(spec));

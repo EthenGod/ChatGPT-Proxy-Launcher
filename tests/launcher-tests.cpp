@@ -95,6 +95,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 #define FreeEnvironmentStringsW TestFreeEnvironment
 #define OpenAlias TestOpenAlias
 #define Activate TestActivate
+#define CHATGPT_NO_USER_REPAIR
 #include "../src/ChatGPTProxyLauncher.cpp"
 #undef NotifyLaunch
 #undef Activate

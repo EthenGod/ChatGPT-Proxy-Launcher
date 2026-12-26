@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "LaunchFallback.h"
 
@@ -77,6 +78,9 @@ Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = fals
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,
     std::wstring& deployedTarget, bool isolated = false);
+Result RestoreManagedEnv(const Paths& paths,const Options& options);
+Result PublishManaged(const std::wstring& path,std::string_view bytes,const std::string* previous);
+void RememberMcp(const std::wstring& path,const BYTE* bytes,size_t length) noexcept;
 Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
     const std::wstring& from, bool isolated);
 Result Preflight(const Paths& paths, const Options& options, Payload payload);

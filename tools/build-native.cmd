@@ -24,6 +24,8 @@ if not exist work mkdir work
 if not exist "%launcherDir%" mkdir "%launcherDir%"
 call tools\build-notice.cmd "%objectDir%" "%launcherDir%"
 if errorlevel 1 exit /b %errorlevel%
+call tools\build-update.cmd "%objectDir%"
+if errorlevel 1 exit /b 1
 set "digestFlags="
 if /i "%~1"=="native" set "digestFlags=/d NOTICE_NATIVE"
 if /i "%~1"=="test-launcher" set "digestFlags=/d NOTICE_TEST"

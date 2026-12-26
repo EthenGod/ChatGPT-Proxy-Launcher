@@ -98,7 +98,8 @@ export function createSetupService(): DesktopSetupService {
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     checkUpdate: (manual, preview) => call<UpdateInfo>('query_update', { request: { manual, preview } }),
     openRelease: tag => call<void>('local_update', { request: { tag } }),
-    updateInstalled: (directory, from) => call<{ version: string }>('local_update', { request: { directory, from } }),
+    retryUpdate: () => call('local_update', { request: { retry: true } }),
+    updateInstalled: (directory, from) => call<{ version: string; pendingUpdate?: boolean }>('local_update', { request: { directory, from } }),
     readProgramSettings: async (id, revision) => {
       const form = await call<ProgramForm>('program_settings', { request: { id, revision } })
       return form.fields?.length ? form : undefined

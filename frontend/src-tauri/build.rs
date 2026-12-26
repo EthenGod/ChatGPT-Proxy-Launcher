@@ -161,6 +161,18 @@ fn main() {
     resource(109, catalog_path);
     resource(110, source_path);
     resource(111, settings_path);
+    let helper_dir = if launcher_dir == "outputs" {
+        "work"
+    } else {
+        launcher_dir
+    };
+    resource(
+        113,
+        root.join(helper_dir)
+            .join("update/ChatGPTLauncherUpdate.exe"),
+    );
+    resource(114, root.join("src/UpdateProgram.json"));
+    resource(115, root.join("src/UpdateDisplay.json"));
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));

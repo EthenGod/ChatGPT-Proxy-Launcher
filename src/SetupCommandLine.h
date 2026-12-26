@@ -4,6 +4,8 @@
 #include "StartupIntegration.h"
 
 namespace setup {
+bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated=false) noexcept;
+bool PendingUpdate(const Paths& paths) noexcept;
 struct AutomationCommand {
     std::wstring operation, requestPath, resultPath;
     std::wstring manifestPath, entryId;

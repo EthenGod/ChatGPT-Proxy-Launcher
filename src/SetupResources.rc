@@ -3,10 +3,14 @@
 #include "SetupResources.h"
 #include "AppVersion.h"
 IDI_CHATGPT ICON "../assets/ChatGPT.ico"
+114 RCDATA "UpdateProgram.json"
+115 RCDATA "UpdateDisplay.json"
 #ifdef SETUP_STANDALONE_NATIVE
+113 RCDATA "../work/ui-native/update/ChatGPTLauncherUpdate.exe"
 IDR_LAUNCHER RCDATA "../work/ui-native/ChatGPTProxyLauncher.exe"
 IDR_NOTICE RCDATA "../work/ui-native/ChatGPTLauncherNotice.exe"
 #else
+113 RCDATA "../work/update/ChatGPTLauncherUpdate.exe"
 IDR_LAUNCHER RCDATA "../outputs/ChatGPTProxyLauncher.exe"
 IDR_NOTICE RCDATA "../outputs/ChatGPTLauncherNotice.exe"
 #endif

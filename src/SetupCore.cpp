@@ -499,6 +499,51 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     if (result) result.commit = CommitState::Committed;
     return result;
 }
+Result PublishManaged(const std::wstring& path,std::string_view bytes,const std::string* previous) {
+    automation::CheckPlainPath(path);
+    return WriteAtomicBytes(path,reinterpret_cast<const BYTE*>(bytes.data()),bytes.size(),previous!=nullptr,
+        previous?std::optional<std::string_view>(*previous):std::nullopt);
+}
+// Record only the ownership header beside the configuration it covers. An
+// explicit restore invalidates this receipt without touching the old backups.
+void RememberMcp(const std::wstring& path,const BYTE* bytes,size_t length) noexcept try {
+    if (!bytes && length) return;
+    const auto receipt=path+L".launcher-owner";
+    automation::CheckPlainPath(receipt);
+    Snapshot old;
+    if (!ReadFileBytes(receipt,old,true)) return;
+    constexpr std::string_view prefix="# ChatGPT Launcher MCP v1 ";
+    constexpr std::string_view disabled="launcher-disabled";
+    const auto before=Bytes(old.data);
+    if (old.exists && before!=disabled && before.substr(0,prefix.size())!=prefix) return;
+    std::string_view value(bytes?reinterpret_cast<const char*>(bytes):"",length);
+    if (value.substr(0,3)=="\xef\xbb\xbf") value.remove_prefix(3);
+    value=value.substr(0,value.find_first_of("\r\n"));
+    if (value.size()>230 || value.substr(0,prefix.size())!=prefix) value=disabled;
+    if (value==before || (!old.exists && value==disabled)) return;
+    WriteAtomicBytes(receipt,reinterpret_cast<const BYTE*>(value.data()),value.size(),old.exists,
+        old.exists?std::optional<std::string_view>(before):std::nullopt);
+} catch (...) {}
+Result RestoreManagedEnv(const Paths& paths,const Options& options) {
+    if (!options.proxy || !options.codexEnv || paths.codexEnvFile.empty()) return {};
+    automation::CheckPlainPath(paths.codexEnvFile);
+    Snapshot before;
+    Result result=ReadFileBytes(paths.codexEnvFile,before,true);
+    if (!result) return result;
+    if (!before.exists) return Fail(ERROR_FILE_NOT_FOUND,l10n::Text("error.env.concurrent"));
+    std::vector<BYTE> after;
+    result=MergeCodexEnv(before.data,options,after,true);
+    if (!result || after==before.data) return result;
+    EnvChange change;
+    result=WriteEnv(paths.codexEnvFile,before,after,change);
+    if (!result) return result;
+    result=change.DiscardOriginal();
+    if (!result) {
+        auto undo=change.Undo(paths.codexEnvFile,after);
+        if (!undo) return undo;
+    }
+    return result;
+}
 Result GetPaths(Paths& paths) {
     PWSTR local = nullptr, startup = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);

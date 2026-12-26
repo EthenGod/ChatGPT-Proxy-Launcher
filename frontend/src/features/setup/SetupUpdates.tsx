@@ -7,10 +7,10 @@ import type { SetupService, UpdateInfo } from './contract'
 
 interface Props {
   service: SetupService; snapshot: SetupSnapshot; t: ReturnType<typeof translator>
-  locked: boolean; install: () => void
+  locked: boolean; install: () => void; retry?: () => void
 }
 
-export function SetupUpdates({ service, snapshot, t, locked, install }: Props) {
+export function SetupUpdates({ service, snapshot, t, locked, install, retry }: Props) {
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<UpdateInfo>()
   const [pending, setPending] = useState(false)
@@ -49,6 +49,7 @@ export function SetupUpdates({ service, snapshot, t, locked, install }: Props) {
       <Button className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>
         {result?.tag ? t(result.status === 'important' ? 'ui.update.important' : 'ui.update.available', { tag: result.tag }) : t('ui.update.check')}
       </Button>
+      {snapshot.pendingUpdate && retry && <Button className="control-button" disabled={locked} onClick={retry}>{t('ui.update.retry')}</Button>}
       {canInstall && <Button className="control-button" disabled={locked} onClick={install}>
         {t(snapshot.deployed ? 'ui.update.now' : 'ui.update.repair')}</Button>}
     </div>
@@ -69,6 +70,10 @@ export function SetupUpdates({ service, snapshot, t, locked, install }: Props) {
           {t(result.command ? copied ? 'ui.update.copied' : 'ui.update.copy' : 'ui.update.github')}
         </Button>
       </>)}
+      {snapshot.pendingUpdate && <span role="status">{t('ui.update.pending')}</span>}
+      {!!result?.checkedAt && <span>{t('ui.update.last', { time: new Date((result.checkedAt - 11644473600) * 1000).toLocaleString() })}</span>}
+      {!!result?.failedChecks && <span>{t('ui.update.delayed')}</span>}
+      {result?.repairFailed && <span>{t('ui.update.repairfailed')}</span>}
       {failed && <span role="status">{t('ui.update.failed')}</span>}
     </div>}
   </div>

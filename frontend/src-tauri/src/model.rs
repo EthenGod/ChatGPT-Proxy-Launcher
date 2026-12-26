@@ -86,6 +86,8 @@ pub struct Snapshot {
     pub deployed_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_order: Option<i32>,
+    #[serde(default)]
+    pub pending_update: bool,
     pub deployed: bool,
     pub has_settings: bool,
     pub valid_arguments: bool,

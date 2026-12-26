@@ -143,11 +143,17 @@ fn legacy_update_resets_local_keeps_meetings_and_preserves_the_new_runtime() {
     set(&home, true, true);
     let saved_again = read(&path).unwrap();
     assert!(saved_again.ends_with(meetings));
-    assert_eq!(fs::read_dir(&home).unwrap().count(), 3);
+    let receipt = read(&home.join("config.toml.launcher-owner")).unwrap();
+    assert!(receipt.starts_with(MARK.as_bytes()) && saved_again.starts_with(&receipt));
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 4);
     assert_eq!(execute(&home, &["check".into()]), Ok(0));
     set(&home, true, false);
     set(&home, false, false);
     assert_eq!(read(&path).unwrap(), updated);
+    assert_eq!(
+        read(&home.join("config.toml.launcher-owner")).unwrap(),
+        b"launcher-disabled"
+    );
 }
 
 #[test]
@@ -289,9 +295,13 @@ fn failed_deployment_rolls_back_only_the_pending_mcp_edit() {
     ));
     assert_eq!(read(&home.join("config.toml")).unwrap(), LOCAL);
     assert_eq!(
+        read(&home.join("config.toml.launcher-owner")).unwrap(),
+        b"launcher-disabled"
+    );
+    assert_eq!(
         fs::read_dir(home).unwrap().count(),
-        2,
-        "expected the original backup"
+        3,
+        "expected the original backup and an inactive ownership receipt"
     );
 }
 
@@ -304,4 +314,44 @@ fn native_write_conflict_preserves_newer_bytes_and_reports_win32_status() {
     assert_eq!(error, windows_sys::Win32::Foundation::ERROR_RETRY);
     assert_eq!(commit, 0);
     assert_eq!(read(&path).unwrap(), LOCAL);
+}
+
+#[test]
+fn automatic_repair_preserves_desktop_edits_and_checks_service_identity() {
+    let home = fixture(LOCAL);
+    set(&home, true, false);
+    let bytes = read(&home.join("config.toml")).unwrap();
+    let header = bytes.split(|&c| c == b'\n').next().unwrap();
+    let reset=b"# new desktop\n[mcp_servers.example]\ncommand='demo'\nenv_vars=['KEEP','HTTP_PROXY']\n[mcp_servers.fresh]\ncommand='other'\n";
+    let repaired = repair_document(&home, reset, header).unwrap();
+    let text = std::str::from_utf8(&repaired).unwrap();
+    assert!(text.contains("# new desktop") && text.contains("KEEP"));
+    let doc = parse(&repaired).unwrap();
+    let servers = doc.get("mcp_servers").unwrap();
+    assert_eq!(proxy_vars(&servers["example"]).unwrap(), [true; 5]);
+    assert!(servers["fresh"].get("env_vars").is_none());
+    assert_eq!(repair_document(&home, &repaired, header).unwrap(), repaired);
+    assert!(repair_document(
+        &home,
+        b"[mcp_servers.example]\ncommand='replaced'\n",
+        header
+    )
+    .is_err());
+    assert!(repair_document(&home, b"invalid [", header).is_err());
+    assert!(repair_document(&home, reset, b"bad header").is_err());
+    assert!(same_tool(
+        "node_repl",
+        &parse(
+            br"[m]
+command='C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\app\node.exe'
+"
+        )
+        .unwrap()["m"],
+        &parse(
+            br"[m]
+command='C:\Program Files\WindowsApps\OpenAI.Codex_1.1.0.0_x64__2p2nqsd0c76g0\app\node.exe'
+"
+        )
+        .unwrap()["m"]
+    ));
 }

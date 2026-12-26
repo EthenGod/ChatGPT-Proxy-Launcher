@@ -23,12 +23,13 @@ struct Internet {
 class Transport {
     inline static std::atomic<ULONGLONG> limitedUntil{};
     ULONGLONG deadline;
+    const std::atomic<bool>* cancelled;
     Internet session{WinHttpOpen(L"ChatGPT-Launcher-Verification/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     Internet api{WinHttpConnect(session.value,L"api.github.com",443,0)};
     void Bound(HINTERNET handle) const {
         const auto now = GetTickCount64();
-        Check(now < deadline);
+        Check(now < deadline && (!cancelled || !cancelled->load()));
         const int timeout = static_cast<int>((std::min)(deadline-now, 2500ULL));
         Check(WinHttpSetTimeouts(handle,timeout,timeout,timeout,timeout) != FALSE);
     }
@@ -77,14 +78,15 @@ class Transport {
         char buffer[4096];
         for (;;) {
             DWORD count{};
-            Check(GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
+            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
             if (!count) return body;
             Check(count <= limit - body.size());
             body.append(buffer,count);
         }
     }
 public:
-    explicit Transport(DWORD budget=12000) : deadline(GetTickCount64()+budget) {}
+    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr)
+        : deadline(GetTickCount64()+budget),cancelled(stop) {}
     static ULONGLONG RetryMs() {
         const auto limit=limitedUntil.load(), now=GetTickCount64();
         return limit>now ? limit-now : 0;

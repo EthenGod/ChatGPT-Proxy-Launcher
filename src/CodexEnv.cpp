@@ -11,7 +11,7 @@ Result Fail(DWORD code, const std::wstring& what) {
 }
 } // namespace
 
-Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, std::vector<BYTE>& output) {
+Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, std::vector<BYTE>& output, bool repairOnly) {
     // Preserve unrelated bytes, comments, BOM and line endings. Never parse or expose secrets.
     constexpr size_t maxBytes = 1024 * 1024;
     if (source.size() > maxBytes) return Fail(ERROR_FILE_TOO_LARGE, l10n::Text("error.env.encoding"));
@@ -85,6 +85,10 @@ Result MergeCodexEnv(const std::vector<BYTE>& source, const Options& options, st
         }
         if (match >= 0) {
             if (quote) return Fail(ERROR_INVALID_DATA, l10n::Text("error.env.multiline"));
+            if (repairOnly) {
+                const auto previous=line.substr(equals+1,commentStart==line.npos ? line.npos : commentStart-equals-1);
+                if (!previous.empty() && previous!=url) return Fail(ERROR_RETRY,l10n::Text("error.env.concurrent"));
+            }
             result += line.substr(0, equals + 1);
             result += url;
             if (commentStart != std::string::npos) {

@@ -366,6 +366,12 @@ static int EnvTests() {
     const std::string expected = "all_proxy=http://127.0.0.1:12345\r\nALL_PROXY=http://127.0.0.1:12345\r\nHTTP_PROXY=http://127.0.0.1:12345\r\nHTTPS_PROXY=http://127.0.0.1:12345\r\n";
     REQUIRE(std::string(merged.begin(), merged.end()) == expected);
     REQUIRE(MergeCodexEnv(merged, options, again) && again == merged);
+    const std::string reset = "# desktop\nKEEP=1\nHTTP_PROXY=\n";
+    REQUIRE(MergeCodexEnv({reset.begin(),reset.end()},options,again,true));
+    REQUIRE(std::string(again.begin(),again.end()).find("# desktop\nKEEP=1\nHTTP_PROXY=http://127.0.0.1:12345\n")==0);
+    REQUIRE(MergeCodexEnv(again,options,merged,true) && again==merged);
+    const std::string changed="HTTPS_PROXY=http://127.0.0.1:9999\n";
+    REQUIRE(!MergeCodexEnv({changed.begin(),changed.end()},options,merged,true) && again==merged);
     const std::string old = "\xef\xbb\xbf# keep comment\nOTHER=value\nTEXT=\"first\nHTTP_PROXY=literal\nlast\"\n export ALL_PROXY = 'http://old:1'  # keep inline\nHTTP_PROXY=http://old:1\nHTTP_PROXY=http://old:2\nexport\thttps_proxy=http://old:3\nTAIL=中文";
     options.protocol = L"socks5"; options.host = L"[::1]";
     REQUIRE(MergeCodexEnv({old.begin(), old.end()}, options, merged));

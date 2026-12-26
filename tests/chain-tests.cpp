@@ -114,6 +114,14 @@ struct TestChainLock {
     }
 };
 }
+#include "../src/UpdateSchedule.h"
+namespace updates {
+static bool approved=false,notDue=false;
+static ULONGLONG FakeTime(PCWSTR key) { return notDue && !wcscmp(key,L"Last")?Now():0; }
+static bool TestPinned(const std::wstring&,automation::Handle&) { return approved; }
+}
+#define ReadTime FakeTime
+#define Pinned TestPinned
 #define UserLock TestChainLock
 #define GetTokenInformation TestTokenInformation
 #define CreateJobObjectW TestCreateJob
@@ -127,6 +135,8 @@ struct TestChainLock {
 #include "../src/CompanionRunner.cpp"
 #undef GetTokenInformation
 #undef UserLock
+#undef ReadTime
+#undef Pinned
 #undef SHGetKnownFolderPath
 #undef native
 #undef CreateJobObjectW
@@ -166,6 +176,14 @@ static int Fixture(int argc, wchar_t** argv) {
     }
     if (config.Has(L"after") && GetFileAttributesW(config.At(L"after").String().c_str()) == INVALID_FILE_ATTRIBUTES) return 93;
     Write(config.At(L"capture").String() + L"-" + std::to_wstring(attempt) + L".json", captured);
+    if (mode==L"checker") {
+        const auto deadline=GetTickCount64()+2000;
+        while (GetFileAttributesW(config.At(L"until").String().c_str())==INVALID_FILE_ATTRIBUTES) {
+            if (GetTickCount64()>=deadline) return 33;
+            Sleep(20);
+        }
+        return GetFileAttributesW(Env(L"CGL_CONTEXT_FILE").c_str())==INVALID_FILE_ATTRIBUTES?34:0;
+    }
     if (mode == L"task" || mode == L"task-child") return 0;
     if (mode == L"idle30") { Sleep(31000); return 0; }
     if (mode == L"timeout") { Sleep(1800); return 0; }
@@ -190,9 +208,10 @@ static int Fixture(int argc, wchar_t** argv) {
     if (reply.At(L"status").String() == L"failed" || mode == L"crash" || mode == L"already-running") return mode == L"crash" ? 4 : 0;
     Sleep(1300); return 0;
 }
-static std::wstring legacyAfter;
+static std::wstring legacyAfter,releaseChecker;
 static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int) {
     ++legacyCalls;
+    if (!releaseChecker.empty()) Write(releaseChecker,Json::Object(),true);
     return legacyAfter.empty() || GetFileAttributesW(legacyAfter.c_str()) != INVALID_FILE_ATTRIBUTES ? ERROR_SUCCESS : ERROR_NOT_READY;
 }
 static setup::StartupReport Disable() { throw Invalid("unexpected-system-action"); }
@@ -700,6 +719,38 @@ int wmain(int argc, wchar_t** argv) {
             badEncoding.Reset();
             const auto failure=damaged.Run();
             REQUIRE(Last(failure).At(L"code").String()==L"invalid-utf8");
+        }
+        {
+            Case checker(base,L"checker",self,L"task");
+            const auto dir=updates::Directory(checker.paths.defaultDirectory);
+            REQUIRE(CreateDirectoryW(checker.paths.defaultDirectory.c_str(),nullptr));
+            REQUIRE(CreateDirectoryW(dir.c_str(),nullptr));
+            REQUIRE(CopyFileW(self,updates::Image(checker.paths.defaultDirectory).c_str(),TRUE));
+            checker.manifest=Join(dir,L"companion.json");
+            checker.document[L"id"]=Json(updates::CheckerId);
+            checker.document[L"entry"][L"path"]=Json(updates::CheckerFile);
+            checker.document[L"entry"][L"arguments"].array[0]=Json(L"--check");
+            checker.document[L"readiness"][L"timeoutMs"]=Json::Number(6500);
+            checker.document[L"config"][L"mode"]=Json(L"checker");
+            checker.document[L"config"][L"hours"]=Json(L"24");
+            checker.document[L"config"][L"until"]=Json(Join(checker.root,L"legacy-started.json"));
+            checker.Save(); checker.Register();
+            checker.document[L"schemaVersion"]=Json::Number(2);
+            checker.document[L"priority"]=Json(L"low");
+            checker.Save();
+            updates::notDue=true;
+            const auto idle=checker.Run();
+            REQUIRE(Last(idle).At(L"status").String()==L"completed" && Last(idle).At(L"attempts").Integer(0,3)==0);
+            updates::notDue=false;
+            REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
+            REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
+            updates::approved=true;
+            releaseChecker=Join(checker.root,L"legacy-started.json");
+            const auto result=checker.Run();
+            releaseChecker.clear();
+            updates::approved=false;
+            REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==2);
+            REQUIRE(result.At(L"entries").array.front().At(L"attempts").Integer(0,3)==1);
         }
         const auto output = Join(base, L"chain-result.json");
         {

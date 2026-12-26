@@ -5,6 +5,7 @@
 #include "AppVersion.h"
 #include "CompanionManifest.h"
 #include "DeploymentDiscovery.h"
+#include "SetupUpdate.h"
 #include <shellapi.h>
 #include <objbase.h>
 #include <set>
@@ -57,7 +58,9 @@ void CheckOutputLocations(const AutomationCommand& c, const Paths& p, bool isola
     if (output.size() < 5 || _wcsicmp(output.c_str() + output.size() - 5, L".json")) throw Invalid("result-must-be-json-file");
     const auto registry = Join(p.defaultDirectory, rules::RegistryFolder) + L"\\";
     if (output.size() >= registry.size() && automation::SamePath(output.substr(0, registry.size()), registry)) throw Invalid("result-is-registration");
-    for (const auto& path : {c.requestPath, c.manifestPath, p.settingsLink, p.startupLink, p.desktopLink, p.codexEnvFile,
+    const auto checker=updates::Directory(p.defaultDirectory)+L"\\";
+    if (output.size()>=checker.size() && automation::SamePath(output.substr(0,checker.size()),checker)) throw Invalid("result-is-managed-file");
+    for (const auto& path : {update_package::State(p), c.requestPath, c.manifestPath, p.settingsLink, p.startupLink, p.desktopLink, p.codexEnvFile,
             p.legacyStartupLink, p.legacyDesktopLink,
             Join(p.defaultDirectory, rules::DiscoveryFile), Join(p.defaultDirectory, rules::PolicyFile), Join(p.defaultDirectory, LauncherName)}) {
         if (!path.empty() && automation::SamePath(output, automation::FullPath(path))) throw Invalid("result-is-managed-file");
@@ -261,6 +264,7 @@ Json RunAutomation(const AutomationCommand& command, const Paths& paths, Payload
                             result[L"committed"] = Json(true); result[L"code"] = Json(L"deployed");
                             auto data = Json::Object(); data[L"launcherPath"] = Json(target); data[L"launcherVersion"] = Json(automation::FromUtf8(APP_VERSION_TEXT)); result[L"data"] = data;
                             result[L"stage"] = Json(L"post-actions");
+                            if (!isolated && !ProvisionUpdate(paths,&options)) result[L"actionsRequired"].array.emplace_back(L"retry-update-checker");
                             if (options.codexEnv) result[L"actionsRequired"].array.emplace_back(L"restart-chatgpt");
                             if (request.Has(L"actions") && request.At(L"actions").Has(L"officialStartup") && request.At(L"actions").At(L"officialStartup").String() == L"disable") {
                                 try {

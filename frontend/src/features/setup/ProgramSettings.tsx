@@ -82,14 +82,19 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   }
   return <div className="program-settings">
     {fields.map((f, index) => {
-      const label = id === chatRouteId && f.key === 'socksPort' ? t('ui.chatroute.port') : f.label
+      const checker = id === 'io.github.ethengod.launcher-update'
+      const label = checker && f.key === 'channel' ? t('ui.update.scope') : checker && f.key === 'hours' ? t('ui.update.interval')
+        : id === chatRouteId && f.key === 'socksPort' ? t('ui.chatroute.port') : f.label
+      const choices = checker ? f.choices?.map(c => ({ value: c.value, label: f.key === 'hours'
+        ? c.value === '0' ? t('ui.update.every') : t('ui.update.hours', { count: c.value })
+        : t(c.value === 'important' ? 'ui.update.only' : c.value === 'preview' ? 'ui.update.preview' : 'ui.update.stable') })) : f.choices
       const value = values[f.key]!
       const change = (v: FieldValue) => update(f.key, v)
       return <div key={f.key}>
         {f.group && fields[index - 1]?.group !== f.group && <strong>{f.group}</strong>}
         {f.type === 'switch' ? <Toggle label={label} checked={value === true} disabled={busy} onChange={change} />
           : f.type === 'select' ? <div className="setting-row"><span>{label}</span>
-            <ChoiceMenu label={label} value={String(value)} items={f.choices!} disabled={busy} onChange={change} /></div>
+            <ChoiceMenu label={label} value={String(value)} items={choices!} disabled={busy} onChange={change} /></div>
           : f.type === 'multi' ? <div role="group" aria-label={label}>{label}
             {f.choices!.map(c => <Toggle key={c.value} label={c.label} disabled={busy}
               checked={Array.isArray(value) && value.includes(c.value)}

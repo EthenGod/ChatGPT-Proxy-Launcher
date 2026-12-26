@@ -2,29 +2,10 @@
 #pragma once
 #include "UpdateCheck.h"
 #include "AppVersion.h"
+#include "UpdateSchedule.h"
 #include <tlhelp32.h>
 
 namespace updates {
-inline constexpr wchar_t SettingsKey[]=L"Software\\ChatGPTLauncher\\Updates";
-inline ULONGLONG Now() {
-    FILETIME t{}; GetSystemTimeAsFileTime(&t);
-    return ((static_cast<ULONGLONG>(t.dwHighDateTime)<<32)|t.dwLowDateTime)/10000000;
-}
-inline Json Read(const wchar_t* name) {
-    char bytes[4096]; DWORD n=sizeof(bytes);
-    if (RegGetValueW(HKEY_CURRENT_USER,SettingsKey,name,RRF_RT_REG_BINARY,nullptr,bytes,&n)!=ERROR_SUCCESS)
-        return Json::Object();
-    try {
-        auto json=automation::ParseJson({bytes,n});
-        if (json.type==Json::Type::Object) return json;
-    } catch (const automation::Invalid&) {}
-    return Json::Object();
-}
-inline bool Write(const wchar_t* name,const Json& value) {
-    const auto bytes=automation::WriteJson(value);
-    return bytes.size()<=4096 && RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_BINARY,
-        bytes.data(),static_cast<DWORD>(bytes.size()))==ERROR_SUCCESS;
-}
 inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
     try { return static_cast<ULONGLONG>(data.At(key).Integer(0,LLONG_MAX)); }
     catch (...) { return 0; }
@@ -53,7 +34,7 @@ inline bool Reuse(const Json& cache,ULONGLONG now,const std::wstring& scope) {
         cache.Has(L"tag") && cache.At(L"tag").type==Json::Type::String &&
         cache.Has(L"important") && cache.At(L"important").type==Json::Type::Boolean;
 }
-inline Json Query(const Json& request) {
+inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
     request.Fields({L"preview",L"manual"});
     auto result=Json::Object();
     const bool manual=request.At(L"manual").Bool();
@@ -81,7 +62,7 @@ inline Json Query(const Json& request) {
                 result[L"status"]=Json(L"limit");
                 return result;
             }
-            api::Transport get(10000);
+            api::Transport get(10000,stop);
             candidate=Check(get,L"" APP_RELEASE_VERSION,preview,false,branch);
             auto data=Json::Object();
             data[L"scope"]=Json(scope); data[L"tag"]=Json(candidate.tag);

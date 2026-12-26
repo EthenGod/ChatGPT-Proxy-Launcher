@@ -11,6 +11,9 @@ int main() {
         try { check(); } catch (const automation::Invalid&) { return true; }
         return false;
     };
+    TEST(Due(123,0,0,24) && Due(123,122,0,0) && !Due(123,120,124,0));
+    TEST(!Due(86409,10,0,24) && Due(86410,10,0,24) && Due(100,200,0,24));
+    TEST(Notify(true,L"v2",L"v2") && !Notify(false,L"v2",L"v2") && Notify(false,L"v3",L"v2") && !Notify(true,L"",L""));
     const auto cache=ParseJson(R"({"scope":"preview","tag":"v1.5.1","important":false,"checked":1000})");
     TEST(Reuse(cache,1599,L"preview") && !Reuse(cache,1600,L"preview") && !Reuse(cache,1000,L"stable") &&
         !Reuse(cache,900,L"preview"));

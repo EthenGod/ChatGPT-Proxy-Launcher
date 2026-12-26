@@ -410,12 +410,23 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     } catch (cause) { if (alive.current && revision === detectRevision.current && !activeOperation.current) reportFailure('ui.detect.failed', cause) }
     finally { if (alive.current && revision === detectRevision.current) setDetectionPhase(found ? 'found' : 'idle') }
   }
+  async function retryUpdate() {
+    if (!service.retryUpdate || locked || !snapshot?.pendingUpdate || !beginOperation('update')) return
+    try {
+      await service.retryUpdate()
+      if (!alive.current) return
+      setSnapshot(current => current && { ...current, pendingUpdate: false })
+      setProgramRevision(value => value + 1)
+      notify('ui.update.added')
+    } catch (cause) { reportFailure('ui.update.pending', cause) }
+    finally { finishOperation() }
+  }
   async function updateInstalled() {
     if (!service.updateInstalled || locked || !snapshot || !beginOperation('update')) return
     try {
       const updated = await service.updateInstalled(snapshot.options.directory, snapshot.deployedVersion)
       if (!alive.current) return
-      setSnapshot(current => current && { ...current, deployed: true, deployedVersion: updated.version, versionOrder: 0 })
+      setSnapshot(current => current && { ...current, deployed: true, deployedVersion: updated.version, versionOrder: 0, pendingUpdate: updated.pendingUpdate })
       setProgramRevision(value => value + 1)
       notify('ui.update.local', { version: updated.version })
     } catch (cause) {
@@ -547,7 +558,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           {loadError.message === 'ui.load.failed' && <Button className="button secondary-button" disabled={busy || loading} onClick={() => void load()}>{t('ui.retry')}</Button>}</div>
         : options && snapshot && <>
           <div className="deployment-status"><span className={`status-dot ${snapshot.deployed ? 'is-deployed' : ''}`} /><span ref={observeTextReflow}>{deployment}</span></div>
-          {service.checkUpdate && <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked} install={() => void updateInstalled()} />}
+          {service.checkUpdate && <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked} retry={() => void retryUpdate()} install={() => void updateInstalled()} />}
           {snapshot.notice && <p ref={observeTextReflow} className="secondary small" role="status">{snapshot.notice}</p>}
           <section className="settings-section" aria-labelledby="startup-title"><h2 ref={observeTextReflow} id="startup-title">{t('setup.section.startup')}</h2><div className="settings-card">
             <Toggle label={t('ui.startup')} checked={options.startup} disabled={locked} onChange={value => update('startup', value)} help={helpButton('setup.hint.startup')} />

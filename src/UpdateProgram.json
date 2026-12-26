@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "id": "io.github.ethengod.launcher-update",
+  "name": "Launcher Update",
+  "version": "1.0.0",
+  "priority": "low",
+  "requires": [],
+  "entry": {"runtime":"exe","path":"ChatGPTLauncherUpdate.exe","workingDirectory":".","arguments":["--check"],"window":"hidden"},
+  "dependsOn": [],
+  "readiness": {"mode":"exit-code","timeoutMs":6500,"successExitCodes":[0]},
+  "retry": {"maxAttempts":1,"safe":false},
+  "settings": [
+    {"key":"channel","label":"Updates","type":"select","default":"important","apply":"next","choices":[
+      {"label":"Important only","value":"important"},{"label":"Stable only","value":"stable"},{"label":"Include previews","value":"preview"}]},
+    {"key":"hours","label":"Interval","type":"select","default":"24","apply":"next","choices":[
+      {"label":"Every launch","value":"0"},{"label":"6 h","value":"6"},{"label":"12 h","value":"12"},
+      {"label":"24 h","value":"24"},{"label":"72 h","value":"72"},{"label":"168 h","value":"168"}]}
+  ],
+  "config": {}
+}

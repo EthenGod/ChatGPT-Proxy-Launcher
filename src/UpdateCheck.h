@@ -76,8 +76,11 @@ Release Inspect(const Json& data, Get& get) {
         }
     }
     Require(setup);
-    if (!item && version.Compare(Version(L"1.4.2"))<=0) return r;
-    Require(item && data.At(L"immutable").Bool() && item->At(L"state").String()==L"uploaded");
+    if (!item) {
+        Require(version.Compare(Version(L"1.4.2"))<=0);
+        return r;
+    }
+    Require(data.At(L"immutable").Bool() && item->At(L"state").String()==L"uploaded");
     const auto size=static_cast<size_t>(item->At(L"size").Integer(1,2048));
     const auto path=Base+L"/releases/assets/"+std::to_wstring(api::Id(item->At(L"id")));
     const auto bytes=get(path,api::Format::Manifest);

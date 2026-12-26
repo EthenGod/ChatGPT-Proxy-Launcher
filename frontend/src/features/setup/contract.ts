@@ -49,11 +49,13 @@ export interface ProgramResult { upgraded?: boolean; revision: string; state: 'p
 export interface UpdateInfo {
   status: 'ok' | 'failed' | 'limit' | 'available' | 'important'
   tag?: string; preview: boolean; command?: string
+  checkedAt?: number; failedChecks?: number; repairFailed?: boolean
 }
 interface SetupActions {
   checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>
   openRelease?(tag: string): Promise<void>
-  updateInstalled?(directory: string, from: string): Promise<{ version: string }>
+  retryUpdate?(): Promise<unknown>
+  updateInstalled?(directory: string, from: string): Promise<{ version: string; pendingUpdate?: boolean }>
   readProgramSettings?(id: string, revision: string): Promise<ProgramForm | undefined>
   writeProgramSettings?(id: string, revision: string, manifest: string, values: ProgramForm['values'], restart: boolean): Promise<ProgramResult>
   chooseSettingFile?(): Promise<string | undefined>

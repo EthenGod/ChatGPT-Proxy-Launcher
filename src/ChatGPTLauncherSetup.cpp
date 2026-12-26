@@ -10,7 +10,8 @@
 #include "StartupIntegration.h"
 #include "ProxyDetection.h"
 #include "AppVersion.h"
-#include "ReleaseVersion.h"
+#include "UpdateRuntime.h"
+#pragma comment(lib,"crypt32.lib")
 #include "CodexClose.h"
 #include <commctrl.h>
 #include <shlobj.h>
@@ -28,6 +29,7 @@
 #include "NativeMemory.h"
 
 namespace {
+constexpr UINT CheckedMessage = WM_APP + 4;
 constexpr UINT SavedMessage = WM_APP + 1;
 constexpr UINT DetectPortMessage = WM_APP + 2;
 constexpr UINT PortDetectedMessage = WM_APP + 3;
@@ -41,7 +43,7 @@ enum ControlId {
     ProxyTitle, Proxy, CodexEnv, CodexEnvHelp, ProtocolLabel, ProtocolHelp, Protocol, ProtocolHttps, ProtocolSocks, HostLabel, HostHelp, Host, PortLabel, PortHelp, Port,
     PreviewTitle, Preview, Advanced, DirectoryLabel, Directory, Browse, Reset,
     DirectoryHint, BypassLabel, Bypass, ExtraLabel, Extra, CompanionLabel, AddProgram, OpenCompanions, Footer, ApplyButton, CloseButton, CloudCodex, CloudCodexHelp,
-    FallbackLabel, FallbackHelp, FallbackChoice
+    FallbackLabel, FallbackHelp, FallbackChoice, UpdateButton
 };
 struct Palette {
     COLORREF background, surface, text, secondary, border, accent;
@@ -80,7 +82,7 @@ bool IsSegment(int id) { return id == Protocol || id == ProtocolHttps || id == P
 bool IsField(int id) { return id == Host || id == Port || id == Directory || id == Bypass || id == Extra || id == Preview; }
 bool IsHelp(int id) { return id == FallbackHelp || id == CodexEnvHelp || id == CloudCodexHelp || id == ProtocolHelp || id == HostHelp || id == PortHelp; }
 bool IsButton(int id) {
-    return IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions;
+    return id == UpdateButton || IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions;
 }
 bool IsActionButton(int id) { return IsButton(id) && !IsSwitch(id) && !IsSegment(id); }
 bool IsOwnerDrawButton(int id) { return IsActionButton(id) || IsSegment(id); }
@@ -159,6 +161,12 @@ struct App {
     HBRUSH background = nullptr, surface = nullptr, field = nullptr;
     HFONT fonts[6]{};
     std::vector<Control> controls;
+    std::thread updateWorker;
+    std::atomic<bool> stopUpdates{false};
+    automation::Json updateInfo, updateResult;
+    void CheckUpdates(bool manual,int channel=-1);
+    void UpdateButtonText();
+    void UpdateMenu();
     std::thread worker;
     std::thread portWorker;
     std::unique_ptr<Completion> pendingSave;
@@ -325,6 +333,7 @@ void App::CreateControls() {
     add(SetupVersion, L"STATIC", l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}).c_str(), label, 3);
     add(LanguageButton, L"BUTTON", l10n::Current().name, WS_TABSTOP | BS_OWNERDRAW);
     add(ThemeToggle, L"BUTTON", l10n::Text("setup.theme.light"), WS_TABSTOP | BS_OWNERDRAW);
+    add(UpdateButton, L"BUTTON", l10n::Text("ui.update.check"), WS_TABSTOP | BS_OWNERDRAW, 3);
     add(State, L"STATIC", l10n::Text("setup.state.initial"), label, 3);
     add(StartTitle, L"STATIC", l10n::Text("setup.section.startup"), label, 1);
     add(Startup, L"BUTTON", l10n::Text("setup.option.startup"), WS_TABSTOP | BS_AUTOCHECKBOX);
@@ -637,6 +646,7 @@ void App::TranslateControls() {
     Set(Advanced, l10n::Text(advanced ? "common.back" : "setup.action.advanced"));
     Set(SetupVersion, l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}));
     Set(LanguageButton, l10n::Current().name);
+    UpdateButtonText();
     SetWindowTextW(window, l10n::Text(compatibility ? "setup.compatibility.window" : "setup.window")); SetWindowTextW(body, l10n::Text("setup.body"));
     SendMessageW(Get(Port), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(l10n::Text("setup.placeholder.port")));
     SendMessageW(Get(Bypass), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(l10n::Text("setup.placeholder.bypass")));
@@ -668,7 +678,8 @@ void App::Layout() {
     const int languageLeft = width - 80 - languageWidth;
     const int titleWidth = CaptionWidth(Title, 2), versionWidth = CaptionWidth(SetupVersion, 3);
     const int versionOffset = 44 + titleWidth + versionWidth > languageLeft - 16 ? 24 : 0;
-    const int stateHeight = std::max(20, CaptionHeight(State, 3, width - 64));
+    const int updateWidth=std::clamp(CaptionWidth(UpdateButton,3)+28,110,std::max(110,width/2));
+    const int stateHeight = std::max(30, CaptionHeight(State, 3, width - 76 - updateWidth));
     headerOffset = versionOffset + stateHeight - 20;
     contentHeight = S((advanced ? 810 : 666 + envOffset) + headerOffset);
     scroll = std::clamp(scroll, 0, std::max(0, contentHeight - static_cast<int>(area.bottom)));
@@ -684,7 +695,8 @@ void App::Layout() {
     place(SetupVersion, versionOffset ? 32 : 44 + titleWidth, versionOffset ? 64 : 39, versionWidth, 20);
     place(LanguageButton, languageLeft, 24, languageWidth, HeaderButtonHeight);
     place(ThemeToggle, width - 68, 24, HeaderButtonHeight, HeaderButtonHeight);
-    place(State, 32, 66 + versionOffset, width - 64, stateHeight);
+    place(State, 32, 66 + versionOffset, width - 76 - updateWidth, stateHeight);
+    place(UpdateButton, width - 32 - updateWidth, 64 + versionOffset, updateWidth, 30);
     place(StartTitle, 32, 108, width - 64, 20, !advanced);
     place(Startup, 48, 152, inner, 36, !advanced);
     place(SilentHint, 48, 190, inner, 18, !advanced);
@@ -901,6 +913,8 @@ void App::PollWorkers() {
 void App::StopWorkers() {
     if (closing) return;
     closing = true;
+    stopUpdates.store(true);
+    if (updateWorker.joinable()) updateWorker.join();
     CloseLanguageMenu(false);
     if (window) KillTimer(window, WorkerTimer);
     // Workers only post messages. They never wait for this window to process them.
@@ -939,9 +953,99 @@ void App::UpdateState(const setup::Loaded& loaded) {
         Set(State, loaded.notice);
     }
 }
+void App::CheckUpdates(bool manual,int channel) try {
+    if (isolatedPreview || closing || updateWorker.joinable()) return;
+    updateWorker=std::thread([this,manual,channel,owner=window] {
+        try {
+            auto request=automation::Json::Object();
+            request[L"manual"]=automation::Json(manual);
+            if (channel>=0) request[L"preview"]=automation::Json(channel==1);
+            updateResult=updates::Query(request,&stopUpdates);
+        } catch (...) { updateResult=automation::Json{}; }
+        if (!stopUpdates.load()) PostMessageW(owner,CheckedMessage,0,0);
+    });
+    UpdateButtonText();
+    Layout();
+} catch (...) { Set(UpdateButton,l10n::Text("ui.update.failed")); }
+
+void App::UpdateButtonText() {
+    if (updateWorker.joinable()) Set(UpdateButton,l10n::Text("ui.update.checking"));
+    else if (updateInfo.Has(L"tag")) Set(UpdateButton,l10n::Format(
+        updateInfo.At(L"status").text==L"important"?"ui.update.important":"ui.update.available",
+        {{"tag",updateInfo.At(L"tag").text}}));
+    else Set(UpdateButton,l10n::Text("ui.update.check"));
+}
+
+bool CopyUpdateCommand(HWND window,const std::wstring& command) {
+    const size_t length=(command.size()+1)*sizeof(wchar_t);
+    const auto block=GlobalAlloc(GMEM_MOVEABLE,length);
+    if (!block) return false;
+    bool ok=false;
+    if (auto data=GlobalLock(block)) {
+        memcpy(data,command.c_str(),length);
+        GlobalUnlock(block);
+        if (OpenClipboard(window)) {
+            ok=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,block);
+            CloseClipboard();
+        }
+    }
+    if (!ok) GlobalFree(block);
+    return ok;
+}
+void App::UpdateMenu() try {
+    if (updateWorker.joinable() || isolatedPreview) return;
+    struct Menu { HMENU value=CreatePopupMenu(); ~Menu(){ if(value) DestroyMenu(value); } } menu;
+    if (!menu.value) return;
+    const auto add=[&](int action,const char* key,UINT flags=0) {
+        AppendMenuW(menu.value,MF_STRING|flags,action,l10n::Text(key));
+    };
+    const bool preview=updateInfo.Has(L"preview") && updateInfo.At(L"preview").boolean;
+    if (updateInfo.Has(L"tag")) add(1,updateInfo.Has(L"command")?"ui.update.copy":"ui.update.github");
+    else if (updateInfo.Has(L"status")) {
+        const auto& state=updateInfo.At(L"status").text;
+        add(0,state==L"ok"?"ui.update.ok":state==L"limit"?"ui.update.limit":"ui.update.failed",MF_DISABLED);
+    }
+    add(2,"ui.update.check");
+    add(3,"ui.update.stable",preview?0:MF_CHECKED);
+    add(4,"ui.update.preview",preview?MF_CHECKED:0);
+    setup::Loaded installed;
+    if (setup::Load(paths,installed) && installed.hasSettings) {
+        if (!installed.deployed) add(5,"ui.update.repair");
+        else if (!installed.deployedVersion.empty() &&
+            updates::Version(installed.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))<0)
+            add(5,"ui.update.now");
+    }
+    if (setup::PendingUpdate(paths)) add(6,"ui.update.retry");
+    RECT area{};
+    GetWindowRect(Get(UpdateButton),&area);
+    const auto action=TrackPopupMenu(menu.value,TPM_RETURNCMD|TPM_RIGHTALIGN,area.right,area.bottom,0,window,nullptr);
+    if (action==1 && updateInfo.Has(L"tag")) {
+        if (updateInfo.Has(L"command")) {
+            const auto& command=updateInfo.At(L"command").text;
+            if (!CopyUpdateCommand(window,command)) throw automation::IoError(ERROR_BUSY);
+            Set(Footer,l10n::Text("ui.update.ps"));
+        } else {
+            const auto link=updates::Link(updateInfo.At(L"tag").text);
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",link.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                throw automation::IoError(ERROR_OPEN_FAILED);
+        }
+    } else if (action>=2 && action<=4) CheckUpdates(true,action==2?-1:action==3?0:1);
+    else if (action==5) {
+        const auto result=setup::UpdateInstalled(paths,payload,installed.options.directory,installed.deployedVersion,false);
+        if (!result) { ShowSetupError(window,result,l10n::Text("ui.update.localfailed")); return; }
+        if (setup::Load(paths,installed)) UpdateState(installed);
+        Set(Footer,setup::ProvisionUpdate(paths,nullptr)?l10n::Format("ui.update.local",{{"version",L"" APP_RELEASE_VERSION}}):
+            std::wstring(l10n::Text("ui.update.pending")));
+        Layout();
+    } else if (action==6 && setup::PendingUpdate(paths)) {
+        Set(Footer,l10n::Text(setup::ProvisionUpdate(paths,nullptr)?"ui.update.added":"ui.update.pending"));
+    }
+} catch (...) { Set(Footer,l10n::Text("ui.update.failed")); }
+
 void App::Command(int id, int notification) {
     if (loading || busy) return;
     if (isolatedPreview && id != Advanced && id != CloseButton && !IsHelp(id)) return;
+    if (id == UpdateButton && notification == BN_CLICKED) { UpdateMenu(); return; }
     if (id == LanguageButton && notification == BN_CLICKED) { LanguageMenu(); return; }
     if (IsHelp(id) && notification == BN_CLICKED) {
         const auto title = id == FallbackHelp ? "setup.help.fallback" : id == CodexEnvHelp ? "setup.dialog.codex" : id == CloudCodexHelp ? "setup.dialog.cloudcodex" : "setup.dialog.proxy";
@@ -1054,6 +1158,7 @@ void App::BeginSave() {
                     const DWORD locked = operation.Acquire(paths.settingsLink);
                     completion->result = locked ? setup::Result{locked, l10n::Text("error.busy")}
                         : setup::Apply(paths, options, payload, completion->target);
+                    if (completion->result) setup::ProvisionUpdate(paths,&options);
                 }
                 catch (...) {
                     completion->result.code = ERROR_NOT_ENOUGH_MEMORY;
@@ -1575,6 +1680,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_COMMAND: app->Command(LOWORD(wparam), HIWORD(wparam)); return 0;
     case WM_MOUSEWHEEL: return SendMessageW(app->body, message, wparam, lparam);
     case DetectPortMessage: app->DetectPort(); return 0;
+    case CheckedMessage:
+        if (app->updateWorker.joinable()) app->updateWorker.join();
+        app->updateInfo=std::move(app->updateResult);
+        app->UpdateButtonText();
+        app->Layout();
+        return 0;
     case PortDetectedMessage: case SavedMessage: app->PollWorkers(); return 0;
     case WM_CLOSE:
         if (app->busy) return 0;
@@ -1658,6 +1769,7 @@ int setup::RunNativeSetup(HINSTANCE instance, int show, bool compatibility, PCWS
             if (!window) exitCode = static_cast<int>(GetLastError());
             else {
                 ShowWindow(window, show); UpdateWindow(window);
+                if (!app.isolatedPreview && !app.fatal) app.CheckUpdates(false);
                 MSG message{};
                 BOOL status = 0;
                 while ((status = GetMessageW(&message, nullptr, 0, 0)) > 0) {

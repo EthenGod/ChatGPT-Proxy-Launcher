@@ -396,6 +396,7 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"schemaVersion"] = Json::Number(1);
         state[L"setupVersion"] = Json(L"" APP_RELEASE_VERSION);
         state[L"deployedVersion"] = Json(loaded.deployedVersion);
+        state[L"pendingUpdate"] = Json(setup::PendingUpdate(paths));
         if (!loaded.deployedVersion.empty()) {
             try { state[L"versionOrder"]=Json::Number(updates::Version(loaded.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))); }
             catch (const automation::Invalid&) { /* Unknown version, do not suggest an update. */ }
@@ -484,6 +485,7 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             std::wstring detail = result.message;
             PCWSTR message = outcome.message;
             if (result.commit == setup::CommitState::Committed) {
+                if (!isolated && !setup::ProvisionUpdate(paths,&options)) warnings.array.emplace_back(L"ui.update.pending");
                 const bool wroteEnv = options.proxy && options.codexEnv;
                 const bool startup = options.startup && !startupReminderShown;
                 setup::StartupReport report;
@@ -517,9 +519,17 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         } else if (action == SETUP_QUERY_UPDATE) {
             if (isolated) throw automation::IoError(ERROR_ACCESS_DENIED);
             response=updates::Query(request);
+            response[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
+            response[L"checkedAt"]=Json::Number(updates::ReadTime(L"Last"));
+            response[L"repairFailed"]=Json(updates::ReadTime(L"RepairFailed")!=0);
         } else if (action == SETUP_LOCAL_UPDATE) {
-            request.Fields({L"directory",L"from",L"tag"});
-            if (request.Has(L"tag")) {
+            request.Fields({L"directory",L"from",L"tag",L"retry"});
+            if (request.Has(L"retry")) {
+                request.Fields({L"retry"});
+                if (!request.At(L"retry").Bool() || !setup::PendingUpdate(paths) || !setup::ProvisionUpdate(paths,nullptr,isolated))
+                    throw automation::IoError(ERROR_RETRY);
+                *commit=1;
+            } else if (request.Has(L"tag")) {
                 const auto url=updates::Link(request.At(L"tag").String(128));
                 if (isolated || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
                     throw automation::IoError(ERROR_ACCESS_DENIED);
@@ -530,6 +540,7 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
                     directory,request.At(L"from").String(127),isolated);
                 *commit=DescribeCommit(outcome.commit).code;
                 Require(outcome);
+                response[L"pendingUpdate"]=Json(!isolated && !setup::ProvisionUpdate(paths,nullptr));
                 response[L"version"]=Json(L"" APP_RELEASE_VERSION);
             }
         } else if (action == SETUP_PROGRAM_SETTINGS) {
@@ -689,12 +700,15 @@ extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t
         return ERROR_INVALID_PARAMETER;
     *commit = 0;
     try {
+        automation::UserLock owner;
+        if (auto error=owner.Acquire(reinterpret_cast<const wchar_t*>(path),250)) return error;
         std::vector<BYTE> base;
         if (rebased) base.assign(rebased, rebased + rebasedLength);
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
             std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
             reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr);
         *commit = DescribeCommit(result.commit).code;
+        if (result) setup::RememberMcp(reinterpret_cast<const wchar_t*>(path),after,afterLength);
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }
     catch (...) { *commit = 3; return ERROR_GEN_FAILURE; }

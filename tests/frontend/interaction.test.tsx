@@ -1087,6 +1087,22 @@ describe('settings prototype behavior', () => {
     expect(service.calls.save).toBe(0)
     expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
   })
+  it('retries a failed checker registration without touching other changes', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValue({ status: 'failed', preview: false }),
+      retryUpdate: vi.fn().mockResolvedValue({}),
+    })
+    const initial = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValue({ ...initial, pendingUpdate: true })
+    const { user } = mount(service, true)
+    const directory = await screen.findByRole('textbox', { name: '部署目录' })
+    fireEvent.change(directory, { target: { value: 'D:\\Draft' } })
+    await user.click(await screen.findByRole('button', { name: '重试添加更新检查' }))
+    expect(service.retryUpdate).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: '重试添加更新检查' })).toBeNull()
+    expect(directory).toHaveValue('D:\\Draft')
+    expect(service.calls.save).toBe(0)
+  })
   it('checks on opening, copies the literal PowerShell command and can switch back to GitHub', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
       checkUpdate: vi.fn().mockResolvedValueOnce({ status: 'important', preview: false, tag: 'v1.6.2', command: 'test command' })
