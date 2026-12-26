@@ -124,6 +124,7 @@ export function ProgramDetails({ program, t, service, onChanged, onSaved }: { on
     {isAdapted(program.status) && program.revision?.startsWith('reg:') &&
       <ProgramSettings program={program} service={service} t={t} onSaved={onSaved} />}
     {program.verification && <p className="program-description" ref={observeTextReflow}>
+      {program.signedIndex && t('ui.programs.signedindex')}{program.signedIndex && ' '}
       {program.verificationKind === 'directory' ? t('ui.programs.directorynote', { name: program.directory ?? '' })
         : t(program.verificationKind === 'project' ? 'ui.programs.projectnote'
         : program.sourceProof ? 'ui.programs.sourcenote' : 'ui.programs.programnote')}
@@ -303,6 +304,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
         delete row.verification
         delete row.verificationKind
         delete row.sourceProof
+        delete row.signedIndex
       }
       if (program.display) {
         const translated = program.display.translations?.[language]

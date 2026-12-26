@@ -1251,6 +1251,28 @@ describe('settings prototype behavior', () => {
       expect(service.verifySources).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
   })
+  it('requires explicit GitHub access for current official mirror status and never sends third-party keys', async () => {
+    const service = new MockSetupService('normal', 0)
+    const settings = vi.spyOn(service, 'verificationSettings').mockResolvedValue({ status: 'ok', programs: [], officialIndex: true })
+    const { user } = mount(service, true)
+    await user.click(await screen.findByRole('button', { name: '验证来源' }))
+    await user.click(await screen.findByRole('button', { name: /可信名单/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '官方签名目录（镜像）' }))
+    expect(screen.queryByLabelText(/维护者公钥/)).toBeNull()
+    const save = screen.getByRole('button', { name: '保存验证设置' })
+    expect(save).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/镜像目录 HTTPS/), { target: { value: 'https://example.org/verified' } })
+    await user.click(save)
+    await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
+      mode: 'mirror', catalog: '', key: '', later: false, url: 'https://example.org/verified',
+    })))
+    expect(screen.getByText(/镜像不能单独/)).toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: /核对最新状态/ }))
+    await user.click(save)
+    await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
+      mode: 'mirror', later: true,
+    })))
+  })
   it('keeps catalogue trust separate from the mirror and requires key confirmation', async () => {
     const { user, service } = mount(undefined, true)
     const settings = vi.spyOn(service, 'verificationSettings')
@@ -1339,7 +1361,7 @@ describe('settings prototype behavior', () => {
       [{ id: item.id, candidate: item.candidate }], true))
   })
   it.each(['source', 'project'] as const)('shows the %s basis and withdraws it on refresh', async verificationKind => {
-    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0', verificationKind, remainingMs: 60_000 }
+    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0', verificationKind, signedIndex: true, remainingMs: 60_000 }
     const service = Object.assign(new MockSetupService('normal', 0), {
       openProgramLink: vi.fn(), verifySources: vi.fn().mockImplementationOnce(async ([candidate]) => [{ ...candidate, ...proof }]).mockRejectedValue(new Error('offline')),
     })
@@ -1355,6 +1377,7 @@ describe('settings prototype behavior', () => {
     expect(service.verifySources).toHaveBeenCalledWith([{ id: program.id, candidate: program.candidate }], false)
     await user.click(within(row).getByRole('button'))
     const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText(/已核对官方目录签名/)).toBeVisible()
     expect(dialog.getByText(verificationKind === 'source' ? /仅核对发布来源/ : /可信项目/)).toBeVisible()
     await user.click(dialog.getByRole('button', { name: '查看发布' }))
     expect(service.openProgramLink).toHaveBeenCalledWith(program.id, 'verification', proof.verification, true,

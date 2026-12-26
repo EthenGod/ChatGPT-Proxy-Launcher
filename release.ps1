@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Build, test, and prepare local upload files. Does not publish or change user startup.
+[CmdletBinding()]
 param([switch]$TestPackage)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -35,6 +36,11 @@ foreach ($name in $sourceNames) {
 Push-Location $projectRoot
 try {
     $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
+    . (Join-Path $projectRoot 'tools\release-level.ps1')
+    $policyFile = Get-Item -LiteralPath (Join-Path $projectRoot 'tools\release-level.json')
+    if ($policyFile.Length -gt 2048) { throw 'Release policy exceeds the update checker limit.' }
+    $policy = Get-Content -LiteralPath $policyFile.FullName -Raw | ConvertFrom-Json
+    $legacyAttachments = Test-LauncherLegacyAttachments $policy.tag $hasRoute $TestPackage.IsPresent
     if (!$TestPackage) {
         $commit = git rev-parse --verify HEAD
         if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
@@ -75,44 +81,39 @@ try {
     }
 
     $uploads = @('ChatGPTLauncherSetup.exe', 'ChatGPTProxyLauncher.exe', 'ChatGPTLauncher-source.zip')
+    if (!$TestPackage -and (Test-Path -LiteralPath $releaseDir)) { throw 'Release directory already exists. Never replace published files.' }
+    # Keep local evidence outside the upload directory, even for the four-file format.
+    $evidence = $stage + '-evidence'
+    [IO.Directory]::CreateDirectory($evidence) | Out-Null
     $attachment = 'chatroute.build.json'
     $mode = 'absent'
     $sourceCommit = '0' * 40
-    if ($hasRoute) {
-        $mode = 'embedded'
-        if (!$TestPackage) {
-            $sourceCommit = $commit
-            $head = git rev-parse --verify HEAD
-            if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
-            $tag = git tag --list "v$releaseVersion"
-            if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
-            if ($tag) {
-                $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
-                if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
-            }
+    if ($hasRoute) { $mode = 'embedded' }
+    if (!$TestPackage) {
+        $sourceCommit = $commit
+        $head = git rev-parse --verify HEAD
+        if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
+        $tag = git tag --list "v$releaseVersion"
+        if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
+        if ($tag) {
+            $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
+            if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
         }
-    } elseif (!$TestPackage -and (Test-Path -LiteralPath (Join-Path $releaseDir $attachment))) {
-        throw 'Existing release has a ChatRoute build manifest. Check the package selection.'
     }
-    & (Join-Path $projectRoot 'work\chatroute-build.exe') (Join-Path $stage $binaryNames[0]) "v$releaseVersion" $sourceCommit (Join-Path $stage $attachment) $mode
+    & (Join-Path $projectRoot 'work\chatroute-build.exe') (Join-Path $stage $binaryNames[0]) "v$releaseVersion" $sourceCommit (Join-Path $evidence $attachment) $mode
     if ($LASTEXITCODE) { throw "Embedded ChatRoute verification failed ($LASTEXITCODE)." }
-    if ($hasRoute) {
-        $uploads += $attachment
-        if (!$TestPackage) {
-            $current = Get-Content -LiteralPath (Join-Path $stage $attachment) -Raw | ConvertFrom-Json
-            foreach ($old in Get-ChildItem -Path (Join-Path $projectRoot 'Releases\v*\chatroute.build.json') -File -ErrorAction SilentlyContinue) {
-                $prior = Get-Content -LiteralPath $old.FullName -Raw | ConvertFrom-Json
-                if ($prior.version -cne $current.version) { continue }
-                foreach ($key in @('id','entry','entrySha256','manifestSha256','displaySha256','files')) {
-                    if (($prior.$key | ConvertTo-Json -Compress) -cne ($current.$key | ConvertTo-Json -Compress)) {
-                        throw 'ChatRoute bytes changed. Increase the component version.'
-                    }
+    if ($hasRoute -and !$TestPackage) {
+        $current = Get-Content -LiteralPath (Join-Path $evidence $attachment) -Raw | ConvertFrom-Json
+        foreach ($old in Get-ChildItem -Path 'Releases\v*\chatroute.build.json','Releases\.evidence\v*\chatroute.build.json' -File -ErrorAction SilentlyContinue) {
+            $prior = Get-Content -LiteralPath $old.FullName -Raw | ConvertFrom-Json
+            if ($prior.version -cne $current.version) { continue }
+            foreach ($key in @('id','entry','entrySha256','manifestSha256','displaySha256','files')) {
+                if (($prior.$key | ConvertTo-Json -Compress) -cne ($current.$key | ConvertTo-Json -Compress)) {
+                    throw 'ChatRoute bytes changed. Increase the component version.'
                 }
             }
         }
     }
-    . (Join-Path $projectRoot 'tools\release-level.ps1')
-    $policy = Get-Content -LiteralPath (Join-Path $projectRoot 'tools\release-level.json') -Raw | ConvertFrom-Json
     $previous = $null
     if (!$TestPackage) {
         if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Release commit changed.' }
@@ -128,20 +129,32 @@ try {
         }
     }
     $update = New-LauncherUpdate "v$releaseVersion" $sourceCommit $policy $previous
-    [IO.File]::WriteAllText((Join-Path $stage 'launcher.update.json'), ($update | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
-    $uploads += 'launcher.update.json'
+    [IO.File]::WriteAllText((Join-Path $evidence 'launcher.update.json'), ($update | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
+    $manifests = @('launcher.update.json')
+    if ($hasRoute) { $manifests += $attachment }
+    if ($legacyAttachments) {
+        foreach ($name in $manifests) {
+            [IO.File]::Copy((Join-Path $evidence $name), (Join-Path $stage $name))
+            $uploads += $name
+        }
+    }
     $checksums = foreach ($name in $uploads) { (Get-Sha256 (Join-Path $stage $name)) + '  ' + $name }
     [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
-    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes
+    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes -EvidenceDirectory $evidence -LegacyAttachments:$legacyAttachments
     if ($TestPackage) {
         Write-Host ('Local test package: ' + $stage + '. Existing releases were not changed. Nothing was uploaded.')
         return
+    }
+    $archive = Join-Path $projectRoot ("Releases\.evidence\v" + $releaseVersion)
+    [IO.Directory]::CreateDirectory($archive) | Out-Null
+    foreach ($name in $manifests) {
+        [IO.File]::Copy((Join-Path $evidence $name), (Join-Path $archive $name))
     }
     [IO.Directory]::CreateDirectory($releaseDir) | Out-Null
     foreach ($name in ($uploads + @('SHA256SUMS.txt'))) {
         $source = Join-Path $stage $name
         $destination = Join-Path $releaseDir $name
-        [IO.File]::Copy($source, $destination, $true)
+        [IO.File]::Copy($source, $destination)
         if ((Get-Sha256 $source) -ne (Get-Sha256 $destination)) { throw ('Release copy mismatch: ' + $name) }
     }
     $notes = if ($releaseVersion.Contains('-')) { "Releases\v$releaseVersion.md" } else { 'Releases\README.md' }

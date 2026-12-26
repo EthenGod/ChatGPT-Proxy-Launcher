@@ -42,7 +42,7 @@ struct Settings {
     std::wstring mode=L"github", catalog, key, id, url;
     bool later=false;
     DWORD seconds=12;
-    bool Direct() const { return mode==L"github"; }
+    bool Direct() const { return mode==L"github" || mode==L"mirror"; }
     std::wstring Url() const {
         if (mode==L"raw") return L"https://raw.githubusercontent.com/"+catalog+L"/main/verification.json";
         if (mode==L"cdn") return L"https://cdn.jsdelivr.net/gh/"+catalog+L"@main/verification.json";
@@ -66,6 +66,13 @@ inline Settings Parse(const Json& j, const github::Rules& rules) {
     Settings s;
     s.mode=j.At(L"mode").String(12);
     s.seconds=static_cast<DWORD>(j.At(L"seconds").Integer(3,30));
+    if (s.mode==L"mirror") {
+        s.later=j.At(L"later").Bool();
+        s.url=j.At(L"url").String(480);
+        Endpoint(s.url+L"/status.json");
+        Endpoint(s.url+L"/records.json");
+        return s;
+    }
     if (s.Direct()) return s;
     Check(s.mode==L"raw" || s.mode==L"cdn" || s.mode==L"custom");
     s.id=j.At(L"id").String(128);

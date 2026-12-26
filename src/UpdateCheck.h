@@ -42,11 +42,21 @@ inline std::wstring Escape(const std::wstring& branch) {
     }
     return path;
 }
-inline void Labels(Release& r,const Json& manifest,const std::wstring& commit) {
-    manifest.Fields({L"schemaVersion",L"tag",L"sourceCommit",L"level",L"latestImportant"});
+inline std::wstring PolicyPath(const std::wstring& commit) {
+    Require(setup::programs::Hex(commit,40) && commit.find_first_not_of(L'0')!=commit.npos);
+    return Base+L"/contents/tools/release-level.json?ref="+commit;
+}
+// release.ps1 v1 writes these five constrained ASCII fields in this exact order, without BOM or LF.
+// Compare the uploaded digest without following the legacy attachment redirect.
+inline std::string LegacyBytes(const std::wstring& tag,const std::wstring& commit,
+                               const std::wstring& level,const std::wstring& fix) {
+    return automation::Utf8(LR"({"schemaVersion":1,"tag":")"+tag+LR"(","sourceCommit":")"+commit+
+        LR"(","level":")"+level+LR"(","latestImportant":")"+fix+L"\"}");
+}
+inline void Labels(Release& r,const Json& manifest) {
+    manifest.Fields({L"tag",L"level",L"latestImportant"});
     const auto& level=manifest.At(L"level").String();
-    Require(manifest.At(L"schemaVersion").Integer(1,1)==1 && manifest.At(L"tag").String()==r.tag &&
-        manifest.At(L"sourceCommit").String()==commit && commit!=std::wstring(40,L'0') &&
+    Require(manifest.At(L"tag").String()==r.tag &&
         ((level==L"preview" && r.preview) || (!r.preview && (level==L"normal" || level==L"important"))));
     r.important=manifest.At(L"latestImportant").String(128);
     Require((level==L"important")==(!r.important.empty() && r.important==r.tag));
@@ -56,7 +66,7 @@ inline void Labels(Release& r,const Json& manifest,const std::wstring& commit) {
     }
 }
 template<class Get>
-Release Inspect(const Json& data, Get& get) {
+Release Inspect(const Json& data, Get& get, std::wstring_view compared={}) {
     Release r{data.At(L"tag_name").String(128),{},data.At(L"prerelease").Bool()};
     const auto version=FromTag(r.tag);
     Require(r.preview!=version.Stable() && !data.At(L"draft").Bool() &&
@@ -68,26 +78,29 @@ Release Inspect(const Json& data, Get& get) {
     bool setup=false;
     for (const auto& asset : assets.array) {
         const auto& name=asset.At(L"name").String(255);
-        if (name==Attachment) { Require(!item); item=&asset; }
+        const auto lower=api::Lower(name);
+        if (lower==Attachment) { Require(name==Attachment && !item); item=&asset; }
+        if (lower==L"chatgptlaunchersetup.exe") Require(name==L"ChatGPTLauncherSetup.exe");
         if (name==L"ChatGPTLauncherSetup.exe") {
             Require(!setup && asset.At(L"state").String()==L"uploaded" && asset.At(L"size").Integer(1,256*1024*1024));
             setup=true;
         }
     }
     Require(setup);
-    if (!item) {
-        Require(version.Compare(Version(L"1.4.2"))<=0);
-        return r;
-    }
-    Require(data.At(L"immutable").Bool() && item->At(L"state").String()==L"uploaded");
-    const auto size=static_cast<size_t>(item->At(L"size").Integer(1,2048));
-    const auto path=Base+L"/releases/assets/"+std::to_wstring(api::Id(item->At(L"id")));
+    const bool historical=!item && version.Compare(Version(L"1.4.2"))<=0;
+    if (historical && compared.empty()) return r;
+    if (!historical) Require(data.At(L"immutable").Bool());
     auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
-    auto tag=std::async([&]{return api::TagRef(metadata,Base,r.tag);});
-    const auto bytes=get(path,api::Format::Manifest);
-    const auto hash=setup::programs::Sha256(bytes);
-    Require(bytes.size()==size && hash.size()==64 && item->At(L"digest").String()==L"sha256:"+hash);
-    Labels(r,api::Document(bytes),api::ResolveTag(metadata,Base,tag.get()));
+    const auto commit=api::ResolveTag(metadata,Base,api::TagRef(metadata,Base,r.tag));
+    Require(compared.empty() || compared==commit);
+    if (historical) return r;
+    const auto policy=api::Document(get(PolicyPath(commit),api::Format::Policy),2048);
+    Labels(r,policy);
+    if (item) {
+        const auto legacy=LegacyBytes(r.tag,commit,policy.At(L"level").String(),r.important);
+        Require(api::Id(item->At(L"id")) && static_cast<size_t>(item->At(L"size").Integer(1,2048))==legacy.size() &&
+            api::Digest(*item)==setup::programs::Sha256(legacy));
+    }
     return r;
 }
 template<class Get>
@@ -95,17 +108,21 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
                      const std::wstring& branch={},const std::wstring& installedFix={}) {
     Require(Branch(branch));
     auto metadata=[&](const std::wstring& path){return api::Document(get(Base+path,api::Format::Metadata),api::MaxMetadata);};
+    preview=preview && !onlyImportant;
     const bool list=preview || !branch.empty();
     // The worker only reads a public path in our fixed repository. Its future joins before
     // this scope can release the transport. Inspect no release until the owner is checked.
     auto first=std::async([&]{return metadata(list?L"/releases?per_page=8&page=1":L"/releases/latest");});
+    std::future<Json> branchTip;
+    if (!branch.empty()) branchTip=std::async([&]{return metadata(L"/branches/"+Escape(branch));});
     api::Repository(metadata(L""),Repository,1416917976,168217836);
     Json stable, recent;
+    std::wstring stableCommit,previewCommit;
     if (!list) stable=first.get();
     else {
         std::wstring head;
         if (!branch.empty()) {
-            const auto ref=metadata(L"/branches/"+Escape(branch));
+            const auto ref=branchTip.get();
             head=ref.At(L"commit").At(L"sha").String(40);
             Require(ref.At(L"name").String()==branch && setup::programs::Hex(head,40) &&
                 head.find_first_not_of(L'0')!=head.npos);
@@ -140,6 +157,11 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
                     const auto& status=result.At(L"status").String();
                     if (status==L"behind" || status==L"diverged") continue;
                     Require(status==L"ahead" || status==L"identical");
+                    // A branch and a tag can share a name. Bind the compared base to the resolved tag.
+                    const auto& base=result.At(L"base_commit").At(L"sha").String(40);
+                    Require(setup::programs::Hex(base,40) && base==result.At(L"merge_base_commit").At(L"sha").String(40) &&
+                        (status==L"identical")==(base==head));
+                    (beta?previewCommit:stableCommit)=base;
                 }
                 if (!beta) {
                     if (newestPreview<=order[i].rank) recent=Json{};
@@ -153,13 +175,13 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
         }
     }
     Require(!stable.At(L"prerelease").Bool());
-    const auto regular=Inspect(stable,get);
+    const auto regular=Inspect(stable,get,stableCommit);
     // A verified, missed stable fix takes precedence. An unavailable preview
     // must not hide it, and older previews need no additional asset requests.
     const auto fallback=StableChoice(installed,regular,onlyImportant,installedFix);
     if (fallback.important || onlyImportant || !preview || !recent.Has(L"id")) return fallback;
     const auto candidate=FromTag(recent.At(L"tag_name").String(128));
     if (candidate.Compare(FromTag(regular.tag))<=0 || candidate.Compare(Version(installed))<=0) return fallback;
-    return {Inspect(recent,get).tag,false};
+    return {Inspect(recent,get,previewCommit).tag,false};
 }
 }

@@ -79,18 +79,26 @@ class Transport {
         DWORD on = WINHTTP_ENABLE_SSL_REVOCATION;
         Check(WinHttpSetOption(h, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off)) &&
             WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_FEATURE, &on, sizeof(on)));
+        // Only compress public API metadata. Keep manifest, policy and catalog byte streams exact.
+        if (format==Format::Metadata) {
+            DWORD coding=WINHTTP_DECOMPRESSION_FLAG_GZIP;
+            // Older transports can fall back to identity. Bound the decoded bytes in both cases.
+            (void)WinHttpSetOption(h,WINHTTP_OPTION_DECOMPRESSION,&coding,sizeof(coding));
+        }
         const auto headers = format == Format::Manifest ? L"Accept: application/octet-stream\r\n" :
-            format == Format::Catalog ? L"Accept: application/vnd.github.raw+json\r\n" : L"Accept: application/vnd.github+json\r\n";
+            (format == Format::Catalog || format == Format::Policy) ? L"Accept: application/vnd.github.raw+json\r\n" : L"Accept: application/vnd.github+json\r\n";
         Check(WinHttpSendRequest(h, headers, static_cast<DWORD>(-1), nullptr,0,0,0) != FALSE);
         Bound(h);
         Check(WinHttpReceiveResponse(h,nullptr) != FALSE);
         DWORD status{}, length = sizeof(status);
         Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,nullptr,&status,&length,nullptr) != FALSE);
         if (status == 302 && format == Format::Manifest && !redirected) {
-            wchar_t url[4096];
-            length = sizeof(url);
-            Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_LOCATION,nullptr,url,&length,nullptr) != FALSE);
-            const auto target = RedirectPath(std::wstring_view(url,length/sizeof(wchar_t)));
+            // Only legacy manifest redirects need this buffer. Keep it off every request's stack.
+            std::wstring url(4096,L'\0');
+            length = static_cast<DWORD>(url.size()*sizeof(wchar_t));
+            Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_LOCATION,nullptr,url.data(),&length,nullptr) != FALSE &&
+                length%sizeof(wchar_t)==0 && length/sizeof(wchar_t)<url.size());
+            const auto target = RedirectPath(std::wstring_view(url.data(),length/sizeof(wchar_t)));
             Internet assets(WinHttpConnect(session.value,L"release-assets.githubusercontent.com",443,0));
             return Read(assets.value, target, format, true);
         }
@@ -111,12 +119,16 @@ class Transport {
         }
         if (status == 404 || status == 410) throw automation::Invalid("origin-missing");
         Check(status == 200);
-        const auto limit = format == Format::Metadata ? MaxMetadata : MaxDocument;
+        const auto limit = format == Format::Metadata ? MaxMetadata : format == Format::Policy ? 2048u : MaxDocument;
         std::string body;
+        // Do not allocate based on an untrusted Content-Length.
         char buffer[4096];
         for (;;) {
             DWORD count{};
-            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
+            const auto room=(std::min)(sizeof(buffer),limit-body.size()+1);
+            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline &&
+                WinHttpReadData(h,buffer,static_cast<DWORD>(room),&count) && GetTickCount64() < deadline &&
+                (!cancelled || !cancelled->load()));
             if (!count) return body;
             Check(count <= limit - body.size());
             body.append(buffer,count);

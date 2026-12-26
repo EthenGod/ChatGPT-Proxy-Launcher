@@ -122,7 +122,7 @@ export function createSetupService(): DesktopSetupService {
       const pending = new Map(candidates.map(({ id, candidate }) => [id, candidate]))
       const matches: SourceProof[] = []
       for (const proof of proofs) {
-        const { id, candidate, verification, verificationKind, sourceProof, remainingMs, directory, review } = nativeRecord(proof)
+        const { id, candidate, verification, verificationKind, sourceProof, remainingMs, directory, review, signedIndex } = nativeRecord(proof)
         if (typeof id !== 'string' || typeof candidate !== 'string' || pending.get(id) !== candidate
           || !/^[a-f0-9]{64}$/.test(candidate) || (verificationKind !== 'source' && verificationKind !== 'project' && verificationKind !== 'directory')
           || typeof sourceProof !== 'string' || !/^[a-f0-9]{64}$/.test(sourceProof) || typeof verification !== 'string'
@@ -131,6 +131,10 @@ export function createSetupService(): DesktopSetupService {
           || remainingMs <= 0 || remainingMs > 300_000) return []
         pending.delete(id)
         const item: SourceProof = { id, candidate, verification, verificationKind, sourceProof, remainingMs }
+        if (signedIndex !== undefined) {
+          if (signedIndex !== true || verificationKind === 'directory') return []
+          item.signedIndex = true
+        }
         if (verificationKind === 'directory') {
           if (typeof directory !== 'string' || !/^[a-zA-Z0-9-]{1,39}\/[a-zA-Z0-9_.-]{1,100}$/.test(directory)
             || directory.includes('..') || (review !== undefined && (typeof review !== 'string' || !/^[a-f0-9]{64}$/.test(review)))) return []

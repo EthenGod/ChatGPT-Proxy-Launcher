@@ -1,0 +1,30 @@
+name: Notify official component catalog
+on:
+  release:
+    types: [published]
+
+permissions: {}
+jobs:
+  notify:
+    if: github.repository_id == '1416917976' && !github.event.release.prerelease && !github.event.release.draft && vars.RELEASE_INDEX_ENABLED == 'true'
+    environment: release-index-notifier
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send public numeric identifiers to the reviewed workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.INDEX_DISPATCH_TOKEN }}
+          SOURCE_ID: ${{ github.repository_id }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_ID" =~ ^[1-9][0-9]*$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          for delay in 0 4 12; do
+            sleep "$delay"
+            if gh api --method POST /repos/EthenGod/ChatGPT-Launcher-Verified-Programs/actions/workflows/release-index.yml/dispatches \
+              -f ref=main -f "inputs[repository_id]=$SOURCE_ID" -f "inputs[release_id]=$RELEASE_ID"; then
+              exit 0
+            fi
+          done
+          exit 1

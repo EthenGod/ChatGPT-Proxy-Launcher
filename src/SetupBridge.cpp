@@ -10,7 +10,7 @@
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
 #include "GitHubBatch.h"
-#include "VerificationNetwork.h"
+#include "OfficialRuntime.h"
 #include "UpdateRuntime.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
@@ -94,6 +94,7 @@ Json Program(const std::wstring& path) {
 }
 namespace github = setup::programs::github;
 namespace feed = setup::programs::feed;
+namespace official = setup::programs::official;
 struct ProgramList {
     Json entries = Json::Array();
     std::vector<setup::ui::ProgramIconSource> icons;
@@ -119,7 +120,8 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog(),
     std::wstring_view selected = {}, const github::Rules& rules = github::EmbeddedRules(), github::SourceChecks* checks = nullptr,
     const github::Rules& projects = github::EmbeddedProjects(), bool preparing = false,
-    const feed::Index* external = nullptr) {
+    const feed::Index* external = nullptr, official::Bundle* signedIndex = nullptr) {
+    std::optional<official::Status> known;
     const auto wanted = [&](const std::wstring& id) {
         return checks ? checks->count(id) != 0 : selected.empty() || selected == id;
     };
@@ -167,7 +169,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             continue;
         }
         auto* check = checks ? &checks->at(record.id) : nullptr;
-        if (check && (preparing ? check->cached : !external && !check->release)) continue;
+        if (check && (preparing ? check->cached : !external && !signedIndex && !check->release)) continue;
         auto& entry = record.entry;
         const auto candidate = snapshots.find(record.id);
         auto snapshot = candidate == snapshots.end() ? nullptr : &candidate->second;
@@ -194,14 +196,25 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             const auto versions = catalog.programs.find(record.id);
             const auto rule = rules.find(record.id);
             if (versions != catalog.programs.end() && versions->second.count(entry.version)) {
-                if (!check && setup::programs::MatchesBuild(versions->second.at(entry.version), entry,
+                bool blockedByDirectory=false;
+                if (!check && isolatedRoot.empty()) {
+                    try {
+                        if (!known) known=official::Known();
+                        const auto& pin=versions->second.at(entry.version);
+                        blockedByDirectory=known->Blocks(entry.id,entry.version,pin.At(L"manifestSha256").String(),
+                            record.json.At(L"overrides").Has(L"settings"));
+                    } catch (const automation::Invalid&) { blockedByDirectory=true; }
+                }
+                if (!check && !blockedByDirectory && setup::programs::MatchesBuild(versions->second.at(entry.version), entry,
                     record.json.At(L"overrides"), *snapshot, labels, isolatedRoot)) verification = catalog.url;
             } else if (rule != rules.end()) {
                 key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels.bytes,projects);
                 if (check && !key.empty() && key == check->expected) {
                     check->version = entry.version;
                     check->customSettings = record.json.At(L"overrides").Has(L"settings");
-                    if (external && !check->customSettings) {
+                    if (signedIndex) {
+                        check->release=signedIndex->Take(entry.id,entry.version);
+                    } else if (external && !check->customSettings) {
                         const auto release=external->releases.find(entry.version);
                         if (release!=external->releases.end())
                             check->release=std::make_shared<github::Release>(release->second);
@@ -239,6 +252,11 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
+struct SignedReview {
+    official::Cache& cache;
+    official::Verified& index;
+    const feed::Ticket& ticket;
+};
 struct OriginReview {
     github::Names withdrawn;
     const feed::Index* directory = nullptr;
@@ -249,21 +267,37 @@ template<class Get, class Save>
 Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
     const github::Rules& rules, const github::Rules& projects, github::SourceChecks checks, Get& get, Save save,
     github::Recent* recent = nullptr, bool fresh = false, std::wstring_view linkId = {}, const feed::Index* external = nullptr,
-    OriginReview* origin = nullptr) {
+    OriginReview* origin = nullptr,SignedReview* signedIndex = nullptr) {
     github::Check(!checks.empty() && checks.size() <= 128);
     for (const auto& [id,check] : checks)
         github::Check(rules.count(id) && setup::programs::Hex(check.expected,64));
     const auto since = GetTickCount64();
     const auto token = recent ? recent->Begin(checks,rules,projects,fresh,since) : 0;
-    const auto read = [&](bool preparing) {
+    const auto read = [&](bool preparing,official::Bundle* pending=nullptr) {
         ProgramList list;
         std::vector<std::wstring> targets;
-        ListRegistered(root,list,targets,isolatedRoot,catalog,linkId,rules,&checks,projects,preparing,external);
+        ListRegistered(root,list,targets,isolatedRoot,catalog,linkId,rules,&checks,projects,preparing,external,pending);
         github::Check(!list.incomplete);
         return std::move(list.entries);
     };
     const bool cold = std::any_of(checks.begin(),checks.end(),[](const auto& pair) { return !pair.second.cached; });
-    if (external) {
+    auto rows=Json::Array();
+    bool localComplete=false;
+    if (signedIndex) {
+        auto& [cache,index,ticket]=*signedIndex;
+        github::Check(!external && !recent && index.state.stamp.expires>feed::Now());
+        // A warm pass usually needs just one scan. Never use its local verdict across an HTTP wait.
+        rows=read(!index.hot,&index.bundle);
+        for (auto& [id,item]:checks) {
+            if (!item.release) continue;
+            item.since=since;
+            try { cache.Confirm(index,ticket,rules.at(id),item.release->history,get); }
+            catch (const automation::Invalid&) { item.release.reset(); }
+            catch (const automation::IoError&) { item.release.reset(); }
+        }
+        cache.Finish(index,ticket,get);
+        localComplete=index.hot && !index.contacted;
+    } else if (external) {
         // External directories cannot exercise project or settings grants. They only narrow
         // the already approved source rules and never replace a pinned version.
         // All versions arrived together. Select and recheck the local build in one locked pass.
@@ -313,7 +347,8 @@ Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, c
     }
     if (!external && std::none_of(checks.begin(),checks.end(),[](const auto& pair) { return pair.second.release; }))
         return Json::Array();
-    auto rows = read(false);
+    if (!localComplete) rows=read(false);
+    if (signedIndex) signedIndex->cache.Validate(signedIndex->index,signedIndex->ticket);
     for (const auto& row : rows.array) {
         const auto& id = row.At(L"id").String();
         auto& item = checks.at(id);
@@ -324,6 +359,8 @@ Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, c
                 item.release.reset();
                 continue;
             }
+            if (isolatedRoot.empty() && !signedIndex)
+                official::CheckKnown(id,rules.at(id),item.release->history,item.release->project,item.customSettings);
             save(id,item.release->history);
         } catch (const automation::Invalid&) { item.release.reset(); }
         catch (const automation::IoError&) { item.release.reset(); }
@@ -340,6 +377,7 @@ Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, c
         if (!item.release || elapsed >= (item.cached ? github::ReuseMs : github::DisplayMs)) continue;
         if (external && external->expires<=feed::Now()+1) continue;
         row[L"remainingMs"] = Json::Number(static_cast<long long>(github::DisplayMs - elapsed));
+        if (signedIndex) row[L"signedIndex"]=Json(true);
         row[L"sourceProof"] = Json(item.release->proof);
         row[L"verificationKind"] = Json(external ? L"directory" : item.release->project ? L"project" : L"source");
         if (recent && elapsed < github::ReuseMs) verified.emplace(id,std::move(item));
@@ -362,6 +400,7 @@ Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, co
 
 github::Recent recentSources;
 feed::Runtime directories;
+official::Cache officialCache;
 // The first two requests may start concurrently. Nothing opens on a fully warm pass.
 class SourceTransport {
     std::once_flag opened;
@@ -389,9 +428,11 @@ Json VerificationPreferences(const Json& request,bool isolated) {
     const auto& action=request.At(L"action").String(12);
     auto response=Json::Object();
     const auto& rules=github::EmbeddedRules();
+    const auto& enrolled=official::Embedded().profiles;
+    response[L"officialIndex"]=Json(!enrolled.empty());
     auto& ids=response[L"programs"]=Json::Array();
     for (const auto& [id,rule] : rules)
-        if (rule.At(L"release").At(L"method").String()==L"manifest") ids.array.emplace_back(id);
+        if (!enrolled.count(id) && rule.At(L"release").At(L"method").String()==L"manifest") ids.array.emplace_back(id);
     const auto start=GetTickCount64();
     bool testingGitHub=false;
     try {
@@ -400,21 +441,37 @@ Json VerificationPreferences(const Json& request,bool isolated) {
             if (!isolated) settings=directories.Start().settings;
             if (action==L"clear" && !isolated) {
                 directories.Change(settings,false);
+                officialCache.Clear();
                 recentSources.Clear();
             }
         } else {
             github::Check(action==L"save" || action==L"test");
             settings=feed::Parse(request.At(L"options"),rules);
+            if (settings.mode==L"mirror") github::Check(!enrolled.empty());
             if (!settings.Direct()) {
+                github::Check(!enrolled.count(settings.id));
                 feed::PublicKey validate(settings.key);
             }
             if (action==L"save") {
                 if (!isolated) {
                     directories.Change(settings,true);
+                    officialCache.Clear();
                     recentSources.Clear();
                 }
             } else if (isolated) {
                 response[L"status"]=Json(L"isolated");
+            } else if (settings.Direct() && !enrolled.empty()) {
+                const feed::Ticket ticket{settings,std::make_shared<std::atomic<bool>>(false),L"test"};
+                SourceTransport get(ticket);
+                official::Cache probe;
+                testingGitHub=settings.mode==L"github" || settings.later;
+                response[L"invalidated"]=Json(true);
+                officialCache.Clear();
+                auto sample=official::Load(probe,directories,ticket,get,true);
+                probe.Finish(sample,ticket,get);
+                response[L"issuedAt"]=Json::Number(sample.state.stamp.issued);
+                response[L"expiresAt"]=Json::Number(sample.state.stamp.expires);
+                if (sample.bundle.programs.empty()) response[L"status"]=Json(L"withdrawn");
             } else if (settings.Direct()) {
                 testingGitHub=true;
                 github::Transport get(settings.seconds*1000,nullptr,github::Route::ProgramSource);
@@ -458,21 +515,60 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
     };
     if (settings.Direct()) {
         github::Check(!followup);
-        const auto save=[&](const auto& id,const Json& history) {
-            directories.Current(ticket,{},[&] {
-                github::Remember(id,history);
-                if (fresh && get.attempted) feed::Veto(id,rules.at(id),false);
-            });
-        };
+        const auto& root=official::Embedded();
+        const bool mirror=settings.mode==L"mirror";
         const auto id=link ? checks.begin()->first : std::wstring{};
-        auto proofs=VerifySources(paths.defaultDirectory,L"",catalog,rules,github::EmbeddedProjects(),
-            std::move(checks),get,save,&recentSources,fresh,id,nullptr,&origin);
-        directories.Current(ticket,{},revoke);
+        github::SourceChecks enrolled;
+        for (auto it=checks.begin();it!=checks.end();) {
+            if (root.profiles.count(it->first)) enrolled.insert(checks.extract(it++));
+            else ++it;
+        }
+        auto proofs=Json::Array();
+        std::optional<official::Verified> verified;
+        if (!enrolled.empty()) {
+            // No fallback for enrolled programs. The same signed status covers the entire batch.
+            verified=official::Load(officialCache,directories,ticket,get,fresh);
+            auto& state=verified->state;
+            SignedReview reviewIndex{officialCache,*verified,ticket};
+            const auto saveSigned=[&](const auto& program,const Json& history) {
+                directories.Current(ticket,{},[&] {
+                    official::Observe(root,state,false);
+                    feed::CheckVeto(program,rules.at(program));
+                    github::Remember(program,history);
+                });
+            };
+            proofs=VerifySources(paths.defaultDirectory,L"",catalog,rules,github::EmbeddedProjects(),
+                std::move(enrolled),get,saveSigned,nullptr,true,id,nullptr,nullptr,&reviewIndex);
+        }
+        if (!mirror && !checks.empty()) {
+            const auto save=[&](const auto& program,const Json& history) {
+                directories.Current(ticket,{},[&] {
+                    const auto& rule=rules.at(program);
+                    if (!fresh || !get.attempted) feed::CheckVeto(program,rule);
+                    github::Remember(program,history);
+                    if (fresh && get.attempted) feed::Veto(program,rule,false);
+                });
+            };
+            auto rows=VerifySources(paths.defaultDirectory,L"",catalog,rules,github::EmbeddedProjects(),
+                std::move(checks),get,save,&recentSources,fresh,id,nullptr,&origin);
+            directories.Current(ticket,{},revoke);
+            for (auto& row:rows.array) proofs.array.push_back(std::move(row));
+        }
+        if (verified) officialCache.Validate(*verified,ticket);
+        directories.Current(ticket,{},[&] {
+            if (verified) {
+                official::Observe(root,verified->state,false);
+                const auto left=verified->Remaining();
+                github::Check(left>0);
+                for (auto& row:proofs.array) if (row.Has(L"signedIndex"))
+                    row[L"remainingMs"]=Json::Number((std::min)(left,row.At(L"remainingMs").Integer(1,github::DisplayMs)));
+            }
+        });
         return proofs;
     }
 
     // The entire signed index comes from a constant URL. No program, user or file data goes out.
-    if (!checks.count(settings.id)) return Json::Array();
+    if (!checks.count(settings.id) || official::Embedded().profiles.count(settings.id)) return Json::Array();
     github::SourceChecks selected;
     selected.insert(checks.extract(settings.id));
     const auto& rule=rules.at(settings.id);

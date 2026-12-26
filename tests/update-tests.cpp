@@ -76,6 +76,7 @@ int wmain(int argc,wchar_t** argv) {
     std::map<std::wstring,Json> routes;
     const std::wstring tip(40,L'a');
     routes[Base]=ParseJson(R"({"full_name":"EthenGod/ChatGPT-Proxy-Launcher","id":1416917976,"owner":{"id":168217836},"archived":false,"disabled":false,"private":false})");
+    const auto commit=[](int id) { auto number=std::to_wstring(id); return std::wstring(40-number.size(),L'a')+number; };
     auto release=[&](const std::wstring& tag,bool preview,int id,const wchar_t* level,const wchar_t* fix) {
         auto doc=ParseJson(R"({"draft":false,"immutable":true,"published_at":"2026-10-01T01:02:03Z","assets":[{"name":"ChatGPTLauncherSetup.exe","state":"uploaded","size":1024},{"name":"launcher.update.json","state":"uploaded"}]})");
         doc[L"tag_name"]=Json(tag); doc[L"prerelease"]=Json(preview); doc[L"id"]=Json::Number(id);
@@ -83,18 +84,19 @@ int wmain(int argc,wchar_t** argv) {
         doc[L"url"]=Json(L"https://api.github.com"+Base+L"/releases/"+key);
         auto& asset=doc[L"assets"].array[1];
         asset[L"id"]=Json::Number(id);
-        auto& body=routes[Base+L"/releases/assets/"+key]=Json::Object();
-        body[L"tag"]=Json(tag); body[L"schemaVersion"]=Json::Number(1); body[L"level"]=Json(level);
-        body[L"latestImportant"]=Json(fix); body[L"sourceCommit"]=Json(tip);
-        asset[L"digest"]=Json(L"sha256:"+setup::programs::Sha256(WriteJson(body)));
-        asset[L"size"]=Json::Number(WriteJson(body).size());
+        auto& body=routes[PolicyPath(commit(id))]=Json::Object();
+        body[L"tag"]=Json(tag); body[L"level"]=Json(level); body[L"latestImportant"]=Json(fix);
+        const auto legacy=LegacyBytes(tag,commit(id),level,fix);
+        asset[L"digest"]=Json(L"sha256:"+setup::programs::Sha256(legacy));
+        asset[L"size"]=Json::Number(legacy.size());
         auto& ref=routes[Base+L"/git/ref/tags/"+tag]=Json::Object();
         ref[L"ref"]=Json(L"refs/tags/"+tag);
         ref[L"object"]=Json::Object();
-        ref[L"object"][L"type"]=Json(L"commit"); ref[L"object"][L"sha"]=Json(tip);
+        ref[L"object"][L"type"]=Json(L"commit"); ref[L"object"][L"sha"]=Json(commit(id));
         return doc;
     };
-    auto get=[&](const std::wstring& s,api::Format) {
+    auto get=[&](const std::wstring& s,api::Format kind) {
+        Require(kind!=api::Format::Manifest && (kind==api::Format::Policy)==(s.find(L"/contents/")!=s.npos));
         Require(routes.count(s)>0); return WriteJson(routes.at(s));
     };
     const auto alias=release(L"v1.5.1.0",false,3,L"normal",L"v1.5.1");
@@ -117,7 +119,7 @@ int wmain(int argc,wchar_t** argv) {
     TEST(Check(get,installed,false,true).important);
     TEST(Check(get,installed,false,true,{},included).tag.empty());
     TEST(Check(get,installed,true,false,{},included).tag==L"v1.6.0-beta.10");
-    const auto previewAsset=Base+L"/releases/assets/2";
+    const auto previewAsset=PolicyPath(commit(2));
     auto offline=routes.extract(previewAsset);
     const auto recommendation=Check(get,L"1.5.0",true,false);
     TEST(recommendation.tag==L"v1.5.3" && recommendation.important);
@@ -132,8 +134,13 @@ int wmain(int argc,wchar_t** argv) {
     branch[L"name"]=Json(L"refactor/ui"); branch[L"commit"]=Json::Object(); branch[L"commit"][L"sha"]=Json(tip);
     routes[Base+L"/compare/v1.6.0-beta.10..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"diverged"})");
     routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"ahead"})");
+    auto& comparison=routes.at(Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2");
+    TEST(rejected([&]{Check(get,L"1.5.2",true,false,L"refactor/ui");}));
+    comparison[L"base_commit"]=Json::Object();
+    comparison[L"base_commit"][L"sha"]=Json(commit(1));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
     TEST(Check(get,L"1.5.2",true,false,L"refactor/ui").tag==L"v1.5.3");
-    // One older page entry per possible comparison. Keep the winner last in the input.
+    // One older page candidate per possible comparison. Keep the winner last in the input.
     page.array.clear();
     for (int i=1;i<=7;++i) {
         auto past=release(L"v1.4."+std::to_wstring(i),false,10+i,L"normal",L"");
@@ -163,10 +170,18 @@ int wmain(int argc,wchar_t** argv) {
     }
     TEST(Check(delayed,L"1.5.2",false,false,L"refactor/ui").tag==L"v1.5.3" && requests==6);
     // An invalid branch answer or a page without a stable release cannot confirm "up to date".
-    auto& comparison=routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"];
+    comparison[L"status"]=Json(L"identical");
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"status"]=Json(L"ahead");
+    comparison[L"base_commit"][L"sha"]=Json(commit(2));
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"base_commit"][L"sha"]=Json(commit(1));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
     comparison[L"status"]=Json(L"unknown");
     TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
-    comparison[L"status"]=Json(L"identical");
+    comparison[L"status"]=Json(L"ahead");
     page.array[7]=beta;
     for (size_t i=0;i<7;++i) page.array[i]=draft;
     auto& next=routes[Base+L"/releases?per_page=8&page=2"]=Json::Array();
@@ -182,7 +197,18 @@ int wmain(int argc,wchar_t** argv) {
     latest=stable; latest[L"draft"]=Json(true);
     TEST(rejected(check));
     latest=stable; latest[L"assets"].array.pop_back();
+    TEST(check().important);
+    auto& pinned=routes.at(PolicyPath(commit(1)));
+    const auto saved=pinned;
+    pinned[L"tag"]=Json(L"v1.5.7");
     TEST(rejected(check));
+    pinned=saved; pinned[L"sourceCommit"]=Json(commit(1));
+    TEST(rejected(check));
+    pinned=saved;
+    auto snapshot=routes.extract(PolicyPath(commit(1)));
+    TEST(rejected(check));
+    routes.insert(std::move(snapshot));
+    TEST(rejected([&]{PolicyPath(L"master");}) && rejected([&]{PolicyPath(std::wstring(40,L'0'));}));
     latest[L"tag_name"]=Json(L"v1.4.2");
     TEST(Check(get,L"1.4.1",false,false).tag==L"v1.4.2");
     latest=stable;
@@ -192,9 +218,17 @@ int wmain(int argc,wchar_t** argv) {
     TEST(rejected(check));
     latest=release(L"v1.5.4",false,3,L"important",L"v1.5.4");
     TEST(check().important);
-    routes[Base+L"/releases/assets/3"][L"level"]=Json(L"normal");
+    latest[L"assets"].array.back()[L"name"]=Json(L"Launcher.Update.json");
+    TEST(rejected(check));
+    latest[L"assets"].array.back()[L"name"]=Json(Attachment);
+    auto& policy3=routes.at(PolicyPath(commit(3)));
+    policy3[L"level"]=Json(L"normal"); policy3[L"latestImportant"]=Json(L"");
+    TEST(rejected(check)); // Valid policy conflicts with the legacy digest.
+    latest[L"assets"].array.pop_back();
+    TEST(check().tag==L"v1.5.4" && !check().important);
+    policy3[L"latestImportant"]=Json(std::wstring(2050,L'1'));
     TEST(rejected(check));
     routes.erase(Base+L"/releases/latest");
     TEST(rejected(check));
-    puts("PASS offline updates: stable, preview, missed fixes, branch containment, malformed tags, stale refs, digest and missing releases");
+    puts("PASS offline updates: exact commit, legacy digest, four assets, stable, preview, missed fixes, branch containment, malformed tags, stale refs, digest and missing releases");
 }
