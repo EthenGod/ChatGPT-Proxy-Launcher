@@ -54,6 +54,9 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     REQUIRE(rejected([] { github::Document("{\"id\":1,\"id\":2}"); }));
     REQUIRE(rejected([] { github::Document("\xef\xbb\xbf{}"); }));
     REQUIRE(rejected([] { github::Document(std::string(60001,' ')); }));
+    github::RateLimits limits;
+    limits.For(L"127.0.0.1:8080")=123;
+    REQUIRE(limits.For(L"").load()==0 && limits.For(L"127.0.0.1:8080").load()==123);
     REQUIRE(github::LoopbackProxy(L"http://127.0.0.1:8080",false) == L"127.0.0.1:8080");
     REQUIRE(github::LoopbackProxy(L"http://[::1]:65535/",false) == L"[::1]:65535");
     REQUIRE(github::LoopbackProxy(L"http://127.0.0.1:8080",true).empty());
@@ -230,6 +233,9 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         invalid[L"releases"].array[0][L"prerelease"]=Json(true);
         REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
         invalid=data;
+        invalid[L"releases"].array[0][L"build"][L"manifestSha256"]=Json(std::wstring(64,L'0'));
+        REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
+        invalid=data;
         invalid[L"withdrawn"]=Json(true);
         REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
         invalid[L"releases"]=Json::Array();
@@ -242,6 +248,13 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         feed::Runtime runtime;
         runtime.Change(settings,false);
         auto before=runtime.Start();
+        const auto token=feed::ReviewToken(before,index);
+        REQUIRE(token!=feed::ReviewToken(before,withdrawn));
+        auto duplicate=data;
+        auto second=duplicate[L"releases"].array.front();
+        second[L"build"][L"version"]=Json(L"99.2.1");
+        duplicate[L"releases"].array.push_back(second);
+        REQUIRE(rejected([&]{ feed::Read(sign(duplicate),settings,source,now); }));
         const auto noop=[](const feed::Settings&,const feed::Index&) {};
         REQUIRE(runtime.Cached(before,false).empty());
         runtime.Accept(before,index,packet,false,noop);
@@ -259,6 +272,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         REQUIRE(rejected([&]{runtime.Limit(settings.Url(),false);}));
         runtime.Limit(mirror.Url(),false);
         runtime.Change(mirror,false);
+        REQUIRE(token!=feed::ReviewToken(runtime.Start(),index));
         REQUIRE(*before.cancelled && rejected([&]{runtime.Cached(before,false);}));
         int calls=0;
         const auto never=[&](const std::wstring&,github::Format)->std::string { ++calls; return {}; };
@@ -397,6 +411,8 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
                 if (prior) page.array = {newer,release};
                 return WriteJson(page);
             }
+            if ((fault==L"exact" || fault==L"disagrees") && path == base + L"/releases/latest")
+                throw std::runtime_error("review queried latest instead of the signed release");
             if (prior && path == base + L"/releases/latest") { ++releases; return WriteJson(newer); }
             if (prior && path == base + L"/releases/assets/18") return WriteJson(nextBuild);
             if (path == base + L"/releases/7" ||
@@ -413,7 +429,8 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
                 if (nested) ++annotated;
                 else ++refs;
                 ref[L"object"][L"type"] = Json(assets || (nested && fault != L"cycle") ? L"commit" : L"tag");
-                ref[L"object"][L"sha"] = Json(refs == 2 && fault == L"retag" ? std::wstring(40,L'e') : sha);
+                ref[L"object"][L"sha"] = Json(fault==L"zero" ? std::wstring(40,L'0') :
+                    refs == 2 && fault == L"retag" ? std::wstring(40,L'e') : sha);
                 return WriteJson(ref);
             }
             if (path == base + L"/releases/assets/8" && format == github::Format::Manifest) {
@@ -436,14 +453,29 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         const auto sources = github::LoadRules(directory(rule));
         bool saved = false;
         const auto save = [&](const auto&,const Json& value) { history = value; saved = true; };
+        if (fault == L"exact" || fault == L"disagrees") {
+            // The signed record can name a release older than latest. Do not probe other tags.
+            github::SourceChecks items;
+            items.try_emplace(id,key);
+            feed::Index reviewed;
+            auto& expected=reviewed.releases[version].history=history;
+            if (fault==L"disagrees") expected[L"component"]=Json(std::wstring(64,L'4'));
+            OriginReview review;
+            review.directory=&reviewed;
+            const auto rows=VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,
+                nullptr,true,{},nullptr,&review);
+            return requests==10 && releases==2 && downloads==1 && repos==2 && refs==2 &&
+                review.mismatch==(fault==L"disagrees") && saved==!review.mismatch &&
+                rows.array.empty()==review.mismatch;
+        }
         if (fault == L"bench" || fault == L"warm") {
             github::Recent cache;
-            github::Names withdrawals;
+            OriginReview review;
             auto run = [&](bool fresh = false) {
                 github::SourceChecks items;
                 items.try_emplace(id,key);
                 saved = false;
-                return VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,&cache,fresh,{},nullptr,&withdrawals);
+                return VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,&cache,fresh,{},nullptr,&review);
             };
             for (int i = 0; i < 6; ++i) {
                 requests = 0;
@@ -463,7 +495,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
             Put(exe,fixture);
             if (!stale.array.empty() || saved || requests || run().array.empty() || !requests) return false;
             revoke = true;
-            if (!withdrawals.empty() || !run(true).array.empty() || !withdrawals.count(id) || saved || !run().array.empty()) return false;
+            if (!review.withdrawn.empty() || !run(true).array.empty() || !review.withdrawn.count(id) || saved || !run().array.empty()) return false;
             return true;
         }
         if (shared) {
@@ -509,6 +541,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     REQUIRE(test(L"bench") && test(L"warm") && test(L"shared"));
     REQUIRE(test(L"prior") && test(L"upgrade"));
     REQUIRE(test(L""));
+    REQUIRE(test(L"exact") && test(L"disagrees"));
     const auto previous = history;
     REQUIRE(test(L"project") && github::Advances(previous,history));
     {
@@ -541,6 +574,9 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     }
     REQUIRE(rejected([&] { test(L"project-revoked"); }));
     REQUIRE(github::Advances(history,history));
+    auto damaged=history;
+    damaged.object.erase(L"identity");
+    REQUIRE(rejected([&]{ github::CheckHistory(damaged); }));
     auto next = history;
     next[L"release"] = Json::Number(9);
     next[L"tag"] = Json(L"suite-v6");
@@ -556,7 +592,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     REQUIRE(!github::Advances(history,next));
     next[L"version"] = Json(L"0.0.1");
     REQUIRE(!github::Advances(history,next));
-    for (auto fault : {L"owner",L"private",L"mutable",L"draft",L"pre",L"commit",L"tag",L"cycle",L"dependency",
+    for (auto fault : {L"owner",L"private",L"mutable",L"draft",L"pre",L"commit",L"zero",L"tag",L"cycle",L"dependency",
         L"bytes",L"version",L"body",L"digest",L"size",L"state",L"duplicate",L"revoked",L"timeout",L"race",L"retag",L"transfer"})
         REQUIRE(rejected([&] { test(fault); }));
     REQUIRE(test(L"",true));

@@ -66,6 +66,9 @@ foreach ($row in $Releases) {
     $versions[$build.version] = $true
     Assert-IndexHash $build.entrySha256
     Assert-IndexHash $build.manifestSha256
+    if ($build.version -ceq $rule.minimumVersion -and $build.manifestSha256 -cne $rule.launchPolicySha256) {
+        throw 'Baseline manifest does not match the reviewed policy.'
+    }
     Assert-IndexHash $build.displaySha256
     Assert-IndexFields $build.files $rule.dependencies
     foreach ($path in $rule.dependencies) { Assert-IndexHash $build.files[$path] }

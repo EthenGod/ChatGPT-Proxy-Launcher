@@ -1287,7 +1287,7 @@ describe('settings prototype behavior', () => {
     let ready!: () => void
     const pending = new Promise<void>(resolve => { ready = resolve })
     const service = Object.assign(new MockSetupService('normal', 0), {
-      verifySources: vi.fn(async ([item]) => { await pending; return [{ ...proof, ...item, review: enabled ? '1' : undefined }] }),
+      verifySources: vi.fn(async ([item]) => { await pending; return [{ ...proof, ...item, review: enabled ? '1'.repeat(64) : undefined }] }),
       reviewSources: vi.fn().mockResolvedValue('conflict'),
     })
     service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })
@@ -1310,7 +1310,7 @@ describe('settings prototype behavior', () => {
     const result = new Promise<'conflict'>(resolve => { withdraw = resolve })
     const service = Object.assign(new MockSetupService('normal', 0), {
       verifySources: vi.fn(async ([item]) => [{ ...item, verificationKind: 'directory', directory: 'Example/Directory',
-        remainingMs: 50_000, sourceProof: 'e'.repeat(64), review: '4', verification: 'https://github.com/example/demo/releases/tag/v1' }]),
+        remainingMs: 50_000, sourceProof: 'e'.repeat(64), review: '4'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1' }]),
       reviewSources: vi.fn(() => result),
     })
     service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })

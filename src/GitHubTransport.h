@@ -44,12 +44,20 @@ inline std::wstring ProgramProxy() {
 }
 
 enum class Route { System, ProgramSource };
+// Share the same GitHub backoff only when both checks use the default route.
+struct RateLimits {
+    std::atomic<ULONGLONG> system{}, loopback{};
+    std::atomic<ULONGLONG>& For(std::wstring_view proxy) { return proxy.empty() ? system : loopback; }
+};
 class Transport {
-    inline static std::atomic<ULONGLONG> limitedUntil{};
+    inline static RateLimits limits;
+    std::atomic<ULONGLONG>& limitedUntil;
     ULONGLONG deadline;
     const std::atomic<bool>* cancelled;
-    static HINTERNET Open(Route route) {
-        const auto proxy = route == Route::ProgramSource ? ProgramProxy() : std::wstring{};
+    static std::wstring Proxy(Route route) {
+        return route == Route::ProgramSource ? ProgramProxy() : std::wstring{};
+    }
+    static HINTERNET Open(const std::wstring& proxy) {
         return WinHttpOpen(L"ChatGPT-Launcher-Verification/1",
             proxy.empty() ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
             proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
@@ -114,12 +122,14 @@ class Transport {
             body.append(buffer,count);
         }
     }
+    Transport(DWORD budget,const std::atomic<bool>* stop,const std::wstring& proxy)
+        : limitedUntil(limits.For(proxy)),deadline(GetTickCount64()+budget),cancelled(stop),session(Open(proxy)) {}
 public:
     explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr,Route route=Route::System)
-        : deadline(GetTickCount64()+budget),cancelled(stop),session(Open(route)) {}
+        : Transport(budget,stop,Proxy(route)) {}
     explicit Transport(Route route) : Transport(12000,nullptr,route) {}
-    static ULONGLONG RetryMs() {
-        const auto limit=limitedUntil.load(), now=GetTickCount64();
+    static ULONGLONG RetryMs(Route route=Route::System) {
+        const auto limit=limits.For(Proxy(route)).load(), now=GetTickCount64();
         return limit>now ? limit-now : 0;
     }
     std::string operator()(const std::wstring& path, Format format) const {
@@ -128,11 +138,16 @@ public:
     }
 };
 
-inline bool Advances(const Json& previous, const Json& current) {
+inline void CheckHistory(const Json& previous) {
     // A corrupt record must not silently reset a previously observed high-water mark.
     previous.Fields({L"release",L"published",L"commit",L"tag",L"version",L"component",L"identity",L"rule"});
     for (auto key : {L"component",L"identity",L"rule"}) Check(Hex(previous.At(key).String(),64));
-    Check(Hex(previous.At(L"commit").String(),40) && Token(previous.At(L"tag").String(128)));
+    const auto& commit = previous.At(L"commit").String(40);
+    Check(Hex(commit,40) && commit.find_first_not_of(L'0') != commit.npos && Token(previous.At(L"tag").String(128)));
+    Date(previous.At(L"published"));
+}
+inline bool Advances(const Json& previous, const Json& current) {
+    CheckHistory(previous);
     const auto version = chain::CompareVersion(current.At(L"version").String(),previous.At(L"version").String());
     // A newly reviewed policy can supersede the old one only with a newer component and release.
     if (version < 0 || (!version && (previous.At(L"component").String() != current.At(L"component").String() ||

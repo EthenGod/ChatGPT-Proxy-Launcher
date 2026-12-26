@@ -117,6 +117,8 @@ $config=Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/src-tauri/tau
 $enabled=@($config.app.security.capabilities)
 Require ($capability.permissions -ccontains 'allow-verify-program-source') 'Missing main window verification permission'
 Require ($binaryText.Contains('verify_program_source')) 'Tauri stripped the source verification command'
+Require ($capability.permissions -ccontains 'allow-verification-settings') 'Missing main window verification settings permission'
+Require ($binaryText.Contains('verification_settings')) 'Tauri stripped verification settings'
 Require ($enabled.Count -eq 1 -and $enabled[0] -ceq $capability.identifier) 'Desktop configuration must select the main window capability'
 Require (($capability.windows -join ',') -ceq 'main' -and !($capability.PSObject.Properties.Name -contains 'remote')) 'Desktop commands must be limited to the local main window'
 Write-Host "PASS delivery: $($names.Count) source files, production features/assets, same-build EXEs, no redistributable DLLs and local permissions"

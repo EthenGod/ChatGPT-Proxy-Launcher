@@ -51,7 +51,7 @@ try {
             [Convert]::FromHexString($payload.signature), [Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)) { throw 'Invalid signature.' }
     }
-    foreach ($case in @('overwrite','duplicate','mutable','preview','extra','missing','empty','zero','fixed','scope','official')) {
+    foreach ($case in @('overwrite','duplicate','mutable','preview','extra','missing','empty','zero','baseline','fixed','scope','official')) {
         $bad = $item.Clone()
         $bad.build = $build.Clone()
         $argsForTest = $params.Clone()
@@ -66,6 +66,7 @@ try {
             missing { $bad.build.files = @{} }
             empty { $argsForTest.Releases = @() }
             zero { $bad.build.sourceCommit = '0' * 40 }
+            baseline { $bad.build.manifestSha256 = 'f' * 64 }
             fixed { $bad.build.version = '0.3.0' }
             scope { $argsForTest.ProgramId = 'example.unreviewed' }
             official { $argsForTest.Catalog = 'EthenGod/ChatGPT-Launcher-Verified-Programs' }

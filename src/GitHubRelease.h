@@ -75,7 +75,7 @@ std::wstring ResolveTag(Read& metadata, const std::wstring& base, Json ref) {
     for (int depth = 0; depth <= 3; ++depth) {
         const auto& object = ref.At(L"object");
         const auto sha = object.At(L"sha").String(40);
-        Check(Hex(sha,40));
+        Check(Hex(sha,40) && sha.find_first_not_of(L'0') != sha.npos);
         const auto& type = object.At(L"type").String();
         if (type == L"commit") return sha;
         Check(depth < 3 && type == L"tag");
@@ -94,6 +94,8 @@ inline void ValidateBuild(Json& build, const Json& rule, const Json& identity, c
         build.At(L"id").String() == rule.At(L"id").String() && build.At(L"version").String() == version &&
         build.At(L"entry").String() == rule.At(L"entry").String());
     for (auto field : {L"entrySha256",L"displaySha256",L"manifestSha256"}) Check(Hex(build.At(field).String(),64));
+    if (version==rule.At(L"minimumVersion").String())
+        Check(build.At(L"manifestSha256").String()==rule.At(L"launchPolicySha256").String());
     const auto& files = build.At(L"files");
     const auto& dependencies = rule.At(L"dependencies").array;
     Check(files.type == Json::Type::Object && files.object.size() == dependencies.size());
@@ -108,7 +110,7 @@ inline std::wstring Digest(const Json& asset) {
 }
 template<class Read, class Get>
 Json FindManifest(Read& metadata, Get& get, const std::wstring& base, const Json& rule,
-    const std::wstring& version, Json& build) {
+    const std::wstring& version, Json& build, const std::wstring& first, long long releaseId) {
     const auto& name = rule.At(L"release").At(L"asset").String();
     std::set<long long> checked;
     size_t downloads = 0;
@@ -135,7 +137,13 @@ Json FindManifest(Read& metadata, Get& get, const std::wstring& base, const Json
         build = std::move(candidate);
         return identity;
     };
-    auto match = inspect(metadata(base + L"/releases/latest"));
+    auto match = inspect(metadata(first));
+    if (releaseId) {
+        // A signed directory names one immutable release. Repackaging the same component
+        // under a newer suite tag must not substitute a different release for this one.
+        Check(match.type == Json::Type::Object && Id(match.At(L"release")) == releaseId);
+        return match;
+    }
     if (match.type == Json::Type::Object) return match;
     for (int page = 1; page <= 2; ++page) {
         const auto releases = metadata(base + L"/releases?per_page=6&page=" + std::to_wstring(page));
@@ -150,7 +158,7 @@ Json FindManifest(Read& metadata, Get& get, const std::wstring& base, const Json
 }
 
 template<class Get>
-Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool project) {
+Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool project, long long releaseId = 0) {
     Check(chain::CompareVersion(version, rule.At(L"minimumVersion").String()) >= 0);
     const auto& name = rule.At(L"repository").String();
     const auto base = L"/repos/" + name;
@@ -158,14 +166,19 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool pr
     const auto& release = rule.At(L"release");
     const bool manifest = release.At(L"method").String() == L"manifest";
     // Only prefetch public metadata for the reviewed repository. No asset until its identity matches.
-    if (manifest) get.Prefetch(base + L"/releases/latest");
+    Check(!releaseId || manifest);
+    std::wstring first;
+    if (manifest) {
+        first = base + L"/releases/" + (releaseId ? std::to_wstring(releaseId) : L"latest");
+        get.Prefetch(first);
+    }
     Repository(metadata(base), name, Id(rule.At(L"repositoryId")), Id(rule.At(L"ownerId")));
     Release result;
     result.project = project;
     auto& build = result.build;
     Json identity;
     if (manifest) {
-        identity = FindManifest(metadata, get, base, rule, version, build);
+        identity = FindManifest(metadata, get, base, rule, version, build, first, releaseId);
     } else {
         const auto expected = Expand(release.At(L"tagTemplate").String(), version, true);
         get.Prefetch(base + L"/git/ref/tags/" + expected);

@@ -133,7 +133,7 @@ export function createSetupService(): DesktopSetupService {
         const item: SourceProof = { id, candidate, verification, verificationKind, sourceProof, remainingMs }
         if (verificationKind === 'directory') {
           if (typeof directory !== 'string' || !/^[a-zA-Z0-9-]{1,39}\/[a-zA-Z0-9_.-]{1,100}$/.test(directory)
-            || directory.includes('..') || (review !== undefined && (typeof review !== 'string' || !/^[1-9]\d{0,19}$/.test(review)))) return []
+            || directory.includes('..') || (review !== undefined && (typeof review !== 'string' || !/^[a-f0-9]{64}$/.test(review)))) return []
           item.directory = directory
           if (typeof review === 'string') item.review = review
         } else if (directory !== undefined || review !== undefined) return []

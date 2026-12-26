@@ -137,8 +137,10 @@ inline Index Read(const std::string& body, const Settings& s, const Json& rule, 
     if (index.issued>now || index.expires<=now || index.expires-index.issued>900)
         throw automation::Invalid("stale-index");
     index.withdrawn=data.At(L"withdrawn").Bool();
+    std::set<long long> seen;
     const auto& records=data.At(L"releases");
     Check(records.type==Json::Type::Array && records.array.size()<=8 && (!index.withdrawn || records.array.empty()));
+    const auto proofPrefix="external:"+automation::Utf8(s.Scope()+s.key);
     for (const auto& item : records.array) {
         item.Fields({L"releaseId",L"publishedAt",L"immutable",L"draft",L"prerelease",L"build"});
         Check(item.At(L"immutable").Bool() && !item.At(L"draft").Bool() && !item.At(L"prerelease").Bool());
@@ -151,7 +153,9 @@ inline Index Read(const std::string& body, const Settings& s, const Json& rule, 
             chain::CompareVersion(version,rule.At(L"minimumVersion").String())>=0);
         auto& h=release.history;
         h[L"tag"]=Json(tag); h[L"commit"]=Json(commit); h[L"version"]=Json(version);
-        h[L"release"]=Json::Number(Id(item.At(L"releaseId")));
+        const auto releaseId=Id(item.At(L"releaseId"));
+        Check(seen.insert(releaseId).second);
+        h[L"release"]=Json::Number(releaseId);
         h[L"published"]=Json(github::Date(item.At(L"publishedAt")));
         github::ValidateBuild(build,rule,h,version);
         for (auto key : {L"entry",L"name",L"id"}) build[key]=rule.At(key);
@@ -159,7 +163,7 @@ inline Index Read(const std::string& body, const Settings& s, const Json& rule, 
         h[L"rule"]=Json(github::Hash(rule));
         h[L"identity"]=Json(github::Hash(item));
         release.url=L"https://github.com/"+rule.At(L"repository").String()+L"/releases/tag/"+tag;
-        release.proof=Sha256("external:"+automation::Utf8(s.Scope()+s.key)+automation::WriteJson(h));
+        release.proof=Sha256(proofPrefix+automation::WriteJson(h));
         Check(Hex(release.proof,64) && index.releases.emplace(version,std::move(release)).second);
     }
     return index;
@@ -234,7 +238,8 @@ inline void CheckOfficial(const std::wstring& id,const Json& h) {
     if (status==ERROR_FILE_NOT_FOUND || status==ERROR_PATH_NOT_FOUND) return;
     Check(status==ERROR_SUCCESS);
     const auto previous=github::Document({reinterpret_cast<const char*>(bytes),n});
-    Check(SameRelease(previous,h) || github::Advances(previous,h));
+    if (SameRelease(previous,h)) github::CheckHistory(previous);
+    else Check(github::Advances(previous,h));
 }
 
 inline std::wstring VetoKey(const std::wstring& id,const Json& rule) {
@@ -255,6 +260,12 @@ struct Ticket {
     std::shared_ptr<std::atomic<bool>> cancelled;
     std::wstring stamp;
 };
+// A queued review is only valid for this settings generation and this signed document.
+inline std::wstring ReviewToken(const Ticket& ticket,const Index& index) {
+    const auto token=Sha256(automation::Utf8(ticket.stamp+L"/"+index.digest));
+    Check(Hex(token,64));
+    return token;
+}
 class Runtime {
     std::mutex mutex;
     std::optional<Ticket> current;
