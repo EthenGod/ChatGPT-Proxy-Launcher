@@ -2,6 +2,10 @@
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '..\tools\release-level.ps1')
+$rejected=$false
+try { New-LauncherUpdate v1.5.3 ('a'*40) @{tag='v1.5.3';level='normal';latestImportant='';extra=1} $null }
+catch { $rejected=$true }
+if (!$rejected) {throw 'Unexpected field accepted'}
 $old=@{latestImportant='v1.5.1'}
 function Test-Level([string]$Tag,[string]$Level,[string]$Last,[bool]$Ok) {
     $pass=$false

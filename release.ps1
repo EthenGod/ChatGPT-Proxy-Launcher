@@ -82,38 +82,36 @@ try {
     $attachment = 'chatroute.build.json'
     $mode = 'absent'
     $sourceCommit = '0' * 40
-    if ($hasRoute) {
-        $mode = 'embedded'
-        if (!$TestPackage) {
-            $sourceCommit = $commit
-            $head = git rev-parse --verify HEAD
-            if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
-            $tag = git tag --list "v$releaseVersion"
-            if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
-            if ($tag) {
-                $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
-                if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
-            }
+    if ($hasRoute) { $mode = 'embedded' }
+    if (!$TestPackage) {
+        $sourceCommit = $commit
+        $head = git rev-parse --verify HEAD
+        if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
+        $tag = git tag --list "v$releaseVersion"
+        if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
+        if ($tag) {
+            $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
+            if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
         }
     }
     & (Join-Path $projectRoot 'work\chatroute-build.exe') (Join-Path $stage $binaryNames[0]) "v$releaseVersion" $sourceCommit (Join-Path $evidence $attachment) $mode
     if ($LASTEXITCODE) { throw "Embedded ChatRoute verification failed ($LASTEXITCODE)." }
-    if ($hasRoute) {
-        if (!$TestPackage) {
-            $current = Get-Content -LiteralPath (Join-Path $evidence $attachment) -Raw | ConvertFrom-Json
-            foreach ($old in Get-ChildItem -Path 'Releases\v*\chatroute.build.json','Releases\.evidence\v*\chatroute.build.json' -File -ErrorAction SilentlyContinue) {
-                $prior = Get-Content -LiteralPath $old.FullName -Raw | ConvertFrom-Json
-                if ($prior.version -cne $current.version) { continue }
-                foreach ($key in @('id','entry','entrySha256','manifestSha256','displaySha256','files')) {
-                    if (($prior.$key | ConvertTo-Json -Compress) -cne ($current.$key | ConvertTo-Json -Compress)) {
-                        throw 'ChatRoute bytes changed. Increase the component version.'
-                    }
+    if ($hasRoute -and !$TestPackage) {
+        $current = Get-Content -LiteralPath (Join-Path $evidence $attachment) -Raw | ConvertFrom-Json
+        foreach ($old in Get-ChildItem -Path 'Releases\v*\chatroute.build.json','Releases\.evidence\v*\chatroute.build.json' -File -ErrorAction SilentlyContinue) {
+            $prior = Get-Content -LiteralPath $old.FullName -Raw | ConvertFrom-Json
+            if ($prior.version -cne $current.version) { continue }
+            foreach ($key in @('id','entry','entrySha256','manifestSha256','displaySha256','files')) {
+                if (($prior.$key | ConvertTo-Json -Compress) -cne ($current.$key | ConvertTo-Json -Compress)) {
+                    throw 'ChatRoute bytes changed. Increase the component version.'
                 }
             }
         }
     }
     . (Join-Path $projectRoot 'tools\release-level.ps1')
-    $policy = Get-Content -LiteralPath (Join-Path $projectRoot 'tools\release-level.json') -Raw | ConvertFrom-Json
+    $policyFile = Get-Item -LiteralPath (Join-Path $projectRoot 'tools\release-level.json')
+    if ($policyFile.Length -gt 2048) { throw 'Release policy exceeds the update checker limit.' }
+    $policy = Get-Content -LiteralPath $policyFile.FullName -Raw | ConvertFrom-Json
     $previous = $null
     if (!$TestPackage) {
         if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Release commit changed.' }

@@ -78,7 +78,9 @@ Release Inspect(const Json& data, Get& get) {
     bool setup=false;
     for (const auto& asset : assets.array) {
         const auto& name=asset.At(L"name").String(255);
-        if (name==Attachment) { Require(!item); item=&asset; }
+        const auto lower=api::Lower(name);
+        if (lower==Attachment) { Require(name==Attachment && !item); item=&asset; }
+        if (lower==L"chatgptlaunchersetup.exe") Require(name==L"ChatGPTLauncherSetup.exe");
         if (name==L"ChatGPTLauncherSetup.exe") {
             Require(!setup && asset.At(L"state").String()==L"uploaded" && asset.At(L"size").Integer(1,256*1024*1024));
             setup=true;

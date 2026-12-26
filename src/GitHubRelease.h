@@ -94,7 +94,8 @@ inline void ValidateBuild(Json& build, const Json& rule, const Json& identity, c
         build.At(L"id").String() == rule.At(L"id").String() && build.At(L"version").String() == version &&
         build.At(L"entry").String() == rule.At(L"entry").String());
     for (auto field : {L"entrySha256",L"displaySha256",L"manifestSha256"}) Check(Hex(build.At(field).String(),64));
-    if (version==rule.At(L"minimumVersion").String())
+    // Direct assets bind the raw JSON bytes. The normalized policy is checked by Candidate.
+    if (rule.At(L"release").At(L"method").String()==L"manifest" && version==rule.At(L"minimumVersion").String())
         Check(build.At(L"manifestSha256").String()==rule.At(L"launchPolicySha256").String());
     const auto& files = build.At(L"files");
     const auto& dependencies = rule.At(L"dependencies").array;

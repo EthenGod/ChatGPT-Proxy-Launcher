@@ -9,13 +9,16 @@ type Props = { service: SetupService; locked: boolean; t: ReturnType<typeof tran
 export function VerificationSettings({ service, locked, t, onChanged }: Props) {
   const [options, setOptions] = useState(defaults)
   const [ids, setIds] = useState<string[]>([])
+  const [hasIndex, setHasIndex] = useState(false)
   const [trusted, setTrusted] = useState(false)
   const [pending, setPending] = useState<VerificationAction>()
   const [result, setResult] = useState<{ action: VerificationAction; report: VerificationReport }>()
   const current = useRef(0)
   const busy = locked || !!pending
-  const external = options.mode !== 'github'
+  const mirror = options.mode === 'mirror'
+  const external = !mirror && options.mode !== 'github'
   const valid = Number.isInteger(options.seconds) && options.seconds >= 3 && options.seconds <= 30 &&
+    (!mirror || (hasIndex && options.url.startsWith('https://'))) &&
     (!external || (ids.includes(options.id) && /^[a-fA-F0-9]{128}$/.test(options.key) &&
       /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(options.catalog) &&
       (options.mode !== 'custom' || options.url.startsWith('https://'))))
@@ -36,10 +39,11 @@ export function VerificationSettings({ service, locked, t, onChanged }: Props) {
     if (id !== current.current) return
     setPending(undefined)
     if (action === 'read') {
+      setHasIndex(report.officialIndex === true)
       setIds(report.programs)
       if (report.options) {
         setOptions({ ...report.options, id: report.options.id || report.programs[0] || '' })
-        setTrusted(report.options.mode !== 'github')
+        setTrusted(report.options.mode !== 'github' && report.options.mode !== 'mirror')
       }
     }
     if (action !== 'read' || report.status !== 'ok') setResult({ action, report })
@@ -50,10 +54,15 @@ export function VerificationSettings({ service, locked, t, onChanged }: Props) {
   }, [service])
   return <div className="program-settings verification-settings" id="verification-settings">
     <div className="setting-row"><span>{t('ui.verify.issuer')}</span>
-      <ChoiceMenu label={t('ui.verify.issuer')} disabled={busy} value={external ? 'external' : 'github'}
-        items={[{ value: 'github', label: t('ui.verify.official') }, { value: 'external', label: t('ui.verify.external') }]}
-        onChange={value => change({ mode: value === 'github' ? 'github' : 'raw' })} />
+      <ChoiceMenu label={t('ui.verify.issuer')} disabled={busy} value={external ? 'external' : options.mode}
+        items={[{ value: 'github', label: t('ui.verify.official') },
+          ...(hasIndex ? [{ value: 'mirror', label: t('ui.verify.mirror') }] : []),
+          ...(ids.length ? [{ value: 'external', label: t('ui.verify.external') }] : [])]}
+        onChange={value => change({ ...defaults, seconds: options.seconds, id: ids[0] ?? '',
+          mode: value === 'external' ? 'raw' : value === 'mirror' ? 'mirror' : 'github' })} />
     </div>
+    {mirror && <TextField label={t('ui.verify.base')} autoComplete="off" spellCheck={false} maxLength={480}
+      dir="ltr" disabled={busy} value={options.url} onChange={e => change({ url: e.target.value.trim() })} />}
     {external && <>
       <div className="setting-row"><span>{t('ui.verify.program')}</span>
         <ChoiceMenu label={t('ui.verify.program')} disabled={busy || !ids.length} value={options.id}

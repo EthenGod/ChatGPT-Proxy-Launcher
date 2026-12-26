@@ -17,7 +17,7 @@
 - 链式启动的[管理员权限申请](docs/companion-elevation.md)由 `tools/check-companion-elevation.cpp` 离线预审，测试见 `tests/companion-elevation-tests.ps1`。`src/CompanionRunner.cpp` 在派发两类入口前检查启动器权限。
 - `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。`src/FileSha256.h` 由附加程序与通知程序共用。目录同步离线测试见 `tests/verified-catalog-tests.ps1`。
 - `src/GitHubSources.h` 读取来源和单项可信项目快照，`src/GitHubBatch.h` 管理批量查询和短期复用，`src/GitHubRelease.h` 核对不可变发布，`src/GitHubTransport.h` 限制联网并记录版本。隔离测试在 `tests/github-program-tests.h`。`tools/chatroute-build.cpp` 从暂存配置器提取组件摘要。
-- [验证来源](docs/verification-servers.md)的设置在 `VerificationSettings.tsx`，签名和防回退在 `src/VerificationFeed.h`，HTTPS 限制在 `src/VerificationNetwork.h`。签发工具为 `tools/sign-verification-index.ps1`，离线测试见 `tests/verification-index-tests.ps1`。
+- [验证来源](docs/verification-servers.md)的设置在 `VerificationSettings.tsx`，签名和防回退在 `src/VerificationFeed.h`，HTTPS 限制在 `src/VerificationNetwork.h`。官方发行索引见 `src/OfficialIndex.h`、`src/OfficialRuntime.h` 和 `tests/official-index-tests.h`。第三方签发工具为 `tools/sign-verification-index.ps1`，离线测试见 `tests/verification-index-tests.ps1`。
 - `frontend/desktop.ps1 -Command sample` 生成可双击的附加程序示例版。示例存于 `platform/mock.ts`，只在内存中操作。`tests/ui-prototype-tests.ps1 -Sample` 和 `tests/ui-program-sample-checks.js` 验证独立窗口与示例场景。`tests/ui-program-clip-checks.js` 逐帧检查语言过渡时的列表裁剪。
 - 新 UI 构建入口为 `frontend/desktop.ps1`。测试源码统一放在 `tests/frontend/`、`tests/rust/` 和 `tests/setup-bridge-*`；测试包及缓存放在 `work/`。`test-harness` 只编入隔离测试包，不进入普通 Tauri 构建或发布产物。
 - `frontend/desktop.ps1 -Command prototype` 构建内存模拟原型，`-Command harness` 构建真实接口的隔离测试包。`frontend/preview.ps1` 默认打开原型，加 `-Functional` 打开隔离功能界面。`tests/ui-prototype-tests.ps1` 同样支持 `-Functional`，检查内嵌页面、调用计数、关闭保护和所属进程清理。两种测试包均强制使用隔离路径；系统操作用替身。
@@ -35,10 +35,10 @@
 - `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。线程和内存审查见 `docs/memory-thread-review.md`。
 - 测试：根目录运行 `cmd /c tests\test-build.cmd`；包含 C++、C ABI、前端、Rust、后台对照及交付检查，只启动隔离测试子进程，不启动 ChatGPT。`tests/delivery-tests.ps1` 检查源码清单、正式 feature、EXE 配对、静态运行库及可选的本地 ZIP；GUI 生命周期另用 `tests/ui-prototype-tests.ps1 -Functional`。
 - 静态分析：根目录运行 `cmd /c tests\analyze.cmd`。性能方案与复测方法见 `docs/performance-review.md`；`work\proxy-tests.exe --benchmark` 只解析合成配置，不读取本机代理。
-- `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。`release.cmd` 另生成 `launcher.update.json`。隔离样本见 `tests/update-tests.cpp`。
+- `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。远程级别按发布标签解析出的提交号读取。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个基础附件。另附 `launcher.update.json`。内嵌 ChatRoute 时再加 `chatroute.build.json`。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个附件。过渡版用 `-LegacyAttachments` 增加更新清单和可选的 ChatRoute 清单。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。

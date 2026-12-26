@@ -59,6 +59,7 @@ static void Put(const std::wstring& path, const std::string& bytes) {
     if (!file) throw automation::IoError(GetLastError());
     automation::WriteBytes(file.value, bytes);
 }
+#include "official-index-tests.h"
 #include "github-program-tests.h"
 static void PutTestIcon(const std::wstring& path) {
     BITMAPINFOHEADER dib{};
@@ -215,6 +216,7 @@ static int CheckRedirectedImport(PCWSTR root) {
 int wmain(int argc, wchar_t** argv) {
     try {
         l10n::Select(L"zh-CN");
+        if (argc == 3 && !wcscmp(argv[1], L"--signed-fixture")) return CheckIndexInterop(argv[2]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-alias")) return CheckRootPair(argv[2], argv[3], true, argv[4]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-siblings")) return CheckRootPair(argv[2], argv[3], false, argv[4]);
         if (argc != 3) return 2;

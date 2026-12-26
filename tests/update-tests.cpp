@@ -205,6 +205,9 @@ int wmain(int argc,wchar_t** argv) {
     TEST(rejected(check));
     latest=release(L"v1.5.4",false,3,L"important",L"v1.5.4");
     TEST(check().important);
+    latest[L"assets"].array.back()[L"name"]=Json(L"Launcher.Update.json");
+    TEST(rejected(check));
+    latest[L"assets"].array.back()[L"name"]=Json(Attachment);
     auto& policy3=routes.at(PolicyPath(commit(3)));
     policy3[L"level"]=Json(L"normal"); policy3[L"latestImportant"]=Json(L"");
     TEST(rejected(check)); // Valid policy conflicts with the legacy digest.
