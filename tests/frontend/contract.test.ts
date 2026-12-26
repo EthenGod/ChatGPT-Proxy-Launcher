@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseSnapshot } from '../../frontend/src/platform/types'
 import { languageItems, resolveLanguage, translator } from '../../frontend/src/i18n'
+import catalogs from 'virtual:setup-locales'
 import registry from '../../locales/languages.json'
 import fixture from '../fixtures/setup-snapshot.json'
 
@@ -26,6 +27,14 @@ describe('native snapshot contract', () => {
     const { cloudCodex, ...legacy } = fixture.options
     expect(cloudCodex).toBe(false)
     expect(parseSnapshot({ ...fixture, options: legacy }).options.cloudCodex).toBe(true)
+  })
+  it('keeps the shared cancel action but excludes native notice and downloader messages', () => {
+    for (const { locale, strings } of catalogs) {
+      expect(Object.keys(strings).some(key => key.startsWith('notice.') ||
+        (key.startsWith('download.') && key !== 'download.cancel'))).toBe(false)
+      expect(translator(locale)('download.cancel')).toBeTruthy()
+      expect(translator(locale)('setup.notice.startupconflict')).toBeTruthy()
+    }
   })
   it('shares translations and substitutes only supplied placeholders', () => {
     expect(translator('en-US')('setup.action.refresh')).toBe('Refresh')

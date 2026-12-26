@@ -6,21 +6,32 @@ import { fileURLToPath } from 'node:url'
 import registry from '../locales/languages.json' with { type: 'json' }
 
 const localeModule = 'virtual:setup-locales'
+const publishedCatalogs = registry.languages.map(({ tag }) =>
+  normalizePath(fileURLToPath(new URL(`../locales/${tag}.json`, import.meta.url))))
 const servedDirectories = ['.', '../locales']
 if (process.env.VITEST === 'true') servedDirectories.push('../tests/frontend')
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: 'registered-setup-locales',
+    enforce: 'pre',
+    // Strip messages owned by the native notice or downloader before Vite turns JSON into JS.
+    // Apply the same filter to direct imports of the Chinese fallback.
+    transform(code, id) {
+      if (!publishedCatalogs.includes(normalizePath(id))) return
+      const catalog = JSON.parse(code)
+      for (const key of Object.keys(catalog.strings)) {
+        if (key.startsWith('notice.') || (key.startsWith('download.') && key !== 'download.cancel'))
+          delete catalog.strings[key]
+      }
+      return JSON.stringify(catalog)
+    },
     resolveId(id) { if (id === localeModule) return '\0' + localeModule },
     load(id) {
       if (id !== '\0' + localeModule) return
       // Import only published catalogs. Drafts and other local JSON stay out of the executable.
-      const imports = registry.languages.map(({ tag }, index) => {
-        const path = normalizePath(fileURLToPath(new URL(`../locales/${tag}.json`, import.meta.url)))
-        return `import catalog${index} from ${JSON.stringify(path)}`
-      })
-      const names = registry.languages.map((_, index) => `catalog${index}`)
+      const imports = publishedCatalogs.map((path, index) => `import catalog${index} from ${JSON.stringify(path)}`)
+      const names = publishedCatalogs.map((_, index) => `catalog${index}`)
       return [...imports, `export default [${names.join(', ')}]`].join('\n')
     },
   }],
