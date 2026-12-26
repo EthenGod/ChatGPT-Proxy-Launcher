@@ -32,7 +32,11 @@ static void WINAPI TestTaskFree(void* value) {
     if (value == failedFolderBuffer) failedFolderBuffer = nullptr;
     CoTaskMemFree(value);
 }
+static bool slowContext = false;
+static ULONGLONG contextDelay = 0;
+static ULONGLONG WINAPI TestTickCount() { return GetTickCount64() + contextDelay; }
 static DWORD WINAPI TestTempPath(DWORD capacity, LPWSTR buffer) {
+    if (slowContext) contextDelay = 1500;
     if (protocolTempRoot.empty()) return GetTempPathW(capacity, buffer);
     if (capacity <= protocolTempRoot.size()) return static_cast<DWORD>(protocolTempRoot.size() + 1);
     CopyMemory(buffer, protocolTempRoot.c_str(), (protocolTempRoot.size() + 1) * sizeof(wchar_t));
@@ -136,6 +140,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #define QueryInformationJobObject TestQueryJob
 #define GetEnvironmentStringsW TestEnvironmentStrings
 #define FreeEnvironmentStringsW TestFreeEnvironment
+#define GetTickCount64 TestTickCount
 #define GetTempPathW TestTempPath
 #define CreateProcessW TestCreateProcess
 #define WaitForSingleObject TestWaitForProcess
@@ -152,6 +157,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #undef QueryInformationJobObject
 #undef GetEnvironmentStringsW
 #undef FreeEnvironmentStringsW
+#undef GetTickCount64
 #undef GetTempPathW
 #undef CreateProcessW
 #undef WaitForSingleObject
@@ -340,6 +346,19 @@ int wmain(int argc, wchar_t** argv) {
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
         {
+            auto context = automation::ParseJson(R"({"input":{"config":null}})");
+            auto config = automation::ParseJson(R"({"settings":[true,12,"字符串"]})");
+            const auto expected = automation::WriteJson(config);
+            bool failed = false;
+            try { memory_fault::Scope fault(0); (void)chain::EncodeContext(context, config); }
+            catch (const std::bad_alloc&) { failed = true; }
+            REQUIRE(failed && automation::WriteJson(config) == expected);
+            REQUIRE(context.At(L"input").At(L"config").type == Json::Type::Null);
+            const auto retry = automation::ParseJson(chain::EncodeContext(context, config));
+            REQUIRE(automation::WriteJson(retry.At(L"input").At(L"config")) == expected);
+            REQUIRE(automation::WriteJson(config) == expected);
+        }
+        {
             const auto resultPath = Join(base, L"failed-folder-result.json");
             const auto arguments = L"--launcher-chain --result " + automation::Quote(resultPath) + L" --";
             chain::Invocation invocation;
@@ -446,9 +465,12 @@ int wmain(int argc, wchar_t** argv) {
         if (handlesBeforeFaults != handlesAfterFaults) printf("Fault-loop handles: %lu -> %lu\n", handlesBeforeFaults, handlesAfterFaults);
         REQUIRE(handlesBeforeFaults == handlesAfterFaults);
         {
-            const std::wstring emptyTail;
+            // An empty JSON request no longer allocates. Fail the argument
+            // buffer itself, before any result file or user path is opened.
+            const std::wstring tail = L"--headless query";
+            const setup::Paths isolated{};
             memory_fault::Scope fault(0);
-            REQUIRE(setup::RunSetupCommandLine(nullptr, emptyTail) == 50);
+            REQUIRE(setup::RunSetupCommandLine(nullptr, tail, &isolated) == 50 && memory_fault::calls == 1);
         }
         const auto failedOutput = Join(base, L"allocation-result.json");
         {
@@ -628,6 +650,49 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(reject());
             }
             overrides=Json::Object();
+            auto& entry = doc[L"entry"];
+            const auto separate = Join(form.package, L"separate");
+            REQUIRE(CreateDirectoryW(separate.c_str(), nullptr));
+            entry[L"workingDirectory"]=Json(L"separate");
+            REQUIRE(read().directory==separate);
+            entry[L"workingDirectory"]=Json(L"Addon.exe");
+            REQUIRE(reject());
+            entry[L"workingDirectory"]=Json(L"absent");
+            REQUIRE(reject());
+            entry.object.erase(L"workingDirectory");
+            entry[L"path"]=Json(L"separate");
+            REQUIRE(reject());
+            entry[L"path"]=Json(L"Addon.exe");
+            REQUIRE(read().directory==form.package);
+            form.Save();
+            Json snapshot;
+            const auto saved = chain::ReadManifest(form.manifest, overrides, nullptr, &snapshot);
+            REQUIRE(automation::WriteJson(snapshot)==automation::WriteJson(doc));
+            REQUIRE(!snapshot.At(L"config").Has(L"port") && saved.config.Has(L"port"));
+            REQUIRE(automation::WriteJson(saved.config)==automation::WriteJson(chain::ReadManifest(form.manifest).config));
+
+            auto& fields = doc[L"settings"].array;
+            auto& choices = fields[3][L"choices"].array;
+            choices.push_back(automation::ParseJson(R"({"value":"c","label":"C"})"));
+            overrides[L"settings"]=automation::ParseJson(R"({"many":["b","b"]})");
+            REQUIRE(reject());
+            overrides[L"settings"]=automation::ParseJson(R"({"many":["b","c"]})");
+            REQUIRE(read().config.At(L"many").array.size()==2);
+            choices[1][L"value"]=Json(L"b");
+            overrides=Json::Object();
+            REQUIRE(reject());
+            choices.pop_back();
+            fields[2][L"when"]=automation::ParseJson(R"({"key":"on","equals":true})");
+            fields[5][L"when"]=automation::ParseJson(R"({"key":"profile","equals":"a"})");
+            overrides=automation::ParseJson(R"({"settings":{"on":false,"text":"changed"}})");
+            REQUIRE(read().arguments[1]==L"safe"); // Hidden ancestor even though the parent equals "a".
+            overrides[L"settings"][L"on"]=Json(true);
+            REQUIRE(read().arguments[1]==L"changed");
+            fields[5][L"when"][L"equals"]=Json(L"unknown");
+            REQUIRE(reject());
+            fields[5].object.erase(L"when");
+            fields[2].object.erase(L"when");
+            overrides=Json::Object();
             doc[L"config"][L"profile"]=Json(L"must-not-change");
             REQUIRE(reject());
             doc[L"config"].object.erase(L"profile");
@@ -759,11 +824,18 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
             REQUIRE(chain::deploymentReads==reads);
             updates::notDue=false;
-            REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
             updates::approved=true;
+            // Only five seconds remain after the simulated context file delay.
+            slowContext=true;
+            const auto deferred=checker.Run();
+            slowContext=false;
+            REQUIRE(contextDelay==1500);
+            contextDelay=0;
+            REQUIRE(Last(deferred).At(L"status").String()==L"completed" && Last(deferred).At(L"attempts").Integer(0,3)==0);
+            REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
             releaseChecker=Join(checker.root,L"legacy-started.json");
             const auto result=checker.Run();
-            REQUIRE(chain::deploymentReads==reads+1);
+            REQUIRE(chain::deploymentReads==reads+2);
             releaseChecker.clear();
             updates::approved=false;
             REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==2);

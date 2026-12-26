@@ -5,6 +5,7 @@
 #include "../extensions/chatroute/Restart.h"
 #include "../extensions/chatroute/Session.h"
 #include "../extensions/chatroute/Context.h"
+#include <set>
 
 namespace setup::programs {
 inline bool SameInstance(HANDLE process, const std::wstring& image, ULONGLONG birth) {

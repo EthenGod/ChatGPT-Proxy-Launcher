@@ -95,7 +95,7 @@ bool SameRootDirectory(const std::wstring& root, const std::wstring& candidate) 
     const auto name = NormalizedHandlePath(first.value);
     return !name.empty() && name == NormalizedHandlePath(second.value);
 }
-void CheckPlainComponents(std::wstring full) {
+DWORD CheckPlainComponents(std::wstring full) {
     for (size_t p = 3;;) {
         const auto end = full.find(L'\\', p);
         // Temporarily terminate each prefix instead of allocating a copy for every ancestor.
@@ -106,12 +106,25 @@ void CheckPlainComponents(std::wstring full) {
         if (a == INVALID_FILE_ATTRIBUTES) {
             if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) throw IoError(error);
         } else if (a & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
-        if (end == full.npos) break;
+        if (end == full.npos) return a;
         p = end + 1;
     }
 }
 }
 void CheckPlainPath(const std::wstring& path) { CheckPlainComponents(FullPath(path)); }
+void CheckEntryPaths(const std::wstring& target, const std::wstring& directory) {
+    auto file = FullPath(target);
+    auto folder = FullPath(directory);
+    // The file walk also checks each exact ancestor. Never reuse a partial
+    // name or a case-insensitive match, or any result from an earlier call.
+    const bool ancestor = file.size() > folder.size() && file[folder.size()] == L'\\' &&
+        file.compare(0, folder.size(), folder) == 0;
+    const auto attrs = CheckPlainComponents(std::move(file));
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("entry-missing");
+    const auto dir = ancestor ? GetFileAttributesW(folder.c_str()) : CheckPlainComponents(std::move(folder));
+    if (dir == INVALID_FILE_ATTRIBUTES || !(dir & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("working-directory-missing");
+    if (dir & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
+}
 void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
     auto full = FullPath(path);
     if (root.empty()) throw Invalid("outside-test-root");
@@ -135,11 +148,14 @@ std::string ReadBytes(const std::wstring& path, size_t maximum) {
     if (!ReadFile(f.value, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) || got != out.size()) throw IoError(ERROR_READ_FAULT);
     return out;
 }
-void WriteBytes(HANDLE file, const std::string& bytes) {
+void WriteTemporaryBytes(HANDLE file, const std::string& bytes) {
     DWORD written = 0;
     if (bytes.size() > MAXDWORD) throw Invalid("output-too-large");
     if (!WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) throw IoError(GetLastError());
     if (written != bytes.size()) throw IoError(ERROR_WRITE_FAULT);
+}
+void WriteBytes(HANDLE file, const std::string& bytes) {
+    WriteTemporaryBytes(file, bytes);
     if (!FlushFileBuffers(file)) throw IoError(GetLastError());
 }
 void CheckFileContents(HANDLE file, std::string_view expected, const FileRevision* revision) {

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "CompanionManifest.h"
-#include <set>
+#include <algorithm>
+#include <array>
+#include <bitset>
 
 // Only declared values enter the existing argv/context channels. No script or command template.
 namespace chain::settings {
@@ -28,17 +30,24 @@ inline void Validate(const Json& field, const Json& value) {
         (type == L"number") == field.Has(L"max"));
     if (choices) {
         const auto& items = field.At(L"choices").array;
-        Require(!items.empty() && items.size() <= 32);
-        std::set<std::wstring_view> allowed;
+        std::array<std::wstring_view, 32> allowed;
+        Require(!items.empty() && items.size() <= allowed.size());
+        auto end = allowed.begin();
         for (const auto& item : items) {
             item.Fields({L"value",L"label"});
             Text(item.At(L"label"),80);
-            Require(allowed.insert(Text(item.At(L"value"),80)).second);
+            const std::wstring_view key = Text(item.At(L"value"),80);
+            Require(std::find(allowed.begin(), end, key) == end);
+            *end++ = key;
         }
-        if (type == L"select") Require(allowed.count(value.String()) == 1);
+        if (type == L"select") Require(std::find(allowed.begin(), end, value.String()) != end);
         else {
             Require(value.type == Json::Type::Array && value.array.size() <= items.size());
-            for (const auto& option : value.array) Require(allowed.erase(option.String()) == 1);
+            for (const auto& option : value.array) {
+                const auto found = std::find(allowed.begin(), end, option.String());
+                Require(found != end);
+                *found = *--end; // Consume the choice so it cannot be selected twice.
+            }
         }
     } else if (type == L"switch") value.Bool();
     else if (type == L"number") {
@@ -65,16 +74,21 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
     }
     Require(entry.schema == automation::contract::PrioritySchema && !overrides.Has(L"config") && !overrides.Has(L"arguments"));
     const auto& fields = manifest.At(L"settings").array;
-    Require(!fields.empty() && fields.size() <= 32);
-    std::set<long long> slots;
-    std::map<std::wstring, const Json*> earlier;
-    std::set<std::wstring> hidden;
+    std::bitset<automation::contract::Arguments> slots;
+    // All keys and field definitions borrow the immutable settings array.
+    struct Field { std::wstring_view key; const Json* definition; bool hidden; };
+    std::array<Field, 32> earlier{};
+    Require(!fields.empty() && fields.size() <= earlier.size());
+    auto end = earlier.begin();
+    const auto find = [&](std::wstring_view key) {
+        return std::find_if(earlier.begin(), end, [&](const Field& prior) { return prior.key == key; });
+    };
     const Json* supplied = changed ? &overrides.At(L"settings") : nullptr;
     size_t consumed = 0;
     for (const auto& f : fields) {
         f.Fields({L"key",L"type",L"label",L"group",L"help",L"default",L"apply",L"min",L"max",L"choices",L"when",L"argument"});
         const auto& key = f.At(L"key").String(48);
-        Require(Key(key) && !earlier.count(key));
+        Require(Key(key) && find(key) == end);
         Text(f.At(L"label"),80);
         if (f.Has(L"group")) Text(f.At(L"group"),80);
         if (f.Has(L"help")) Text(f.At(L"help"),256);
@@ -85,28 +99,31 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
         const bool provided = supplied && supplied->Has(key.c_str());
         const auto& value = provided ? supplied->At(key.c_str()) : fallback;
         if (provided) { Validate(f,value); ++consumed; }
+        bool hidden = false;
         if (f.Has(L"when")) {
             const auto& when = f.At(L"when");
             when.Fields({L"key",L"equals"});
             const auto& parent = when.At(L"key").String();
-            const auto prior = earlier.find(parent);
-            Require(prior != earlier.end() && !prior->second->Has(L"argument"));
-            const auto& type = prior->second->At(L"type").String();
+            const auto prior = find(parent);
+            Require(prior != end && !prior->definition->Has(L"argument"));
+            const auto& type = prior->definition->At(L"type").String();
             Require(type == L"switch" || type == L"select");
-            Validate(*prior->second, when.At(L"equals"));
-            if (hidden.count(parent) || automation::WriteJson(entry.config.At(parent.c_str())) != automation::WriteJson(when.At(L"equals")))
-                hidden.insert(key);
+            const auto& expected = when.At(L"equals");
+            Validate(*prior->definition, expected);
+            const auto& actual = entry.config.At(parent.c_str());
+            hidden = prior->hidden || (type == L"switch" ? actual.Bool() != expected.Bool() : actual.String() != expected.String());
         }
-        earlier.emplace(key,&f);
+        *end++ = {key, &f, hidden};
         if (f.Has(L"argument")) {
-            const auto slot = f.At(L"argument").Integer(0,automation::contract::Arguments - 1);
-            Require(entry.kind == companions::Kind::Exe && slots.insert(slot).second &&
-                static_cast<size_t>(slot) < entry.arguments.size() && Argument(fallback) == entry.arguments[slot]);
-            const auto argument = Argument(value);
-            if (!hidden.count(key)) entry.arguments[slot] = argument;
+            const auto slot = static_cast<size_t>(f.At(L"argument").Integer(0,automation::contract::Arguments - 1));
+            Require(entry.kind == companions::Kind::Exe && !slots.test(slot) &&
+                slot < entry.arguments.size() && Argument(fallback) == entry.arguments[slot]);
+            slots.set(slot);
+            auto argument = Argument(value);
+            if (!hidden) entry.arguments[slot] = std::move(argument);
         } else {
             Require(!entry.config.Has(key.c_str()));
-            entry.config[key.c_str()] = hidden.count(key) ? fallback : value;
+            entry.config[key.c_str()] = hidden ? fallback : value;
         }
     }
     Require(!supplied || (supplied->type == Json::Type::Object && consumed == supplied->object.size()));

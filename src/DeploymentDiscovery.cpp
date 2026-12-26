@@ -106,7 +106,7 @@ Json ReadDeploymentInfo(const std::wstring& root, const std::wstring& settings) 
             const DWORD error = GetLastError(); if (!Missing(error)) throw IoError(error); return result;
         }
         auto record = ParseJson(ReadBytes(discovery)); ValidateDiscovery(record, target, version);
-        result[L"discovery"] = record; result[L"state"] = Json(L"managed");
+        result[L"discovery"] = std::move(record); result[L"state"] = Json(L"managed");
     } catch (const IoError&) { result[L"state"] = Json(L"unknown"); }
     catch (const Invalid&) { result[L"state"] = Json(L"invalid"); }
     return result;

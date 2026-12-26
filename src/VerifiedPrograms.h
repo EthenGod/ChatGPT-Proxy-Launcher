@@ -6,6 +6,7 @@
 #include "SetupChatRoute.h"
 #include "FileSha256.h"
 #include <algorithm>
+#include <set>
 
 namespace setup::programs {
 // Reviewed independently of the downloaded bytes. The digest covers the commit and exact catalog.

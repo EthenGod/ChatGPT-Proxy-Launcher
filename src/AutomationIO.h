@@ -29,8 +29,11 @@ std::wstring FullPath(const std::wstring& path);
 std::wstring ParentPath(const std::wstring& path);
 std::wstring Quote(const std::wstring& value);
 void CheckPlainPath(const std::wstring& path); // Reject existing reparse points; no writes.
+void CheckEntryPaths(const std::wstring& target, const std::wstring& directory);
 void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root); // Strict descendant, with the same reparse checks.
 std::string ReadBytes(const std::wstring& path, size_t maximum = contract::JsonBytes);
+// Only for per-attempt, disposable data. Persistent results also require a flush.
+void WriteTemporaryBytes(HANDLE file, const std::string& bytes);
 void WriteBytes(HANDLE file, const std::string& bytes);
 DWORD CurrentUserSid(std::wstring& user);
 // On success or ERROR_ALREADY_EXISTS the caller owns the open, unowned mutex handle.

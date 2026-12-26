@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "GitHubSources.h"
+#include <set>
 
 namespace setup::programs::github {
 enum class Format { Metadata, Catalog, Manifest };

@@ -58,22 +58,20 @@ std::array<unsigned long, 3> Version(const std::wstring& value) {
 std::vector<std::wstring> Arguments(const Json& value) {
     if (value.type != Json::Type::Array || value.array.size() > rules::Arguments) throw Invalid("invalid-arguments");
     std::vector<std::wstring> args;
+    args.reserve(value.array.size());
     for (const auto& arg : value.array) args.push_back(arg.String(rules::ArgumentChars));
     return args;
 }
-std::wstring Relative(const std::wstring& base, const std::wstring& rel, bool directory) {
+std::wstring Relative(const std::wstring& base, const std::wstring& rel) {
     if (rel.empty() || rel.size() > 1024 || rel[0] == L'\\' || rel.find(L':') != rel.npos || rel.find(L'/') != rel.npos) throw Invalid("invalid-relative-path");
     for (size_t pos = 0; pos < rel.size();) {
         const auto next = rel.find(L'\\', pos);
-        if (rel.substr(pos, next == rel.npos ? next : next - pos) == L"..") throw Invalid("path-escapes-package");
+        if (std::wstring_view(rel).substr(pos, next == rel.npos ? next : next - pos) == L"..") throw Invalid("path-escapes-package");
         if (next == rel.npos) break; pos = next + 1;
     }
-    const auto full = automation::FullPath(Join(base, rel));
+    auto full = automation::FullPath(Join(base, rel));
     const auto prefix = base + (base.back() == L'\\' ? L"" : L"\\");
     if (!automation::SamePath(full, base) && (full.size() < prefix.size() || !automation::SamePath(full.substr(0, prefix.size()), prefix))) throw Invalid("path-escapes-package");
-    automation::CheckPlainPath(full);
-    const DWORD a = GetFileAttributesW(full.c_str());
-    if (a == INVALID_FILE_ATTRIBUTES || ((a & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) throw Invalid(directory ? "working-directory-missing" : "entry-missing");
     return full;
 }
 void ApplyOverrides(Entry& e, const Json& overrides) {
@@ -104,14 +102,23 @@ static std::wstring ManifestPath(const std::wstring& path, ManifestPathFilter ca
     if (canRead && !canRead(full)) throw Invalid("manifest-drive-unavailable");
     return full;
 }
+static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead,
+    Json* disposableConfig);
 Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
     auto path = ManifestPath(file, canRead);
     auto manifest = automation::ParseJson(automation::ReadBytes(path));
-    auto entry = ParseManifest(std::move(path), manifest, overrides, canRead);
+    // A verification snapshot must retain the original document. For dispatch
+    // alone the parsed configuration can be transferred without a deep copy.
+    auto* config = !snapshot && manifest.Has(L"config") ? &manifest[L"config"] : nullptr;
+    auto entry = ParseEntry(std::move(path), manifest, overrides, canRead, config);
     if (snapshot) *snapshot = std::move(manifest);
     return entry;
 }
 Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
+    return ParseEntry(std::move(absoluteFile), j, overrides, canRead, nullptr);
+}
+static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead,
+    Json* disposableConfig) {
     Entry e; e.manifestPath = std::move(absoluteFile);
     j.Fields({L"schemaVersion", L"priority", L"settings", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
     const auto schema = j.At(L"schemaVersion").Integer(0, MAXDWORD);
@@ -148,8 +155,9 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overri
     else if (runtime == L"batch") e.kind = companions::Kind::Batch;
     else throw Invalid("unknown-runtime");
     const auto base = automation::ParentPath(e.manifestPath);
-    e.target = Relative(base, entry.At(L"path").String(1024), false);
-    e.directory = Relative(base, entry.Has(L"workingDirectory") ? entry.At(L"workingDirectory").String(1024) : L".", true);
+    e.target = Relative(base, entry.At(L"path").String(1024));
+    e.directory = Relative(base, entry.Has(L"workingDirectory") ? entry.At(L"workingDirectory").String(1024) : L".");
+    automation::CheckEntryPaths(e.target, e.directory);
     auto kind = companions::FileKind(e.target.c_str());
     const auto dot = e.target.find_last_of(L'.');
     if (dot == e.target.npos) throw Invalid("runtime-file-mismatch");
@@ -194,7 +202,10 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overri
         if (retry.Has(L"maxAttempts")) e.attempts = static_cast<DWORD>(retry.At(L"maxAttempts").Integer(1, rules::AttemptsMax));
         if (retry.Has(L"delayMs")) e.delay = static_cast<DWORD>(retry.At(L"delayMs").Integer(rules::RetryMinMs, rules::RetryMaxMs));
     }
-    if (j.Has(L"config")) e.config = j.At(L"config");
+    if (!overrides.Has(L"config")) {
+        if (disposableConfig) e.config = std::move(*disposableConfig);
+        else if (j.Has(L"config")) e.config = j.At(L"config");
+    }
     ApplyOverrides(e, overrides);
     settings::Resolve(e,j,overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
