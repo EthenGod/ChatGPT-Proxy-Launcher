@@ -252,7 +252,50 @@ int Stats(Session& session) {
     }
     return 0;
 }
+// A restart can only replace a live controller from this exact installation.
+// Do not ask for elevation or disconnect a session until the new route passes preflight.
+int Restart(wchar_t** argv) {
+    Context c;
+    const std::wstring token=argv[5];
+    GUID guid{};
+    if (token.size()!=38 || FAILED(CLSIDFromString(token.c_str(),&guid))) return 2;
+    c.restartReady.Reset(OpenEventW(EVENT_MODIFY_STATE,FALSE,(L"Local\\ChatRoute.restart."+token).c_str()));
+    if (!c.restartReady) return 2;
+    c.input=Json::Object();
+    c.input[L"arguments"]=Json::Array();
+    c.input[L"arguments"].array.emplace_back(L"--chain");
+    auto& cfg=c.input[L"config"]=Json::Object();
+    for (int i=2;i<=4;++i) {
+        const std::wstring text=argv[i];
+        if (text.empty() || text.size()>5 || text.find_first_not_of(L"0123456789")!=text.npos) return 2;
+        const auto value=std::stoul(text);
+        if (i==2) cfg[L"socksPort"]=Json::Number(value);
+        else {
+            if (value>1) return 2;
+            cfg[i==3 ? L"rtc" : L"quic"]=Json(value!=0);
+        }
+    }
+    cfg[L"requestElevation"]=Json(true);
+    c.Configure();
+    Handle host;
+    {
+        Shared shared(false);
+        Handle owner;
+        if (!shared.mapping && !shared.data) return 3;
+        if (!shared.data || !Controller(*shared.data,owner) || !Healthy(*shared.data) ||
+            !ChatOpen(host) || !LibraryAvailable() || !DriverRunning() || !Socks(c.port) ||
+            UdpFailure(c.rtcPort,c.quicPort)) return 4;
+        Handle stop(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(shared.data->nonce,false).c_str()));
+        if (!stop || !Healthy(*shared.data) || WaitForSingleObject(owner.value,0)!=WAIT_TIMEOUT) return 4;
+        InterlockedExchange(&shared.data->stop,1);
+        SetEvent(stop.value);
+        if (WaitForSingleObject(owner.value,7000)!=WAIT_OBJECT_0) return 4;
+    }
+    c.deadline=GetTickCount64()+30000;
+    return Start(c);
+}
 int Main(int argc, wchar_t** argv) {
+    if (argc==6 && !wcscmp(argv[1],L"--restart")) return Restart(argv);
     if (argc==3 && !wcscmp(argv[1],L"--worker")) return Worker(argv[2]);
     if (argc==2 && (!wcscmp(argv[1],L"--stop") || !wcscmp(argv[1],L"--status") || !wcscmp(argv[1],L"--stats"))) {
         Shared shared(false);
@@ -274,6 +317,8 @@ int Main(int argc, wchar_t** argv) {
         const auto manifest=automation::ParseJson(automation::ReadBytes(automation::ParentPath(Self())+L"\\companion.json"));
         context.input=Json::Object();
         context.input[L"config"]=manifest.At(L"config");
+        if (manifest.Has(L"settings")) for (const auto& field : manifest.At(L"settings").array)
+            context.input[L"config"][field.At(L"key").String().c_str()]=field.At(L"default");
         context.input[L"arguments"]=manifest.At(L"entry").At(L"arguments");
         context.Configure();
         if (!Socks(context.port)) return 7;

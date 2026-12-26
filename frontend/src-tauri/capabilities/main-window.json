@@ -23,6 +23,8 @@
     "allow-verify-program-source",
     "allow-open-program-link",
     "allow-set-program-enabled",
+    "allow-program-settings",
+    "allow-choose-setting-file",
     "allow-configure-chatroute",
     "allow-open-setup-location",
     "allow-set-setup-preferences"

@@ -78,15 +78,15 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     catalog.programs[id].erase(version);
     const auto key = candidate(catalog,rules);
     REQUIRE(Hex(key,64));
-    // A revoked rule may be absent. While present, the shipped policy must accept the actual
-    // installer manifest and match the publisher, asset mapping and complete dependency set.
+    // The reviewed 0.4.0 policy must not authorize the v2 manifest.
     if (const auto it = approved.find(id); it != approved.end()) {
         const auto& pinned = it->second;
         REQUIRE(github::Id(pinned.At(L"repositoryId")) == 1416917976);
         REQUIRE(github::Id(pinned.At(L"ownerId")) == 168217836);
         REQUIRE(WriteJson(pinned.At(L"release")) == WriteJson(source.At(L"release")));
         REQUIRE(WriteJson(pinned.At(L"dependencies")) == WriteJson(source.At(L"dependencies")));
-        REQUIRE(candidate(catalog,approved) == key);
+        if (pinned.At(L"minimumVersion").String()==L"0.4.0") REQUIRE(candidate(catalog,approved).empty());
+        else REQUIRE(candidate(catalog,approved)==key);
     }
     REQUIRE(candidate({},rules).empty());
     auto collision = catalog;

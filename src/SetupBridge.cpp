@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupBridge.h"
 #include "SetupChatRoute.h"
+#include "SetupProgramSettings.h"
 #include "SetupCommandLine.h"
 #include "SetupNative.h"
 #include "Localization.h"
@@ -504,6 +505,13 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             try { setup::chatroute::Configure(paths, request, isolated, *commit); }
             catch (...) { setup_bridge_free(output); throw; }
             return ERROR_SUCCESS;
+        } else if (action == SETUP_PROGRAM_SETTINGS) {
+            response = setup::programs::ProgramSettings(paths,request,isolated,*commit);
+        } else if (action == SETUP_SETTING_FILE) {
+            request.Fields({});
+            std::wstring path;
+            if (!isolated) Require(setup::ui::ChoosePath(reinterpret_cast<HWND>(owner), true, L"", path, true));
+            response[L"path"] = Json(path);
         } else if (action == SETUP_SET_PROGRAM_ENABLED) {
             Deliver(response, *output);
             try { setup::programs::SetEnabled(paths, request, isolated); }

@@ -134,6 +134,22 @@ inline bool MatchesFile(const std::wstring& file, const std::wstring& base,
 
 inline void NormalizeRoute(Json& manifest) {
     auto& config = manifest[L"config"];
+    if (manifest.Has(L"settings")) {
+        config.Fields({L"requestElevation"});
+        config.At(L"requestElevation").Bool();
+        auto& settings = manifest[L"settings"].array;
+        if (settings.size() != 3 || settings[0].At(L"key").String() != L"socksPort" ||
+            settings[1].At(L"key").String() != L"rtc" || settings[2].At(L"key").String() != L"quic")
+            throw automation::Invalid("invalid-route-settings");
+        settings[0].At(L"default").Integer(1,65535);
+        settings[1].At(L"default").Bool();
+        settings[2].At(L"default").Bool();
+        settings[0][L"default"] = Json::Number(1080);
+        settings[1][L"default"] = Json(false);
+        settings[2][L"default"] = Json(false);
+        config[L"requestElevation"] = Json(false);
+        return;
+    }
     config.Fields({L"socksPort", L"rtcSocksPort", L"quicSocksPort", L"requestElevation"});
     config.At(L"socksPort").Integer(1, 65535);
     config.At(L"rtcSocksPort").Integer(0, 65535);

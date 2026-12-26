@@ -28,7 +28,7 @@ bool SaveLanguagePreference() {
     return RegSetKeyValueW(HKEY_CURRENT_USER, l10n::PreferenceKey, L"Language", REG_SZ,
         value, static_cast<DWORD>((wcslen(value) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
-Result ChoosePath(HWND owner, bool program, const std::wstring& initial, std::wstring& path) {
+Result ChoosePath(HWND owner, bool program, const std::wstring& initial, std::wstring& path, bool anyFile) {
     using Microsoft::WRL::ComPtr;
     ComPtr<IFileOpenDialog> dialog;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
@@ -50,8 +50,8 @@ Result ChoosePath(HWND owner, bool program, const std::wstring& initial, std::ws
             {l10n::Text("setup.filter.python"), L"*.py;*.pyw"}, {l10n::Text("setup.filter.node"), L"*.cjs;*.mjs"},
             {l10n::Text("setup.filter.java"), L"*.jar"}, {l10n::Text("setup.filter.apps"), L"*.exe"}
         };
-        if (SUCCEEDED(hr) && program) hr = dialog->SetFileTypes(ARRAYSIZE(filters), filters);
-        if (SUCCEEDED(hr)) hr = dialog->SetTitle(l10n::Text(program ? "setup.dialog.program" : "setup.dialog.directory"));
+        if (SUCCEEDED(hr) && program && !anyFile) hr = dialog->SetFileTypes(ARRAYSIZE(filters), filters);
+        if (SUCCEEDED(hr) && !anyFile) hr = dialog->SetTitle(l10n::Text(program ? "setup.dialog.program" : "setup.dialog.directory"));
         ComPtr<IShellItem> folder;
         if (!initial.empty() && SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
             dialog->SetFolder(folder.Get());

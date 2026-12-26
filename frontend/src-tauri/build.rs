@@ -214,6 +214,8 @@ fn main() {
                 "verify_program_source",
                 "open_program_link",
                 "set_program_enabled",
+                "program_settings",
+                "choose_setting_file",
                 "configure_chatroute",
                 "open_setup_location",
                 "set_setup_preferences",

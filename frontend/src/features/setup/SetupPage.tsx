@@ -663,6 +663,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       </RadioGroup>}
       {dialog === 'program-details' && (inspectedProgram
         ? <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
+          onSaved={revision => {
+            setInspectedProgram(current => current?.id === inspectedProgram.id && current.revision === inspectedProgram.revision
+              ? { ...current, revision, verification: undefined, candidate: undefined, sourceProof: undefined } : current)
+            setProgramRevision(previous => previous + 1)
+          }}
           onChanged={() => {
             setInspectedProgram(current => current === inspectedProgram ? null : current)
             setProgramRevision(previous => previous + 1)

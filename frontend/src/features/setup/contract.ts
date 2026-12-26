@@ -37,7 +37,19 @@ export interface Validation {
   valid: boolean; arguments: string; errors: Partial<Record<keyof SetupOptions, MessageKey>>; detail?: string; nativeError?: number
 }
 export interface Detection { port: string | null; source: string; message: string }
+export type FieldValue = string | string[] | boolean | number
+export interface ProgramField {
+  type: 'text' | 'number' | 'file' | 'switch' | 'select' | 'multi'
+  key: string; label: string; help?: string; group?: string; apply: 'immediate' | 'restart' | 'next'
+  default: FieldValue; min?: number; max?: number; choices?: Array<{ label: string; value: string }>
+  when?: { key: string; equals: string | boolean }
+}
+export interface ProgramForm { upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue> }
+export interface ProgramResult { upgraded?: boolean; revision: string; state: 'pending' | 'next' | 'restarted' | 'applied' | 'unconfirmed' }
 interface SetupActions {
+  readProgramSettings?(id: string, revision: string): Promise<ProgramForm | undefined>
+  writeProgramSettings?(id: string, revision: string, manifest: string, values: ProgramForm['values'], restart: boolean): Promise<ProgramResult>
+  chooseSettingFile?(): Promise<string | undefined>
   native?: boolean
   settled?(): Promise<void>
   picker?: {

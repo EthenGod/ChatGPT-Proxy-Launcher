@@ -15,6 +15,8 @@ pub enum Action {
     ChatRoute = 9,
     OpenProgramLink = 10,
     SetProgramEnabled = 11,
+    ProgramSettings = 12,
+    SettingFile = 13,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

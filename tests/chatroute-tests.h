@@ -84,7 +84,14 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(!c.document.At(L"retry").At(L"safe").Bool());
     REQUIRE(c.document.At(L"retry").At(L"maxAttempts").Integer(1,1)==1);
     REQUIRE(!c.document.At(L"config").At(L"requestElevation").Bool());
+    REQUIRE(c.document.At(L"priority").String()==L"high" && c.document.At(L"settings").array.size()==3);
+    // The isolated legacy launcher has no discovery record. Preserve its v1 override tests.
+    c.document[L"schemaVersion"]=Json::Number(1);
+    c.document.object.erase(L"priority");
+    c.document.object.erase(L"settings");
     auto& config=c.document[L"config"];
+    config[L"rtcSocksPort"]=Json::Number(0);
+    config[L"quicSocksPort"]=Json::Number(0);
     REQUIRE(config.At(L"rtcSocksPort").Integer(0,0)==0);
     REQUIRE(config.At(L"quicSocksPort").Integer(0,0)==0);
     config.object.erase(L"quicSocksPort");
@@ -98,6 +105,8 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"ok");
     SetEnvironmentVariableW(L"CGL_CONTEXT_FILE",nullptr);
     REQUIRE(Invoke(app,L"--chain")==2 && Invoke(app,L"--status")==3);
+    const auto restart=[&] { return route::RestartController(app,static_cast<USHORT>(port),false,false); };
+    REQUIRE(restart()==route::RestartStatus::Inactive);
     c.Register();
     const auto listed=c.Call(L"companion-list").At(L"data").At(L"entries").array;
     REQUIRE(listed.size()==1 && listed[0].At(L"enabled").Bool() && listed[0].At(L"valid").Bool());
@@ -150,6 +159,12 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     SetEnvironmentVariableW(L"ROUTE_TEST_MODE",L"ok");
     c.document[L"readiness"][L"timeoutMs"]=Json::Number(5000); c.Save();
     REQUIRE(check(L"ready") && Invoke(app,L"--status")==0);
+    REQUIRE(check(L"already-running"));
+    proxy.reject=true;
+    REQUIRE(restart()==route::RestartStatus::Failed);
+    proxy.reject=false;
+    REQUIRE(Invoke(app,L"--status")==0);
+    REQUIRE(restart()==route::RestartStatus::Ready && Invoke(app,L"--status")==0);
     REQUIRE(check(L"already-running"));
     config[L"rtcSocksPort"]=Json::Number(port); c.Save();
     REQUIRE(check(L"failed",L"config-conflict"));

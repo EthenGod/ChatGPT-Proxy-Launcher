@@ -268,6 +268,9 @@ button svg { flex-shrink: 0; }
 .program-placeholder > div { height: 40px; }
 .program-skeleton-icon { width: 26px; height: 26px; border-radius: var(--radius-help); }
 .program-placeholder > div:nth-child(2) .skeleton-label { width: 92px; }
+.program-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-block: 8px; overflow-wrap: anywhere; }
+.program-settings .setting-row { min-height: 36px; padding-block: 4px; }
+.program-settings-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .program-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .program-description { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .program-author { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; font-size: 12px; }

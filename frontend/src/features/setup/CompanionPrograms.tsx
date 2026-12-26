@@ -5,6 +5,7 @@ import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert
 import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import type { translator } from '../../i18n'
+import { ProgramSettings } from './ProgramSettings'
 import { isAdapted } from './contract'
 import type { ListedProgram, ProgramLink, ProgramList, SetupService } from './contract'
 import { useDelayedLoading } from './SetupSkeleton'
@@ -90,7 +91,7 @@ function animateListChange(container: HTMLElement, before: ListLayout) {
   }
 }
 
-export function ProgramDetails({ program, t, service, onChanged }: { program: ListedProgram; t: Translate; service: SetupService; onChanged: () => void }) {
+export function ProgramDetails({ program, t, service, onChanged, onSaved }: { onSaved: (revision: string) => void; program: ListedProgram; t: Translate; service: SetupService; onChanged: () => void }) {
   const display = program.display
   const [opening, setOpening] = useState(false)
   const [message, setMessage] = useState('')
@@ -116,6 +117,8 @@ export function ProgramDetails({ program, t, service, onChanged }: { program: Li
       {display.developer && <div><dt>{t('ui.programs.developer')}</dt><dd dir="auto">{display.developer}</dd></div>}
       <div><dt>{t('ui.programs.version')}</dt><dd>{display.version}</dd></div>
     </dl>}
+    {isAdapted(program.status) && program.revision?.startsWith('reg:') &&
+      <ProgramSettings program={program} service={service} t={t} onSaved={onSaved} />}
     {program.sourceProof && <p className="program-description" ref={observeTextReflow}>{t('ui.programs.sourcenote')}</p>}
     <dl className="program-properties">
       {(['verification', 'projectUrl', 'issuesUrl'] as const).map(field => {

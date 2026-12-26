@@ -160,6 +160,41 @@ static int CheckRootPair(const std::wstring& root, const std::wstring& other, bo
     REQUIRE(GetFileAttributesW(setup::Join(other, setup::LauncherName).c_str()) != INVALID_FILE_ATTRIBUTES);
     return 0;
 }
+static bool SettingsPipe(bool wrongToken) {
+    std::wstring sid;
+    if (automation::CurrentUserSid(sid)) return false;
+    chain::Entry entry;
+    entry.id=L"test.local."+std::to_wstring(GetCurrentProcessId());
+    entry.version=L"1.0.0";
+    entry.kind=companions::Kind::Exe;
+    wchar_t image[32768]{};
+    if (!GetModuleFileNameW(nullptr,image,ARRAYSIZE(image))) return false;
+    entry.target=image;
+    const auto name=L"\\\\.\\pipe\\ChatGPTLauncher."+sid+L"."+entry.id;
+    automation::Handle server(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,4096,4096,500,nullptr));
+    if (!server) return false;
+    bool received=false;
+    std::thread responder([&]{
+        if (!ConnectNamedPipe(server.value,nullptr) && GetLastError()!=ERROR_PIPE_CONNECTED) return;
+        char bytes[4096]; DWORD count=0;
+        if (!ReadFile(server.value,bytes,sizeof(bytes),&count,nullptr)) return;
+        const auto body=automation::ParseJson({bytes,count});
+        received=body.At(L"operation").String()==L"apply" && body.At(L"values").At(L"visible").Bool();
+        auto response=Json::Object();
+        response[L"token"]=wrongToken?Json(L"stale"):body.At(L"token");
+        response[L"applied"]=Json(true);
+        response[L"revision"]=body.At(L"revision"); response[L"version"]=body.At(L"version");
+        const auto reply=automation::WriteJson(response);
+        WriteFile(server.value,reply.data(),static_cast<DWORD>(reply.size()),&count,nullptr);
+    });
+    auto values=Json::Object(); values[L"visible"]=Json(true);
+    const bool applied=setup::programs::ApplyLive(entry,L"rev",values,false);
+    if (!applied) CancelSynchronousIo(responder.native_handle());
+    responder.join();
+    return received && applied!=wrongToken;
+}
+
 static int CheckRedirectedImport(PCWSTR root) {
     const auto paths = BridgeTestPaths(root);
     const auto attributes = GetFileAttributesW(paths.defaultDirectory.c_str());
@@ -209,6 +244,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
         auto paths = BridgeTestPaths(root);
         const auto pathJson = BridgeTestPathJson(paths);
+        REQUIRE(SettingsPipe(false) && SettingsPipe(true));
         setup::Options options; options.directory = paths.defaultDirectory; options.proxy = true; options.port = L"7890";
         options.extra = L"\"\" \"中文 参数\" \"quote\\\"end\"";
         Json reply;
@@ -371,9 +407,57 @@ int wmain(int argc, wchar_t** argv) {
             auto installed = automation::ParseJson(recordBytes);
             const auto package = installed.At(L"manifestPath").String();
             const auto definition = automation::ParseJson(automation::ReadBytes(package));
+            {
+                auto request=Json::Object();
+                request[L"id"]=definition.At(L"id");
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(installed));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"fields").array.size()==3);
+                request[L"manifest"]=reply.At(L"manifest");
+                request[L"values"]=reply.At(L"values");
+                request[L"restart"]=Json(false);
+                request[L"values"][L"socksPort"]=Json::Number(0);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)!=0 && !commit && automation::ReadBytes(reg)==recordBytes);
+                request[L"values"][L"socksPort"]=Json::Number(2201);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit==1 && reply.At(L"state").String()==L"pending");
+                const auto updated=reply.At(L"revision");
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==ERROR_RETRY && !commit);
+                request[L"revision"]=updated;
+                request[L"values"][L"socksPort"]=Json::Number(1080);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit==1 && automation::ReadBytes(reg)==recordBytes);
+            }
+            // A legacy package remains untouched until the user explicitly saves.
+            {
+                auto legacy=definition;
+                legacy[L"schemaVersion"]=Json::Number(1);
+                legacy[L"version"]=Json(L"0.4.0");
+                legacy.object.erase(L"settings"); legacy.object.erase(L"priority");
+                auto& cfg=legacy[L"config"];
+                cfg[L"socksPort"]=Json::Number(1080); cfg[L"rtcSocksPort"]=Json::Number(1080);
+                cfg[L"quicSocksPort"]=Json::Number(0);
+                Put(package,automation::WriteJson(legacy));
+                auto old=installed;
+                old[L"overrides"][L"enabled"]=Json(false);
+                Put(reg,automation::WriteJson(old));
+                auto request=Json::Object();
+                request[L"id"]=definition.At(L"id");
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(old));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"upgrade").Bool() && !commit);
+                request[L"manifest"]=reply.At(L"manifest");
+                request[L"values"]=reply.At(L"values");
+                request[L"values"][L"socksPort"]=Json::Number(2202);
+                request[L"restart"]=Json(false);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit && reply.At(L"upgraded").Bool());
+                const auto upgraded=automation::ParseJson(automation::ReadBytes(reg));
+                REQUIRE(!upgraded.At(L"overrides").At(L"enabled").Bool());
+                const auto next=automation::ParseJson(automation::ReadBytes(upgraded.At(L"manifestPath").String()));
+                REQUIRE(next.At(L"settings").array[0].At(L"default").Integer(1,65535)==2202);
+                Put(package,automation::WriteJson(definition));
+                Put(reg,recordBytes);
+            }
             const auto& config = definition.At(L"config");
-            REQUIRE(config.At(L"socksPort").Integer(1,65535) == 1080 && config.At(L"rtcSocksPort").Integer(0,65535) == 1080);
-            REQUIRE(config.At(L"quicSocksPort").Integer(0,65535) == 0 && config.At(L"requestElevation").Bool());
+            const auto& defaults = definition.At(L"settings").array;
+            REQUIRE(defaults[0].At(L"default").Integer(1,65535)==1080 && defaults[1].At(L"default").Bool());
+            REQUIRE(!defaults[2].At(L"default").Bool() && config.At(L"requestElevation").Bool());
             REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0);
             const auto& entries = reply.At(L"entries").array;
             REQUIRE(std::count_if(entries.begin(), entries.end(), [](const auto& row) {
@@ -455,9 +539,9 @@ int wmain(int argc, wchar_t** argv) {
             Put(ui, automation::WriteJson(spoof)); REQUIRE(!verified()); Put(ui, labels);
             const auto original = automation::ReadBytes(package);
             auto changed = definition;
-            changed[L"config"][L"socksPort"] = Json::Number(8123);
+            changed[L"settings"].array[0][L"default"] = Json::Number(8123);
             Put(package, automation::WriteJson(changed)); REQUIRE(verified());
-            changed[L"config"][L"socksPort"] = Json::Number(65536);
+            changed[L"settings"].array[0][L"default"] = Json::Number(65536);
             Put(package, automation::WriteJson(changed)); REQUIRE(!verified());
             changed = definition;
             changed[L"entry"][L"arguments"] = Json::Array();

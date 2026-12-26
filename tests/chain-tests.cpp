@@ -292,6 +292,7 @@ static int Benchmark(const std::wstring& base, const std::wstring& self) {
     REQUIRE(child && WaitForSingleObject(child.value, 3000) == WAIT_OBJECT_0);
     return 0;
 }
+#include "../extensions/chatroute/Restart.h"
 #include "chatroute-tests.h"
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && !wcscmp(argv[1], L"--linger")) { Sleep(2200); return 0; }

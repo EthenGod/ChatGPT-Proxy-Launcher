@@ -189,6 +189,26 @@ async fn verify_program_source(
     .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?
 }
 #[tauri::command]
+async fn program_settings(
+    state: tauri::State<'_, NativeState>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, BridgeError> {
+    action(&state, Action::ProgramSettings, request, 0).await
+}
+#[tauri::command]
+async fn choose_setting_file(
+    state: tauri::State<'_, NativeState>,
+    window: tauri::WebviewWindow,
+) -> Result<serde_json::Value, BridgeError> {
+    action(
+        &state,
+        Action::SettingFile,
+        serde_json::json!({}),
+        owner(&window)?,
+    )
+    .await
+}
+#[tauri::command]
 async fn set_program_enabled(
     state: tauri::State<'_, NativeState>,
     key: String,
@@ -483,6 +503,8 @@ fn main() {
             verify_program_source,
             open_program_link,
             set_program_enabled,
+            program_settings,
+            choose_setting_file,
             configure_chatroute,
             open_setup_location,
             set_setup_preferences

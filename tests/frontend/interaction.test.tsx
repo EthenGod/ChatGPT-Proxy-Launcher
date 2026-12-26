@@ -1071,6 +1071,47 @@ describe('settings prototype behavior', () => {
     expect(row).not.toHaveTextContent('发布来源匹配')
     expect(row).toHaveTextContent('已适配')
   })
+  it('edits only declared program settings and preserves hidden choices across a restart request', async () => {
+    const fields = [
+      { key: 'port', label: '本地端口', group: '转发选项', type: 'number', min: 1, max: 65535, apply: 'restart' },
+      { key: 'enable', label: '记录运行状态', type: 'switch', apply: 'immediate' },
+      { key: 'file', label: '输出文件', type: 'file', when: { key: 'enable', equals: true } },
+      { key: 'label', label: '名称', type: 'text' },
+      { key: 'method', label: '连接方式', type: 'select', choices: [{ label: '自动选择', value: 'auto' }] },
+      { key: 'services', label: '服务', type: 'multi', choices: [{ label: '会议转发', value: 'meetings' }] },
+    ]
+    const values = { port: 1080, enable: false, file: 'C:\\old.log', label: 'test', method: 'auto', services: [] }
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      readProgramSettings: vi.fn().mockResolvedValue({ fields, values, manifest: 'revision' }),
+      chooseSettingFile: vi.fn().mockResolvedValue('C:\\new.log'),
+      writeProgramSettings: vi.fn().mockResolvedValue({ state: 'unconfirmed', revision: 'reg:' + '1'.repeat(64) }),
+    })
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('Session Tools')).closest('li')!
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    const port = await dialog.findByLabelText('本地端口')
+    expect(dialog.getByText('转发选项')).toBeVisible()
+    expect(dialog.getByText('自动选择')).toBeVisible()
+    const save = dialog.getByRole('button', { name: '保存并重启此程序' })
+    fireEvent.change(port, { target: { value: '65536' } })
+    expect(save).toBeDisabled()
+    fireEvent.change(port, { target: { value: '8090' } })
+    expect(dialog.queryByLabelText('输出文件')).toBeNull()
+    const enable = dialog.getByRole('switch', { name: '记录运行状态' })
+    await user.click(enable)
+    await user.click(dialog.getByRole('button', { name: '浏览…' }))
+    expect(dialog.getByLabelText('输出文件')).toHaveValue('C:\\new.log')
+    await user.click(enable)
+    await user.click(dialog.getByRole('switch', { name: '会议转发' }))
+    await user.click(save)
+    expect(service.writeProgramSettings).toHaveBeenCalledWith('example.session-tools', expect.any(String), 'revision',
+      { ...values, port: 8090, services: ['meetings'] }, true)
+    await user.click(await dialog.findByRole('button', { name: '恢复上次设置' }))
+    expect(service.writeProgramSettings).toHaveBeenLastCalledWith('example.session-tools', 'reg:' + '1'.repeat(64),
+      'revision', values, false)
+    expect(service.calls.save).toBe(0)
+  })
   it('shows a separate asynchronous release match and withdraws it on refresh', async () => {
     const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
     const service = Object.assign(new MockSetupService('normal', 0), {
