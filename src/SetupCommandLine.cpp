@@ -189,7 +189,14 @@ Options ResolveAutomationOptions(const Json& request, const Paths& paths, const 
         }
     }
     if (request.Has(L"actions")) {
-        const auto& a = request.At(L"actions"); a.Fields({L"codexEnv", L"officialStartup"});
+        const auto& a = request.At(L"actions"); a.Fields({L"codexEnv", L"officialStartup", L"confirmDowngrade"});
+        if (a.Has(L"confirmDowngrade")) {
+            const auto& confirmation=a.At(L"confirmDowngrade");
+            confirmation.Fields({L"from",L"directory"});
+            options.downgradeFrom=confirmation.At(L"from").String(127);
+            options.downgradeTarget=confirmation.At(L"directory").String(MAX_PATH);
+            if (options.downgradeFrom.empty() || options.downgradeTarget.empty()) throw Invalid("invalid-confirmation");
+        }
         if (a.Has(L"codexEnv")) {
             const auto& value = a.At(L"codexEnv").String();
             if (value != L"leave" && value != L"update") throw Invalid("invalid-codex-env-action");

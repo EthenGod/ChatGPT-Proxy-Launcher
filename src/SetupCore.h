@@ -24,6 +24,8 @@ struct Options {
     launch::Fallback fallback = launch::DefaultFallback;
     std::wstring protocol = L"http", host = L"127.0.0.1", port;
     std::wstring bypass, extra, directory;
+    // One save only. Never serialized to a shortcut or a remembered preference.
+    std::wstring downgradeFrom{}, downgradeTarget{};
 };
 struct Paths {
     std::wstring defaultDirectory, startupLink, settingsLink, desktopLink, codexEnvFile;
@@ -75,5 +77,7 @@ Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = fals
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,
     std::wstring& deployedTarget, bool isolated = false);
+Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
+    const std::wstring& from, bool isolated);
 Result Preflight(const Paths& paths, const Options& options, Payload payload);
 } // namespace setup

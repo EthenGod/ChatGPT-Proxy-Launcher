@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
 import { isAdapted } from '../features/setup/contract'
-import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, ProgramForm, ProgramResult, ProgramDisplay, Detection } from '../features/setup/contract'
+import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, ProgramForm, ProgramResult, UpdateInfo, ProgramDisplay, Detection } from '../features/setup/contract'
 import type { MessageKey } from '../i18n'
 import catalog from '../../../locales/zh-CN.json'
 
@@ -96,6 +96,9 @@ export function createSetupService(): DesktopSetupService {
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
+    checkUpdate: (manual, preview) => call<UpdateInfo>('query_update', { request: { manual, preview } }),
+    openRelease: tag => call<void>('local_update', { request: { tag } }),
+    updateInstalled: (directory, from) => call<{ version: string }>('local_update', { request: { directory, from } }),
     readProgramSettings: async (id, revision) => {
       const form = await call<ProgramForm>('program_settings', { request: { id, revision } })
       return form.fields?.length ? form : undefined

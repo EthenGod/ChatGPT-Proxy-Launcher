@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "../src/UpdateCheck.h"
+#include "../src/UpdateRuntime.h"
 #include <cstdio>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
@@ -11,6 +11,9 @@ int main() {
         try { check(); } catch (const automation::Invalid&) { return true; }
         return false;
     };
+    const auto cache=ParseJson(R"({"scope":"preview","tag":"v1.5.1","important":false,"checked":1000})");
+    TEST(Reuse(cache,1599,L"preview") && !Reuse(cache,1600,L"preview") && !Reuse(cache,1000,L"stable") &&
+        !Reuse(cache,900,L"preview"));
     TEST(Version(L"1.5.0-beta.10").Compare(Version(L"1.5.0-beta.2"))>0);
     TEST(Version(L"1.5.0").Compare(Version(L"1.5.0-beta.12"))>0);
     TEST(Version(L"1.5.0.11").Compare(Version(L"1.5.0.2"))>0);

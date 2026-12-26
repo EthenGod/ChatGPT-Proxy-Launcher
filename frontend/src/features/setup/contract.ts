@@ -46,7 +46,14 @@ export interface ProgramField {
 }
 export interface ProgramForm { upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue> }
 export interface ProgramResult { upgraded?: boolean; revision: string; state: 'pending' | 'next' | 'restarted' | 'applied' | 'unconfirmed' }
+export interface UpdateInfo {
+  status: 'ok' | 'failed' | 'limit' | 'available' | 'important'
+  tag?: string; preview: boolean; command?: string
+}
 interface SetupActions {
+  checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>
+  openRelease?(tag: string): Promise<void>
+  updateInstalled?(directory: string, from: string): Promise<{ version: string }>
   readProgramSettings?(id: string, revision: string): Promise<ProgramForm | undefined>
   writeProgramSettings?(id: string, revision: string, manifest: string, values: ProgramForm['values'], restart: boolean): Promise<ProgramResult>
   chooseSettingFile?(): Promise<string | undefined>

@@ -17,6 +17,8 @@ pub enum Action {
     SetProgramEnabled = 11,
     ProgramSettings = 12,
     SettingFile = 13,
+    QueryUpdate = 14,
+    LocalUpdate = 15,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -46,6 +48,10 @@ pub struct Options {
     pub bypass: String,
     pub extra: String,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub downgrade_from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub downgrade_target: String,
 }
 
 fn default_cloud_codex() -> bool {
@@ -78,6 +84,8 @@ pub struct Snapshot {
     pub schema_version: u32,
     pub setup_version: String,
     pub deployed_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_order: Option<i32>,
     pub deployed: bool,
     pub has_settings: bool,
     pub valid_arguments: bool,

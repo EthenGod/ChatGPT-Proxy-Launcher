@@ -294,6 +294,24 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(reply.At(L"tasks").array.size() == 1 && reply.At(L"tasks").array[0].String() == L"restart");
         auto env = automation::ReadBytes(paths.codexEnvFile);
         REQUIRE(env.find("7890") != std::string::npos);
+        {
+            auto local=Json::Object();
+            const auto link=automation::ReadBytes(paths.settingsLink);
+            local[L"directory"]=Json(paths.defaultDirectory);
+            local[L"from"]=Json(L"0.0.1");
+            REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && commit==0);
+            local[L"from"]=Json(L"" APP_RELEASE_VERSION);
+            REQUIRE(call(SETUP_LOCAL_UPDATE,local)==0 && commit==1);
+            REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
+            local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
+            REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
+            REQUIRE(automation::ReadBytes(paths.settingsLink)==link && automation::ReadBytes(paths.codexEnvFile)==env);
+            REQUIRE(call(SETUP_QUERY_UPDATE,Json::Object())==ERROR_ACCESS_DENIED);
+            auto stale=Options(options);
+            stale[L"downgradeFrom"]=Json(L"9.9.9"); stale[L"downgradeTarget"]=Json(paths.defaultDirectory);
+            REQUIRE(call(SETUP_SAVE,stale)==0 && !commit && reply.At(L"nativeError").Integer(0,MAXDWORD)==ERROR_RETRY
+                && automation::ReadBytes(paths.settingsLink)==link);
+        }
         // Follow the normal save and reload paths for both independent choices.
         const std::string sentinel = "KEEP_MATRIX=yes\r\n";
         for (const bool writeEnv : {false, true}) {

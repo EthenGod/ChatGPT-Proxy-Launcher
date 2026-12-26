@@ -9,6 +9,7 @@
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
+#include "UpdateRuntime.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
@@ -329,10 +330,14 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     return response;
 }
 setup::Options ParseOptions(const Json& value) {
-    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory"});
+    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory", L"downgradeFrom", L"downgradeTarget"});
     setup::Options result;
     result.startup = value.At(L"startup").Bool(); result.silent = value.At(L"silent").Bool();
     result.desktop = value.At(L"desktop").Bool(); result.proxy = value.At(L"proxy").Bool(); result.codexEnv = value.At(L"codexEnv").Bool();
+    if (value.Has(L"downgradeFrom")) {
+        result.downgradeFrom=value.At(L"downgradeFrom").String(127);
+        result.downgradeTarget=value.At(L"downgradeTarget").String(MAX_PATH);
+    }
     if (value.Has(L"cloudCodex")) result.cloudCodex = value.At(L"cloudCodex").Bool();
     if (value.Has(L"fallback") && !launch::Parse(value.At(L"fallback").String(), result.fallback))
         throw automation::Invalid("invalid-launch-fallback");
@@ -391,6 +396,10 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"schemaVersion"] = Json::Number(1);
         state[L"setupVersion"] = Json(L"" APP_RELEASE_VERSION);
         state[L"deployedVersion"] = Json(loaded.deployedVersion);
+        if (!loaded.deployedVersion.empty()) {
+            try { state[L"versionOrder"]=Json::Number(updates::Version(loaded.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))); }
+            catch (const automation::Invalid&) { /* Unknown version, do not suggest an update. */ }
+        }
         state[L"deployed"] = Json(loaded.deployed);
         state[L"hasSettings"] = Json(loaded.hasSettings);
         state[L"validArguments"] = Json(loaded.validArguments);
@@ -505,6 +514,24 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             try { setup::chatroute::Configure(paths, request, isolated, *commit); }
             catch (...) { setup_bridge_free(output); throw; }
             return ERROR_SUCCESS;
+        } else if (action == SETUP_QUERY_UPDATE) {
+            if (isolated) throw automation::IoError(ERROR_ACCESS_DENIED);
+            response=updates::Query(request);
+        } else if (action == SETUP_LOCAL_UPDATE) {
+            request.Fields({L"directory",L"from",L"tag"});
+            if (request.Has(L"tag")) {
+                const auto url=updates::Link(request.At(L"tag").String(128));
+                if (isolated || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                    throw automation::IoError(ERROR_ACCESS_DENIED);
+            } else {
+                const auto& directory=request.At(L"directory").String(MAX_PATH);
+                if (isolated) setup::CheckIsolatedPath(paths,setup::Join(directory,setup::LauncherName));
+                const auto outcome=setup::UpdateInstalled(paths,setup::EmbeddedPayload(GetModuleHandleW(nullptr)),
+                    directory,request.At(L"from").String(127),isolated);
+                *commit=DescribeCommit(outcome.commit).code;
+                Require(outcome);
+                response[L"version"]=Json(L"" APP_RELEASE_VERSION);
+            }
         } else if (action == SETUP_PROGRAM_SETTINGS) {
             response = setup::programs::ProgramSettings(paths,request,isolated,*commit);
         } else if (action == SETUP_SETTING_FILE) {

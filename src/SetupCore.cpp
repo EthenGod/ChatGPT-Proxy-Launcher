@@ -5,6 +5,7 @@
 #include "StartupApps.h"
 #include "DeploymentDiscovery.h"
 #include "AppVersion.h"
+#include "ReleaseVersion.h"
 #include "NativeMemory.h"
 #include "SetupResources.h"
 #include "NoticeBinary.h"
@@ -711,7 +712,7 @@ Payload EmbeddedPayload(HMODULE module) noexcept {
     if (!read(IDR_LAUNCHER,payload.data,payload.size) || !read(IDR_NOTICE,payload.noticeData,payload.noticeSize)) return {};
     return payload;
 }
-static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight) {
+static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight, bool programsOnly = false) {
     deployedTarget.clear();
     std::wstring directory, arguments;
     Result result = NormalizeDirectory(options.directory, directory);
@@ -734,6 +735,17 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     result = Load(paths, previous);
     if (!result) return result;
     std::wstring target = Join(directory, LauncherName);
+    const bool confirmed=!options.downgradeFrom.empty();
+    if (programsOnly && (!previous.hasSettings || !Same(target,previous.managedTarget)))
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    if (confirmed && (options.downgradeFrom!=previous.deployedVersion ||
+        !Same(options.downgradeTarget,previous.options.directory) || programsOnly))
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    if (previous.deployed && !previous.deployedVersion.empty()) {
+        const auto comparison=updates::Version(previous.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION));
+        if (comparison>0 && !confirmed) return Fail(ERROR_REVISION_MISMATCH,l10n::Text("ui.update.blocked"));
+        if (confirmed && comparison<=0) return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    }
     const Payload helper{payload.noticeData, payload.noticeSize};
     const auto helperPath = Join(directory, notice::Program);
     if (helper.data && (!helper.size || helper.size > notice::MaxProgramBytes || helperPath.size() >= MAX_PATH))
@@ -742,8 +754,8 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     FileMatch existingHelper = FileMatch::Missing;
     Snapshot oldExe, oldSettings, oldStartup, oldDesktop, oldEnv, oldDiscovery, legacyStartup, legacyDesktop;
     const auto discoveryPath = Join(paths.defaultDirectory, automation::contract::DiscoveryFile);
-    const bool touchDesktop = options.desktop || previous.options.desktop;
-    const bool touchEnv = options.proxy && options.codexEnv;
+    const bool touchDesktop = !programsOnly && (options.desktop || previous.options.desktop);
+    const bool touchEnv = !programsOnly && options.proxy && options.codexEnv;
     auto readLegacy = [&](const std::wstring& path, Snapshot& snapshot) -> Result {
         if (path.empty() || previous.managedTarget.empty()) return {};
         Snapshot candidate;
@@ -760,8 +772,10 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         if (helper.data) automation::CheckPlainPath(helperPath);
         if (touchDesktop && !paths.desktopLink.empty()) automation::CheckPlainPath(paths.desktopLink);
         if (touchEnv && !paths.codexEnvFile.empty()) automation::CheckPlainPath(paths.codexEnvFile);
-        result = readLegacy(paths.legacyStartupLink, legacyStartup); if (!result) return result;
-        result = readLegacy(paths.legacyDesktopLink, legacyDesktop); if (!result) return result;
+        if (!programsOnly) {
+            result = readLegacy(paths.legacyStartupLink, legacyStartup); if (!result) return result;
+            result = readLegacy(paths.legacyDesktopLink, legacyDesktop); if (!result) return result;
+        }
     } catch (const automation::Invalid&) { return Fail(ERROR_BAD_PATHNAME, l10n::Text("error.directory.invalid")); }
     catch (const automation::IoError& e) { return Fail(e.code, l10n::Text("error.directory.check")); }
     result = ReadFileBytes(discoveryPath, oldDiscovery); if (!result) return result;
@@ -802,9 +816,11 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
                 return Conflict(l10n::Text("error.desktop.conflict"), Parent(paths.desktopLink));
         }
     }
+    if (managedTarget && existingExe==FileMatch::Different && (confirmed || programsOnly) &&
+        automation::ReadAppVersion(target,true)!=previous.deployedVersion) return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
     if (existingExe == FileMatch::Different && !managedTarget)
         return Conflict(l10n::Text("error.deployment.conflict"), directory);
-    if (oldStartup.exists) {
+    if (!programsOnly && oldStartup.exists) {
         Link existing;
         result = ReadLink(paths.startupLink, existing); if (!result) return result;
         if (!Owned(existing) || !Same(existing.target, previous.managedTarget))
@@ -824,7 +840,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     const auto legacyDesktopDirectory = legacyDesktop.exists ? Parent(paths.legacyDesktopLink) : std::wstring{};
     result = EnsureDirectory(directory); if (!result) return result;
     result = EnsureDirectory(Parent(paths.settingsLink)); if (!result) return result;
-    if (options.startup) { result = EnsureDirectory(Parent(paths.startupLink)); if (!result) return result; }
+    if (options.startup && !programsOnly) { result = EnsureDirectory(Parent(paths.startupLink)); if (!result) return result; }
     if (options.desktop) { result = EnsureDirectory(desktopDirectory); if (!result) return result; }
     if (touchEnv) { result = EnsureDirectory(Parent(paths.codexEnvFile)); if (!result) return result; }
     bool exeChanged = false, helperChanged = false, settingsChanged = false, startupChanged = false, desktopChanged = false, discoveryChanged = false;
@@ -918,31 +934,35 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
             if (!notice::MatchesInstalled(target,helper.data,helper.size))
                 return rollback(Fail(ERROR_CRC,l10n::Text("error.deployment.verify")));
         }
-        result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
-        settingsChanged = true;
-        if (options.startup) {
-            result = WriteLink(paths.startupLink, value, oldStartup.exists); if (!result) return rollback(std::move(result));
-            startupChanged = true;
-        } else if (oldStartup.exists) {
-            result = removeShortcut(paths.startupLink, oldStartup, startupChanged, "error.startup.disable");
+        if (!programsOnly) {
+            result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
+            settingsChanged = true;
+            if (options.startup) {
+                result = WriteLink(paths.startupLink, value, oldStartup.exists); if (!result) return rollback(std::move(result));
+                startupChanged = true;
+            } else if (oldStartup.exists) {
+                result = removeShortcut(paths.startupLink, oldStartup, startupChanged, "error.startup.disable");
+                if (!result) return rollback(std::move(result));
+            }
+            if (options.desktop) {
+                result = WriteLink(paths.desktopLink, value, oldDesktop.exists); if (!result) return rollback(std::move(result));
+                desktopChanged = true;
+            } else if (previous.options.desktop && oldDesktop.exists) {
+                result = removeShortcut(paths.desktopLink, oldDesktop, desktopChanged, "error.desktop.remove");
+                if (!result) return rollback(std::move(result));
+            }
+            result = removeShortcut(paths.legacyStartupLink, legacyStartup, legacyStartupRemoved, "error.startup.disable");
+            if (!result) return rollback(std::move(result));
+            result = removeShortcut(paths.legacyDesktopLink, legacyDesktop, legacyDesktopRemoved, "error.desktop.remove");
             if (!result) return rollback(std::move(result));
         }
-        if (options.desktop) {
-            result = WriteLink(paths.desktopLink, value, oldDesktop.exists); if (!result) return rollback(std::move(result));
-            desktopChanged = true;
-        } else if (previous.options.desktop && oldDesktop.exists) {
-            result = removeShortcut(paths.desktopLink, oldDesktop, desktopChanged, "error.desktop.remove");
-            if (!result) return rollback(std::move(result));
-        }
-        result = removeShortcut(paths.legacyStartupLink, legacyStartup, legacyStartupRemoved, "error.startup.disable");
-        if (!result) return rollback(std::move(result));
-        result = removeShortcut(paths.legacyDesktopLink, legacyDesktop, legacyDesktopRemoved, "error.desktop.remove");
-        if (!result) return rollback(std::move(result));
         Loaded verify;
         result = Load(paths, verify);
         if (!result) return rollback(std::move(result));
-        if (!verify.deployed || verify.options.startup != options.startup || verify.options.desktop != options.desktop
-            || verify.options.fallback != options.fallback || !Same(verify.managedTarget, target))
+        if (!verify.deployed || !Same(verify.managedTarget,target) || (programsOnly
+            ? verify.deployedVersion!=L"" APP_RELEASE_VERSION
+            : verify.options.startup!=options.startup || verify.options.desktop!=options.desktop ||
+              verify.options.fallback!=options.fallback))
             return rollback(Fail(ERROR_INVALID_DATA, l10n::Text("error.settings.verify")));
         Snapshot check;
         if (touchEnv && (!oldEnv.exists || oldEnv.data != envBytes)) {
@@ -980,6 +1000,24 @@ Result Apply(const Paths& paths, const Options& options, Payload payload, std::w
     const DWORD error = lock.AcquireForSetup(paths, isolated);
     if (error) return Fail(error, l10n::Text("error.busy"));
     return ApplyFiles(paths, options, payload, deployedTarget, false);
+}
+Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
+    const std::wstring& from, bool isolated) {
+    automation::UserLock lock;
+    if (const auto error=lock.AcquireForSetup(paths,isolated)) return Fail(error,l10n::Text("error.busy"));
+    Loaded current;
+    auto read=Load(paths,current);
+    if (!read) return read;
+    if (!current.hasSettings || !Same(directory,current.options.directory) || current.deployedVersion!=from ||
+        (current.deployed && from.empty()) || !current.validArguments)
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    const auto deployment=automation::ReadDeploymentInfo(paths.defaultDirectory,paths.settingsLink);
+    const auto& state=deployment.At(L"state").String();
+    if ((current.deployed ? (state!=L"managed" && state!=L"legacy") : state!=L"missing") ||
+        !Same(deployment.At(L"launcherPath").String(),current.managedTarget))
+        return Fail(ERROR_INVALID_DATA,l10n::Text("ui.update.changed"));
+    std::wstring target;
+    return ApplyFiles(paths,current.options,payload,target,false,true);
 }
 Result Preflight(const Paths& paths, const Options& options, Payload payload) {
     std::wstring unused;

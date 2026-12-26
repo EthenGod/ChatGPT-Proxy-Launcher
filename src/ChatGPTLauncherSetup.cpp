@@ -10,6 +10,7 @@
 #include "StartupIntegration.h"
 #include "ProxyDetection.h"
 #include "AppVersion.h"
+#include "ReleaseVersion.h"
 #include "CodexClose.h"
 #include <commctrl.h>
 #include <shlobj.h>
@@ -1019,7 +1020,15 @@ void App::BeginSave() {
     if (savedThisSession && !dirty) {
         Set(Footer, l10n::Text("setup.status.completed")); return;
     }
-    const setup::Options options = Options();
+    setup::Options options = Options();
+    setup::Loaded current;
+    if (setup::Load(paths,current) && current.deployed && !current.deployedVersion.empty() &&
+        updates::Version(current.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))>0) {
+        const auto text=l10n::Format("ui.update.confirm",{{"from",current.deployedVersion},{"to",L"" APP_RELEASE_VERSION}});
+        if (MessageBoxW(window,text.c_str(),l10n::Text("ui.update.back"),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return;
+        options.downgradeFrom=current.deployedVersion;
+        options.downgradeTarget=current.options.directory;
+    }
     std::wstring unused;
     if (!setup::BuildArguments(options, unused) || !setup::NormalizeDirectory(options.directory, unused)) { Refresh(false); return; }
     try {

@@ -28,6 +28,7 @@ export interface SetupSnapshot {
   schemaVersion: 1
   setupVersion: string
   deployedVersion: string
+  versionOrder?: -1 | 0 | 1
   deployed: boolean
   hasSettings: boolean
   validArguments: boolean

@@ -23,6 +23,8 @@
     "allow-verify-program-source",
     "allow-open-program-link",
     "allow-set-program-enabled",
+    "allow-query-update",
+    "allow-local-update",
     "allow-program-settings",
     "allow-choose-setting-file",
     "allow-configure-chatroute",

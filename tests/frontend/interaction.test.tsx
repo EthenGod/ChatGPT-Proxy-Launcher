@@ -1071,6 +1071,58 @@ describe('settings prototype behavior', () => {
     expect(row).not.toHaveTextContent('发布来源匹配')
     expect(row).toHaveTextContent('已适配')
   })
+  it('updates the existing installation without deploying a changed directory or closing the form', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValue({ status: 'ok', preview: false }),
+      updateInstalled: vi.fn().mockResolvedValue({ version: '1.5.0' }),
+    })
+    const initial = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValue({ ...initial, versionOrder: -1, setupVersion: '1.5.0' })
+    const { user } = mount(service, true)
+    const directory = await screen.findByRole('textbox', { name: '部署目录' })
+    fireEvent.change(directory, { target: { value: 'D:\\Draft' } })
+    await user.click(await screen.findByRole('button', { name: '立即更新' }))
+    expect(service.updateInstalled).toHaveBeenCalledWith(initial.options.directory, initial.deployedVersion)
+    expect(directory).toHaveValue('D:\\Draft')
+    expect(service.calls.save).toBe(0)
+    expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
+  })
+  it('checks on opening, copies the literal PowerShell command and can switch back to GitHub', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValueOnce({ status: 'important', preview: false, tag: 'v1.6.2', command: 'test command' })
+        .mockResolvedValueOnce({ status: 'available', preview: true, tag: 'v1.7.0-beta.2' }),
+      openRelease: vi.fn().mockResolvedValue(undefined),
+    })
+    const { user } = mount(service, true)
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await user.click(await screen.findByRole('button', { name: '复制指令' }))
+    expect(copy).toHaveBeenCalledWith('test command')
+    expect(service.checkUpdate).toHaveBeenCalledWith(false, undefined)
+    await user.click(screen.getByText('仅正式版'))
+    await user.click(await screen.findByText('包含测试版'))
+    await user.click(await screen.findByRole('button', { name: '前往 GitHub 下载' }))
+    expect(service.checkUpdate).toHaveBeenLastCalledWith(true, true)
+    expect(service.openRelease).toHaveBeenCalledWith('v1.7.0-beta.2')
+    expect(service.calls.save).toBe(0)
+  })
+  it('requires a new downgrade confirmation for this version and location and keeps unsaved edits on cancel', async () => {
+    const service = new MockSetupService('normal', 0)
+    const initial = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValue({ ...initial, versionOrder: 1, deployedVersion: '9.0.0' })
+    const save = vi.spyOn(service, 'save')
+    const { user } = mount(service, true)
+    const directory = await screen.findByRole('textbox', { name: '部署目录' })
+    fireEvent.change(directory, { target: { value: 'D:\\Pending' } })
+    const apply = screen.getByRole('button', { name: '保存更改' })
+    await waitFor(() => expect(apply).toBeEnabled())
+    await user.click(apply)
+    await user.click(await screen.findByRole('button', { name: '取消' }))
+    expect(save).not.toHaveBeenCalled()
+    expect(directory).toHaveValue('D:\\Pending')
+    await user.click(apply)
+    await user.click(await screen.findByRole('button', { name: '确认回退' }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ downgradeFrom: '9.0.0', downgradeTarget: initial.options.directory }))
+  })
   it('edits only declared program settings and preserves hidden choices across a restart request', async () => {
     const fields = [
       { key: 'port', label: '本地端口', group: '转发选项', type: 'number', min: 1, max: 65535, apply: 'restart' },

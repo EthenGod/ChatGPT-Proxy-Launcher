@@ -48,6 +48,13 @@
       "additionalProperties": false,
       "properties": {
         "codexEnv": {"enum": ["update", "leave"], "default": "leave"},
+        "confirmDowngrade": {
+          "type": "object", "additionalProperties": false, "required": ["from", "directory"],
+          "properties": {
+            "from": {"type": "string", "minLength": 1, "maxLength": 127},
+            "directory": {"type": "string", "minLength": 1, "maxLength": 260}
+          }
+        },
         "officialStartup": {"enum": ["disable", "leave"], "default": "leave"}
       }
     }
