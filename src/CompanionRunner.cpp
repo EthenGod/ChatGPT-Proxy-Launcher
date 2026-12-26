@@ -9,6 +9,7 @@
 #include <bcrypt.h>
 #include <sddl.h>
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace chain {
@@ -373,21 +374,31 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         const auto deadline = endOfChain - reserve;
         if (!policyError.empty()) items.array.push_back(Item(L"registry", L"failed", policyError));
         else if (!records.empty()) try {
-            RunOptions execution = options;
-            if (execution.launcher.empty()) {
-                wchar_t path[512];
-                const DWORD length=GetModuleFileNameW(nullptr,path,_countof(path));
-                if (!length) throw Invalid("launcher-path-unavailable");
-                if (length<_countof(path)) execution.launcher.assign(path,length);
-                else {
-                    execution.launcher.resize(32768);
-                    const DWORD n=GetModuleFileNameW(nullptr,execution.launcher.data(),static_cast<DWORD>(execution.launcher.size()));
-                    if (!n || n>=execution.launcher.size()) throw Invalid("launcher-path-unavailable");
-                    execution.launcher.resize(n);
+            RunOptions execution;
+            Json deployment;
+            std::wstring runId;
+            std::map<companions::Kind, std::wstring> hosts;
+            std::array<bool, rules::Entries> success{};
+            // Disabled and not-due entries need neither COM discovery nor a run token.
+            const auto prepare = [&] {
+                if (!runId.empty()) return;
+                execution = options;
+                if (execution.launcher.empty()) {
+                    wchar_t path[512];
+                    const DWORD length=GetModuleFileNameW(nullptr,path,_countof(path));
+                    if (!length) throw Invalid("launcher-path-unavailable");
+                    if (length<_countof(path)) execution.launcher.assign(path,length);
+                    else {
+                        execution.launcher.resize(32768);
+                        const DWORD n=GetModuleFileNameW(nullptr,execution.launcher.data(),static_cast<DWORD>(execution.launcher.size()));
+                        if (!n || n>=execution.launcher.size()) throw Invalid("launcher-path-unavailable");
+                        execution.launcher.resize(n);
+                    }
                 }
-            }
-            const auto deployment = DeploymentInfo(options.root);
-            const auto runId = Random(); std::map<std::wstring, bool> success; std::map<companions::Kind, std::wstring> hosts;
+                deployment = DeploymentInfo(options.root);
+                runId = Random();
+            };
+            items.array.reserve(records.size());
             for (const auto i : order) {
                 const auto& r = records[i]; const auto& e = r.entry;
                 Json result;
@@ -397,21 +408,19 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     bool dependencies = true;
                     for (const auto& d : e.dependencies) {
                         const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
-                        if (dep == records.end() || !success[d.id] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
+                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
                     }
                     const bool builtIn=e.id==updates::CheckerId &&
                         automation::SamePath(e.target,updates::Image(options.root));
                     bool defer=false, trusted=false;
                     Handle pin;
                     if (dependencies && builtIn) try {
-                        const auto& hours=e.config.At(L"hours").String(3);
-                        const bool valid=hours==L"0" || hours==L"6" || hours==L"12" || hours==L"24" ||
-                            hours==L"72" || hours==L"168";
-                        if (valid && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
+                        const auto schedule=updates::ParseSchedule(e.config);
+                        if (e.target==updates::Image(options.root) && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
                             e.arguments.size()==1 && e.arguments.front()==L"--check" && e.attempts==1 && e.hidden && !e.safe &&
                             e.exitCodes.size()==1 && e.exitCodes.front()==0) {
                             defer=GetTickCount64()+5500>=deadline || !updates::Due(updates::Now(),
-                                updates::ReadTime(L"Last"),updates::ReadTime(L"Retry"),static_cast<unsigned>(std::stoul(hours)));
+                                updates::ReadTime(schedule.last),updates::ReadTime(L"Retry"),schedule.hours);
                             if (!defer) trusted=updates::Pinned(options.root,pin);
                         }
                     } catch (...) { trusted=false; }
@@ -420,6 +429,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     else if (builtIn && !trusted) result=Item(r.id,L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
                     else {
+                        prepare();
                         const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
                             return std::any_of(other.entry.dependencies.begin(),other.entry.dependencies.end(),
                                 [&](const Dependency& dep){ return dep.id==e.id; });
@@ -437,7 +447,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         result = Item(r.id, outcome.status.c_str(), outcome.code, tries, GetTickCount64() - began);
                     }
                 }
-                success[r.id] = rules::DependencyReady(result.At(L"status").String());
+                success[i] = rules::DependencyReady(result.At(L"status").String());
                 items.array.push_back(std::move(result));
             }
         }

@@ -17,8 +17,8 @@ struct Recommendation {
     std::wstring tag;
     bool important=false;
 };
-inline Recommendation Choose(const std::wstring& installed, const Release& stable, const Release& latest,
-                             bool onlyImportant, const std::wstring& installedFix={}) {
+inline Recommendation StableChoice(const std::wstring& installed, const Release& stable,
+                                   bool onlyImportant, const std::wstring& installedFix={}) {
     const Version current(installed);
     const auto regular=FromTag(stable.tag);
     Require(!stable.preview && regular.Stable());
@@ -29,9 +29,7 @@ inline Recommendation Choose(const std::wstring& installed, const Release& stabl
             (!installedFix.empty() && FromTag(installedFix).Compare(fix)>=0);
         if (!covered && regular.Compare(current)>0) return {stable.tag,true};
     }
-    if (onlyImportant) return {};
-    const auto& candidate=!latest.tag.empty() && FromTag(latest.tag).Compare(regular)>0 ? latest : stable;
-    return FromTag(candidate.tag).Compare(current)>0 ? Recommendation{candidate.tag,false} : Recommendation{};
+    return !onlyImportant && regular.Compare(current)>0 ? Recommendation{stable.tag,false} : Recommendation{};
 }
 inline std::wstring Escape(const std::wstring& branch) {
     Require(Branch(branch));
@@ -139,8 +137,12 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
     }
     Require(!stable.At(L"prerelease").Bool());
     const auto regular=Inspect(stable,get);
-    Release beta;
-    if (preview && recent.Has(L"id")) beta=Inspect(recent,get);
-    return Choose(installed,regular,beta,onlyImportant,installedFix);
+    // A verified, missed stable fix takes precedence. An unavailable preview
+    // must not hide it, and older previews need no additional asset requests.
+    const auto fallback=StableChoice(installed,regular,onlyImportant,installedFix);
+    if (fallback.important || onlyImportant || !preview || !recent.Has(L"id")) return fallback;
+    const auto candidate=FromTag(recent.At(L"tag_name").String(128));
+    if (candidate.Compare(FromTag(regular.tag))<=0 || candidate.Compare(Version(installed))<=0) return fallback;
+    return {Inspect(recent,get).tag,false};
 }
 }

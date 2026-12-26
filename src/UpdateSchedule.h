@@ -34,6 +34,23 @@ inline ULONGLONG ReadTime(PCWSTR name) {
 inline bool SetTime(PCWSTR name,ULONGLONG value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_QWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
+// The checker and the dispatcher must agree on the range and on the clock.
+// Changing channel must not inherit the previous channel's successful check.
+struct Schedule {
+    PCWSTR last;
+    unsigned hours;
+    bool preview, important;
+};
+inline Schedule ParseSchedule(const Json& config) {
+    const auto& channel=config.At(L"channel").String(12);
+    const auto& interval=config.At(L"hours").String(3);
+    const bool preview=channel==L"preview", important=channel==L"important";
+    if (!preview && !important && channel!=L"stable") throw automation::Invalid("invalid-update-channel");
+    if (interval!=L"0" && interval!=L"6" && interval!=L"12" && interval!=L"24" && interval!=L"72" && interval!=L"168")
+        throw automation::Invalid("invalid-update-hours");
+    return {preview ? L"Last.Preview" : important ? L"Last.Important" : L"Last.Stable",
+        static_cast<unsigned>(std::stoul(interval)),preview,important};
+}
 inline bool Due(ULONGLONG now,ULONGLONG last,ULONGLONG retry,unsigned hours) {
     if (retry>now && retry-now<=86400) return false;
     return !hours || !last || now<last || now-last>=3600ULL*hours;

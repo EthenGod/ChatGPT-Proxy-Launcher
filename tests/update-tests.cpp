@@ -11,6 +11,21 @@ int main() {
         try { check(); } catch (const automation::Invalid&) { return true; }
         return false;
     };
+    auto config=ParseJson(R"({"channel":"important","hours":"24"})");
+    const auto critical=ParseSchedule(config);
+    TEST(critical.important && !critical.preview && critical.hours==24);
+    config[L"channel"]=Json(L"stable");
+    const auto formal=ParseSchedule(config);
+    TEST(!formal.important && !formal.preview && wcscmp(formal.last,critical.last));
+    config[L"channel"]=Json(L"preview");
+    config[L"hours"]=Json(L"0");
+    const auto preview=ParseSchedule(config);
+    TEST(preview.preview && !preview.important && !preview.hours && wcscmp(formal.last,preview.last));
+    config[L"hours"]=Json(L"06");
+    TEST(rejected([&]{ParseSchedule(config);}));
+    config[L"hours"]=Json(L"168");
+    config[L"channel"]=Json(L"unknown");
+    TEST(rejected([&]{ParseSchedule(config);}));
     TEST(Due(123,0,0,24) && Due(123,122,0,0) && !Due(123,120,124,0));
     TEST(!Due(86409,10,0,24) && Due(86410,10,0,24) && Due(100,200,0,24));
     TEST(Notify(true,L"v2",L"v2") && !Notify(false,L"v2",L"v2") && Notify(false,L"v3",L"v2") && !Notify(true,L"",L""));
@@ -55,8 +70,13 @@ int main() {
     auto& page=routes[Base+L"/releases?per_page=8&page=1"]=Json::Array();
     auto draft=beta; draft[L"draft"]=Json(true);
     page.array={draft,stable,beta};
+    const auto previewAsset=Base+L"/releases/assets/2";
+    auto offline=routes.extract(previewAsset);
     const auto recommendation=Check(get,L"1.5.0",true,false);
     TEST(recommendation.tag==L"v1.5.3" && recommendation.important);
+    TEST(rejected([&]{Check(get,L"1.5.2",true,false);}));
+    TEST(Check(get,L"1.6.0",true,false).tag.empty());
+    routes.insert(std::move(offline));
     TEST(Check(get,L"1.5.2",false,true).tag.empty());
     TEST(Check(get,L"1.5.2",false,false).tag==L"v1.5.3");
     TEST(Check(get,L"1.6.0-beta.2",true,false).tag==L"v1.6.0-beta.10");

@@ -107,21 +107,17 @@ int CheckInstalled() {
     const auto payload=automation::ParseJson(automation::ReadBytes(file));
     Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
         payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
-    const auto& config=payload.At(L"input").At(L"config");
-    const auto& channel=config.At(L"channel").String(12);
-    const auto& hours=config.At(L"hours").String(3);
-    Require(channel==L"important" || channel==L"stable" || channel==L"preview");
-    Require(hours==L"0" || hours==L"6" || hours==L"12" || hours==L"24" || hours==L"72" || hours==L"168");
+    const auto schedule=ParseSchedule(payload.At(L"input").At(L"config"));
     const auto now=Now();
-    if (!Due(now,ReadTime(L"Last"),ReadTime(L"Retry"),static_cast<unsigned>(std::stoul(hours)))) return 0;
+    if (!Due(now,ReadTime(schedule.last),ReadTime(L"Retry"),schedule.hours)) return 0;
     const auto version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
     Require(!version.empty());
     try {
         const auto until=Time(Read(L"Rate"),L"until");
         if (until>now && until-now<=86400) { SetTime(L"Retry",until); return 0; }
         api::Transport get(4500);
-        const auto choice=Check(get,version,channel==L"preview",channel==L"important");
-        SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
+        const auto choice=Check(get,version,schedule.preview,schedule.important);
+        SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
         const auto delivered=L"Delivered."+choice.tag;
         if (Notify(choice.important,choice.tag,ReadTime(delivered.c_str())?choice.tag:L"")) {
             bool shown=false;

@@ -117,9 +117,17 @@ struct TestChainLock {
 #include "../src/UpdateSchedule.h"
 namespace updates {
 static bool approved=false,notDue=false;
-static ULONGLONG FakeTime(PCWSTR key) { return notDue && !wcscmp(key,L"Last")?Now():0; }
+static ULONGLONG FakeTime(PCWSTR key) { return notDue && !wcscmp(key,L"Last.Important")?Now():0; }
 static bool TestPinned(const std::wstring&,automation::Handle&) { return approved; }
 }
+namespace chain {
+static unsigned deploymentReads=0;
+static automation::Json CountDeployment(const std::wstring& root) {
+    ++deploymentReads;
+    return DeploymentInfo(root);
+}
+}
+#define DeploymentInfo CountDeployment
 #define ReadTime FakeTime
 #define Pinned TestPinned
 #define UserLock TestChainLock
@@ -135,6 +143,7 @@ static bool TestPinned(const std::wstring&,automation::Handle&) { return approve
 #include "../src/CompanionRunner.cpp"
 #undef GetTokenInformation
 #undef UserLock
+#undef DeploymentInfo
 #undef ReadTime
 #undef Pinned
 #undef SHGetKnownFolderPath
@@ -733,20 +742,28 @@ int wmain(int argc, wchar_t** argv) {
             checker.document[L"readiness"][L"timeoutMs"]=Json::Number(6500);
             checker.document[L"config"][L"mode"]=Json(L"checker");
             checker.document[L"config"][L"hours"]=Json(L"24");
+            checker.document[L"config"][L"channel"]=Json(L"important");
             checker.document[L"config"][L"until"]=Json(Join(checker.root,L"legacy-started.json"));
             checker.Save(); checker.Register();
             checker.document[L"schemaVersion"]=Json::Number(2);
             checker.document[L"priority"]=Json(L"low");
             checker.Save();
             updates::notDue=true;
+            const auto reads=chain::deploymentReads;
             const auto idle=checker.Run();
+            REQUIRE(chain::deploymentReads==reads);
             REQUIRE(Last(idle).At(L"status").String()==L"completed" && Last(idle).At(L"attempts").Integer(0,3)==0);
-            updates::notDue=false;
+            checker.document[L"config"][L"channel"]=Json(L"stable");
+            checker.Save();
+            // The new channel must go through pinning even when the old one is current.
             REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
+            REQUIRE(chain::deploymentReads==reads);
+            updates::notDue=false;
             REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
             updates::approved=true;
             releaseChecker=Join(checker.root,L"legacy-started.json");
             const auto result=checker.Run();
+            REQUIRE(chain::deploymentReads==reads+1);
             releaseChecker.clear();
             updates::approved=false;
             REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==2);
