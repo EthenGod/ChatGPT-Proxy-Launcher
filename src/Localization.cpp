@@ -7,6 +7,8 @@
 #include "Localization.h"
 #ifdef CHATGPT_NOTICE_ONLY
 #include "../work/NoticeLocalizationData.h"
+#elif defined(CHATGPT_UPDATE_ONLY)
+#include "../work/UpdateLocalizationData.h"
 #elif defined(CHATGPT_LAUNCHER_ONLY)
 #include "../work/LauncherLocalizationData.h"
 #else

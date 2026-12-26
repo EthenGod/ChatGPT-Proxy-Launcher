@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/UpdateRuntime.h"
 #include <cstdio>
+#include <chrono>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
@@ -34,7 +35,8 @@ int Resources(PCWSTR setupPath,PCWSTR launcherPath,PCWSTR helperPath,PCWSTR poli
 
 int wmain(int argc,wchar_t** argv) {
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
-    TEST(argc==1);
+    const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
+    TEST(benchmark || argc==1);
     using namespace updates;
     using automation::ParseJson;
     using automation::WriteJson;
@@ -128,9 +130,52 @@ int wmain(int argc,wchar_t** argv) {
     TEST(Check(get,L"1.6.0",true,false).tag.empty());
     auto& branch=routes[Base+L"/branches/refactor%2Fui"]=Json::Object();
     branch[L"name"]=Json(L"refactor/ui"); branch[L"commit"]=Json::Object(); branch[L"commit"][L"sha"]=Json(tip);
-    routes[Base+L"/compare/v1.6.0-beta.10..."+tip+L"?per_page=1"]=ParseJson(R"({"status":"diverged"})");
-    routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1"]=ParseJson(R"({"status":"ahead"})");
+    routes[Base+L"/compare/v1.6.0-beta.10..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"diverged"})");
+    routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"ahead"})");
     TEST(Check(get,L"1.5.2",true,false,L"refactor/ui").tag==L"v1.5.3");
+    // One older page entry per possible comparison. Keep the winner last in the input.
+    page.array.clear();
+    for (int i=1;i<=7;++i) {
+        auto past=release(L"v1.4."+std::to_wstring(i),false,10+i,L"normal",L"");
+        past[L"published_at"]=Json(L"2026-09-01T01:02:03Z");
+        routes[Base+L"/compare/"+past.At(L"tag_name").String()+L"..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"ahead"})");
+        page.array.emplace_back(std::move(past));
+    }
+    page.array.emplace_back(stable);
+    std::atomic<unsigned> requests{0};
+    auto delayed=[&](const std::wstring& path,api::Format format) {
+        ++requests;
+        if (benchmark) Sleep(10);
+        return get(path,format);
+    };
+    if (benchmark) {
+        for (const bool filter : {false,true}) {
+            for (int round=0;round<5;++round) {
+                requests=0;
+                const auto start=std::chrono::steady_clock::now();
+                const auto result=Check(delayed,L"1.5.2",false,false,filter?L"refactor/ui":L"");
+                const std::chrono::duration<double,std::milli> elapsed=std::chrono::steady_clock::now()-start;
+                TEST(result.tag==L"v1.5.3");
+                printf("UPDATE branch=%d reads=%u ms=%.2f\n",filter,requests.load(),elapsed.count());
+            }
+        }
+        return 0;
+    }
+    TEST(Check(delayed,L"1.5.2",false,false,L"refactor/ui").tag==L"v1.5.3" && requests==6);
+    // An invalid branch answer or a page without a stable release cannot confirm "up to date".
+    auto& comparison=routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"];
+    comparison[L"status"]=Json(L"unknown");
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"status"]=Json(L"identical");
+    page.array[7]=beta;
+    for (size_t i=0;i<7;++i) page.array[i]=draft;
+    auto& next=routes[Base+L"/releases?per_page=8&page=2"]=Json::Array();
+    TEST(rejected([&]{Check(get,L"1.5.2",true,false);}));
+    next.array={stable};
+    TEST(Check(get,L"1.5.2",true,false).tag==L"v1.6.0-beta.10");
+    TEST(Check(get,L"1.5.2",true,false,L"refactor/ui").tag==L"v1.5.3");
+    next.array[0][L"published_at"]=Json(L"2026-11-01T01:02:03Z");
+    TEST(Check(get,L"1.5.2",true,false).tag==L"v1.5.3");
     auto check=[&] { return Check(get,L"1.4.2",false,false); };
     latest[L"immutable"]=Json(false);
     TEST(rejected(check));

@@ -57,10 +57,30 @@ const std::wstring& Json::String(size_t maximum) const {
     return text;
 }
 bool Json::Bool() const { if (type != Type::Boolean) throw Invalid("expected-boolean"); return boolean; }
+// A validated JSON integer has no leading zeroes. Any 19 decimal digits fit in
+// uint64_t, so check the signed range once, including the asymmetric lower limit.
+static long long BoundedInteger(std::wstring_view digits, bool negative, long long minimum, long long maximum) {
+    if (digits.empty() || digits.size() > 19) throw Invalid("integer-out-of-range");
+    unsigned long long magnitude = 0;
+    for (const auto c : digits) {
+        const unsigned digit = c - L'0';
+        if (digit > 9) throw Invalid("integer-out-of-range");
+        magnitude = magnitude * 10 + digit;
+    }
+    constexpr auto lowest = std::numeric_limits<long long>::min();
+    constexpr auto sign = 1ull << 63;
+    if (magnitude > sign || (magnitude == sign && !negative)) throw Invalid("integer-out-of-range");
+    const auto value = magnitude == sign ? lowest :
+        negative ? -static_cast<long long>(magnitude) : static_cast<long long>(magnitude);
+    if (value < minimum || value > maximum) throw Invalid("integer-out-of-range");
+    return value;
+}
 long long Json::Integer(long long minimum, long long maximum) const {
     if (type != Type::Number) throw Invalid("expected-integer");
     // Work in decimal, not floating point: 1.00000000000000001 must not become version 1.
     const bool negative = !text.empty() && text[0] == L'-';
+    if (text.find_first_of(L".eE") == text.npos)
+        return BoundedInteger(std::wstring_view(text).substr(negative ? 1 : 0), negative, minimum, maximum);
     const auto exponentAt = text.find_first_of(L"eE");
     auto digits = text.substr(negative ? 1 : 0, exponentAt == text.npos ? text.npos : exponentAt - (negative ? 1 : 0));
     const auto dot = digits.find(L'.');
@@ -75,18 +95,9 @@ long long Json::Integer(long long minimum, long long maximum) const {
         scale += _wtoi(exponent.c_str());
     }
     while (scale < 0 && digits.back() == L'0') { digits.pop_back(); ++scale; }
-    if (scale < 0 || scale > 19 || digits.size() + scale > 19 || (negative && minimum >= 0) || (!negative && maximum < 0)) throw Invalid("integer-out-of-range");
+    if (scale < 0 || scale > 19 || digits.size() + scale > 19) throw Invalid("integer-out-of-range");
     digits.append(static_cast<size_t>(scale), L'0');
-    const unsigned long long limit = negative ? static_cast<unsigned long long>(-(minimum + 1)) + 1 : static_cast<unsigned long long>(maximum);
-    unsigned long long value = 0;
-    for (const auto c : digits) {
-        const unsigned digit = c - L'0';
-        if (value > limit / 10 || (value == limit / 10 && digit > limit % 10)) throw Invalid("integer-out-of-range");
-        value = value * 10 + digit;
-    }
-    const long long result = negative ? value == (1ull << 63) ? std::numeric_limits<long long>::min() : -static_cast<long long>(value) : static_cast<long long>(value);
-    if (result < minimum || result > maximum) throw Invalid("integer-out-of-range");
-    return result;
+    return BoundedInteger(digits, negative, minimum, maximum);
 }
 void Json::Fields(std::initializer_list<const wchar_t*> allowed) const {
     if (type != Type::Object) throw Invalid("expected-object");

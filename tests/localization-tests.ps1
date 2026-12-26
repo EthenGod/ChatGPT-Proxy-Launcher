@@ -56,6 +56,9 @@ if (!$launcherFrench.Contains('L"Fermer"') -or !$launcherFrench.Contains($chines
     throw 'Launcher community translation or Chinese fallback missing'
 }
 
+$update = [IO.File]::ReadAllText((Join-Path $fixture 'work\UpdateLocalizationData.h'))
+$updateKeys = @([regex]::Matches($update, '(?m)^    "([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+if (($updateKeys -join ',') -cne 'ui.update.available,ui.update.important') { throw 'Unexpected updater keys or lookup order' }
 $notice = [IO.File]::ReadAllText((Join-Path $fixture 'work\NoticeLocalizationData.h'))
 if (!$notice.Contains($chinese.strings.'notice.timeout') -or !$notice.Contains('L"Fermer"') -or $notice.Contains('setup.option.startup') -or $header.Contains('"notice.timeout"')) {
     throw 'Notice catalog must be independent and preserve the Chinese fallback'

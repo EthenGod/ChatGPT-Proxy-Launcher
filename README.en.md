@@ -110,7 +110,7 @@ If your setup tool includes ChatRoute, open **Proxy → Add ChatRoute**. Check t
 
 1. Open the setup tool and expand **Advanced settings**. **Companion programs** lists entries in the startup folder and registered extensions. Click an entry for its name, path, arguments and developer information. Click Refresh after adding, replacing or removing files.
    - **Unadapted** covers ordinary entries and programs without a confirmed manifest.
-   - **Protocol v1** means the extension is registered with a valid manifest.
+   - **Adapted** means the extension is registered with a valid manifest.
    - **Verified** covers a specific reviewed build in the [public catalog](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs) or a stable release that meets a trusted project's rules. Later releases of that component qualify without individual review. Open **Verification record** or **View release** in the details to see the evidence.
    - **Source matched** means the files match a release from the program's linked open-source project. This version has not been individually reviewed. Only run programs you trust.
    - **Verification** uses GitHub by default. Switch to a signed directory only if you have independently confirmed the maintainer's repository and public key. You can choose a mirror or a custom server and request a later GitHub check. **Directory match** only means the files match that maintainer's records.

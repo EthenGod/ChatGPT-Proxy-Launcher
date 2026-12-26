@@ -104,6 +104,15 @@ $update=Join-Path $projectRoot 'work/update/ChatGPTLauncherUpdate.exe'
 $policy=Join-Path $projectRoot 'tools/release-level.json'
 & (Join-Path $projectRoot 'work/update-tests.exe') --resources $setup $launcher $update (Hash $policy) (Hash $update)
 Require ($LASTEXITCODE -eq 0) 'Wrong update helper, digest or release policy resource'
+$toastText=[Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($update))
+foreach ($tag in 'zh-CN','en-US','ja-JP') {
+    $messages=(Get-Content -LiteralPath (Join-Path $projectRoot "locales/$tag.json") -Raw -Encoding UTF8 | ConvertFrom-Json).strings
+    foreach ($key in 'ui.update.available','ui.update.important') {
+        Require ($toastText.Contains($messages.$key)) "Missing updater text $tag $key"
+    }
+    Require (!$toastText.Contains($messages.'setup.option.startup')) "Updater includes unrelated setup catalog $tag"
+}
+Write-Host 'PASS update notification resources: ordinary and important text in three languages'
 foreach($exe in @($setup,$launcher,$notice,$update)) {
     $imports=@(Read-Imports $exe)
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable

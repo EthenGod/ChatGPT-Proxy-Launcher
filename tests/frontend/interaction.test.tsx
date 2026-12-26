@@ -966,7 +966,7 @@ describe('settings prototype behavior', () => {
   })
   it.each([
     ['zh-CN', '依赖未满足', '已适配'],
-    ['en-US', 'Unmet dependency', 'Protocol v1'],
+    ['en-US', 'Unmet dependency', 'Adapted'],
     ['ja-JP', '依存条件を満たせません', '規格対応'],
   ])(
     'shows adaptation and an unmet dependency in the %s program list and details', async (language, label, badge) => {
