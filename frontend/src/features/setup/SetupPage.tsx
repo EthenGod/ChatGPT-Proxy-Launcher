@@ -90,15 +90,15 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   // A focus refresh can finish while the user is reading a verified program's details.
   const checkInspectedProgram = useCallback((entries: ListedProgram[]) => {
     setInspectedProgram(previous => {
-      if (!previous?.verification && !previous?.candidate) return previous
+      if (!previous || (!previous.revision?.startsWith('reg:') && !previous.verification && !previous.candidate)) return previous
       const row = entries.find(entry => entry.id === previous.id)
-      if (previous.candidate) {
-        if (!row || row.candidate !== previous.candidate || row.status !== previous.status) return null
-        return { ...previous, verification: row.verification, sourceProof: row.sourceProof }
-      }
-      return row && row.verification === previous.verification && row.revision === previous.revision &&
-        row.path === previous.path && row.status === previous.status && row.display?.version === previous.display?.version
-        ? previous : null
+      if (!row || row.revision !== previous.revision || row.status !== previous.status) return null
+      // Saving can move a managed package to a new directory. Accept the freshly
+      // checked row only for the exact revision returned by that save.
+      if (previous.candidate && row.candidate !== previous.candidate) return null
+      if (previous.verification && !previous.candidate && (row.verification !== previous.verification ||
+        row.path !== previous.path || row.display?.version !== previous.display?.version)) return null
+      return row
     })
   }, [])
   const [result, setResult] = useState<SaveResult | null>(null)
@@ -449,6 +449,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       if (!currentPage()) return
       setResult(saved); setError(null)
       if (saved.commit === 'saved') {
+        setProgramRevision(value => value + 1)
         setMcpDraft(undefined)
         try {
           const state = await service.load()
@@ -463,7 +464,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           const committed = saved.options ?? submitted
           setOptions(committed)
           setSnapshot(current => current && { ...current, mcp: mcpChange ? { ...mcpChange, revision: '' } : current.mcp, options: committed, deployed: true, hasSettings: true,
-            validArguments: true, notice: '', deployedVersion: '' })
+            validArguments: true, notice: '', deployedVersion: '', versionOrder: undefined })
           reportFailure('ui.save.refreshfailed', cause)
         }
         if (saved.tasks.length || saved.warnings?.length) {

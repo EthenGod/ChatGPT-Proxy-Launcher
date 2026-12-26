@@ -24,7 +24,9 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const [message, setMessage] = useState<MessageKey>()
   const savedRevision = useRef('')
   useEffect(() => {
-    if (!revision || !service.readProgramSettings || savedRevision.current === revision) return
+    if (!revision || !service.readProgramSettings) return
+    if (savedRevision.current === revision) { savedRevision.current = ''; return }
+    savedRevision.current = ''
     let closed = false
     setForm(undefined)
     setMessage(undefined)
@@ -41,7 +43,12 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const fields = visibleFields(form, values)
   const invalid = fields.find(f => f.type === 'number' && (!/^-?\d+$/.test(String(values[f.key])) ||
     Number(values[f.key]) < f.min! || Number(values[f.key]) > f.max!))
-  const changed = form.fields.some(({ key }) => JSON.stringify(values[key]) !== JSON.stringify(form.values[key]))
+  const changed = fields.some(({ key, type }) => {
+    const current = values[key], saved = form.values[key]
+    if (type === 'number') return Number(current) !== saved
+    return Array.isArray(current) && Array.isArray(saved)
+      ? current.length !== saved.length || current.some(item => !saved.includes(item)) : current !== saved
+  })
   const canRestart = !form.upgrade && status === 'adapted' && form.fields.some(f => f.apply === 'restart')
   const update = (key: string, value: FieldValue) => {
     setMessage(undefined)

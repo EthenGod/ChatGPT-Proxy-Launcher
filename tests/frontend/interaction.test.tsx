@@ -1152,7 +1152,12 @@ describe('settings prototype behavior', () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
       readProgramSettings: vi.fn().mockResolvedValue({ fields, values, manifest: 'revision' }),
       chooseSettingFile: vi.fn().mockResolvedValue('C:\\new.log'),
-      writeProgramSettings: vi.fn().mockResolvedValue({ state: 'unconfirmed', revision: 'reg:' + '1'.repeat(64) }),
+      writeProgramSettings: vi.fn(),
+    })
+    const item = service.programs.find(p => p.id === 'example.session-tools')!
+    service.writeProgramSettings.mockImplementation(async () => {
+      item.revision = 'reg:' + '1'.repeat(64)
+      return { state: 'unconfirmed', revision: item.revision }
     })
     const { user } = mount(service, true)
     const row = (await screen.findByText('Session Tools')).closest('li')!
@@ -1164,13 +1169,17 @@ describe('settings prototype behavior', () => {
     const save = dialog.getByRole('button', { name: '保存并重启此程序' })
     fireEvent.change(port, { target: { value: '65536' } })
     expect(save).toBeDisabled()
-    fireEvent.change(port, { target: { value: '8090' } })
+    fireEvent.change(port, { target: { value: '1080' } })
+    const normalSave = dialog.getByRole('button', { name: '保存更改' })
+    expect(normalSave).toBeDisabled()
     expect(dialog.queryByLabelText('输出文件')).toBeNull()
     const enable = dialog.getByRole('switch', { name: '记录运行状态' })
     await user.click(enable)
     await user.click(dialog.getByRole('button', { name: '浏览…' }))
     expect(dialog.getByLabelText('输出文件')).toHaveValue('C:\\new.log')
     await user.click(enable)
+    expect(normalSave).toBeDisabled()
+    fireEvent.change(port, { target: { value: '8090' } })
     await user.click(dialog.getByRole('switch', { name: '会议转发' }))
     await user.click(save)
     expect(service.writeProgramSettings).toHaveBeenCalledWith('example.session-tools', expect.any(String), 'revision',
@@ -1179,6 +1188,35 @@ describe('settings prototype behavior', () => {
     expect(service.writeProgramSettings).toHaveBeenLastCalledWith('example.session-tools', 'reg:' + '1'.repeat(64),
       'revision', values, false)
     expect(service.calls.save).toBe(0)
+  })
+  it('rechecks the saved revision in details and rejects changes from another writer', async () => {
+    const source = new MockSetupService('normal', 0)
+    await source.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const item = source.programs.find(p => p.name === 'ChatRoute')!
+    const service = Object.assign(source, {
+      readProgramSettings: vi.fn().mockResolvedValue({
+        fields: [{ key: 'rtc', type: 'switch', label: 'WebRTC', apply: 'restart' }],
+        values: { rtc: false }, manifest: 'original',
+      }),
+      writeProgramSettings: vi.fn(async () => {
+        item.revision = 'reg:' + '2'.repeat(64)
+        item.arguments = '--saved'
+        return { state: 'pending' as const, revision: item.revision }
+      }),
+    })
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    await user.click(await dialog.findByRole('switch', { name: 'WebRTC' }))
+    await user.click(dialog.getByRole('button', { name: '保存更改' }))
+    await dialog.findByText('--saved')
+    expect(dialog.getByText('已验证')).toBeVisible()
+    expect(service.readProgramSettings).toHaveBeenCalledTimes(1)
+    item.revision = 'reg:' + '3'.repeat(64)
+    fireEvent.focus(window)
+    await dialog.findByText('程序信息已变更。请核对列表后重试。')
+    expect(dialog.queryByRole('button', { name: '保存并重启此程序' })).toBeNull()
   })
   it('shows a separate asynchronous release match and withdraws it on refresh', async () => {
     const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
