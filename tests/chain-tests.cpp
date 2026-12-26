@@ -665,11 +665,14 @@ int wmain(int argc, wchar_t** argv) {
             entry[L"path"]=Json(L"Addon.exe");
             REQUIRE(read().directory==form.package);
             form.Save();
-            Json snapshot;
-            const auto saved = chain::ReadManifest(form.manifest, overrides, nullptr, &snapshot);
-            REQUIRE(automation::WriteJson(snapshot)==automation::WriteJson(doc));
-            REQUIRE(!snapshot.At(L"config").Has(L"port") && saved.config.Has(L"port"));
-            REQUIRE(automation::WriteJson(saved.config)==automation::WriteJson(chain::ReadManifest(form.manifest).config));
+            {
+                chain::ManifestSnapshot snapshot;
+                const auto saved = chain::ReadManifest(form.manifest, overrides, nullptr, &snapshot);
+                REQUIRE(automation::WriteJson(snapshot.document)==automation::WriteJson(doc));
+                REQUIRE(snapshot.bytes==automation::ReadBytes(form.manifest));
+                REQUIRE(!snapshot.document.At(L"config").Has(L"port") && saved.config.Has(L"port"));
+                REQUIRE(automation::WriteJson(saved.config)==automation::WriteJson(chain::ReadManifest(form.manifest).config));
+            }
 
             auto& fields = doc[L"settings"].array;
             auto& choices = fields[3][L"choices"].array;

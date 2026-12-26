@@ -143,9 +143,10 @@ inline bool TrustedProject(const Rules& projects, const Json& source) {
 
 // Never demote a pinned version to a less restrictive online check, even if the local digest failed.
 inline std::wstring Candidate(const Catalog& fixed, const Json& rule, const chain::Entry& entry,
-    const Json& record, Json manifest, const Json& display, std::string_view labels,
+    const Json& record, chain::ManifestSnapshot& snapshot, const Json& display, std::string_view labels,
     const Rules& projects = EmbeddedProjects()) {
     try {
+        auto& manifest = snapshot.document;
         const auto pinned = fixed.programs.find(entry.id);
         if (fixed.url.empty()) return {};
         if (pinned == fixed.programs.end() || pinned->second.empty()) {
@@ -166,11 +167,21 @@ inline std::wstring Candidate(const Catalog& fixed, const Json& rule, const chai
             entry.manifestPath != Join(automation::ParentPath(entry.manifestPath), L"companion.json") ||
             display.At(L"developer").String() != rule.At(L"developer").String() ||
             display.At(L"projectUrl").String() != L"https://github.com/" + rule.At(L"repository").String()) return {};
-        const auto original = automation::WriteJson(manifest);
+        // The parsed tree belongs to this pass. Normalize it in place, leaving the locked bytes
+        // and the actual entry untouched. The release digest still needs the real version.
         if (entry.id == chatroute::Id) NormalizeRoute(manifest);
-        manifest[L"version"] = Json(minimum);
-        if (Sha256(automation::WriteJson(manifest)) != rule.At(L"launchPolicySha256").String()) return {};
-        return Sha256(automation::WriteJson(record) + original + std::string(labels));
+        Json version(minimum);
+        auto& actual = manifest[L"version"];
+        actual.Swap(version);
+        const auto policy = Sha256(automation::WriteJson(manifest));
+        actual.Swap(version);
+        if (policy != rule.At(L"launchPolicySha256").String()) return {};
+        auto bytes = automation::WriteJson(record);
+        bytes.reserve(bytes.size() + snapshot.bytes.size() + 1 + labels.size());
+        bytes += snapshot.bytes;
+        bytes += '\0';
+        bytes += labels;
+        return Sha256(bytes);
     } catch (const automation::Invalid&) { return {}; }
 }
 } // namespace setup::programs::github

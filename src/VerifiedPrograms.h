@@ -112,16 +112,19 @@ inline const Catalog& EmbeddedCatalog() {
 
 // Keep every matched file open until the last digest has been checked.
 // A locked file or offline placeholder must not turn verification into a download.
-inline DWORD LockForVerification(const std::wstring& file, const std::wstring& base, automation::Handle& locked) {
-    automation::CheckPathUnderRoot(file, base);
-    locked.Reset(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+inline DWORD VerificationSize(const automation::Handle& locked) {
     BY_HANDLE_FILE_INFORMATION info{};
     constexpr DWORD reject = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
         FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
     if (!locked || !GetFileInformationByHandle(locked.value, &info) || (info.dwFileAttributes & reject) ||
         info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow > 8 * 1024 * 1024) return 0;
     return info.nFileSizeLow;
+}
+inline DWORD LockForVerification(const std::wstring& file, const std::wstring& base, automation::Handle& locked) {
+    automation::CheckPathUnderRoot(file, base);
+    locked.Reset(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    return VerificationSize(locked);
 }
 inline bool MatchesFile(const std::wstring& file, const std::wstring& base,
     const std::wstring& digest, automation::Handle& locked, DWORD expectedSize = 0) {
@@ -166,22 +169,31 @@ inline void NormalizeRoute(Json& manifest) {
 
 // Fixed builds and manifest releases use canonical JSON. Individual assets must match byte for byte.
 inline bool MatchesBuild(const Json& item, const chain::Entry& entry, const Json& overrides,
-    Json manifest, std::string_view display, const std::wstring& isolatedRoot,
-    const std::map<std::wstring, DWORD>* sizes = nullptr, std::string_view raw = {},
+    chain::ManifestSnapshot& snapshot, const chain::display::Snapshot& labelsFile, const std::wstring& isolatedRoot,
+    const std::map<std::wstring, DWORD>* sizes = nullptr,
     const Json* liveSource = nullptr, const SettingsGrants& grants = EmbeddedGrants()) {
     try {
-        if (entry.kind != companions::Kind::Exe || display.empty() || entry.id != item.At(L"id").String() ||
+        auto& manifest = snapshot.document;
+        const auto& raw = snapshot.bytes;
+        const auto& display = labelsFile.bytes;
+        // The exact handles used for parsing remain locked until all package digests match.
+        if (raw.empty() || display.empty() || VerificationSize(snapshot.file) != raw.size() ||
+            VerificationSize(labelsFile.file) != display.size() ||
+            (snapshot.registration && !VerificationSize(snapshot.registration))) return false;
+        if (entry.kind != companions::Kind::Exe || entry.id != item.At(L"id").String() ||
             entry.version != item.At(L"version").String() || entry.name != item.At(L"name").String() ||
             manifest.At(L"entry").At(L"path").String() != item.At(L"entry").String()) return false;
         if (!AllowedSettings(overrides, liveSource ? *liveSource : item, liveSource != nullptr, grants)) return false;
-        if (entry.id == chatroute::Id) NormalizeRoute(manifest);
         const auto& definition = item.At(L"manifestSha256").String(64);
         const auto& labels = item.At(L"displaySha256").String(64);
         if (!Hex(definition, 64) || !Hex(labels, 64) || Sha256(display) != labels) return false;
         if (sizes) {
-            if (raw.empty() || raw.size() != sizes->at(L"companion.json") ||
+            if (raw.size() != sizes->at(L"companion.json") ||
                 display.size() != sizes->at(L"companion.ui.json") || Sha256(raw) != definition) return false;
-        } else if (Sha256(automation::WriteJson(manifest)) != definition) return false;
+        } else {
+            if (entry.id == chatroute::Id) NormalizeRoute(manifest);
+            if (Sha256(automation::WriteJson(manifest)) != definition) return false;
+        }
         const auto base = automation::ParentPath(entry.manifestPath);
         if (!isolatedRoot.empty()) automation::CheckPathUnderRoot(entry.manifestPath, isolatedRoot);
         const auto& files = item.At(L"files");

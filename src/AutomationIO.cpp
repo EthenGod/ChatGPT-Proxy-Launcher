@@ -136,17 +136,28 @@ void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
     }
     CheckPlainComponents(std::move(full));
 }
-std::string ReadBytes(const std::wstring& path, size_t maximum) {
+static std::string ReadPlainBytes(const std::wstring& path, Handle& f, size_t maximum, DWORD flags) {
     CheckPlainPath(path);
-    Handle f(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    f.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | flags, nullptr));
     if (!f) throw IoError(GetLastError());
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(f.value, &info)) throw IoError(GetLastError());
     if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) throw Invalid("not-plain-file");
+    if ((flags & FILE_FLAG_OPEN_NO_RECALL) && (info.dwFileAttributes &
+        (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))
+        throw Invalid("offline-file");
     if (info.nFileSizeHigh || info.nFileSizeLow > maximum) throw Invalid("file-too-large");
     std::string out(info.nFileSizeLow, '\0'); DWORD got = 0;
     if (!ReadFile(f.value, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) || got != out.size()) throw IoError(ERROR_READ_FAULT);
     return out;
+}
+std::string ReadBytes(const std::wstring& path, size_t maximum) {
+    Handle file;
+    return ReadPlainBytes(path, file, maximum, 0);
+}
+std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum) {
+    return ReadPlainBytes(path, lock, maximum, FILE_FLAG_OPEN_NO_RECALL);
 }
 void WriteTemporaryBytes(HANDLE file, const std::string& bytes) {
     DWORD written = 0;

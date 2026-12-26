@@ -30,9 +30,22 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         pin[L"launchPolicySha256"]=Json(std::wstring(64,L'a'));
         pin[L"minimumVersion"]=Json(L"1.0.0");
         REQUIRE(AllowedSettings(permitted,pin,true,Grants(active)) && !AllowedSettings(permitted,pin,true,grants));
+        int reads = 0;
+        auto directory = [&](const std::wstring& path, github::Format type) {
+            github::Check(type == github::Format::Catalog && path == github::CatalogPath(L"settings-rules.json"));
+            ++reads;
+            return WriteJson(active);
+        };
+        github::Reads<decltype(directory)> batch(directory);
+        github::Release previous;
+        previous.grants = batch.LiveSettings();
+        REQUIRE(batch.LiveSettings() == previous.grants && reads == 1 && batch.StillAllowed(pin,previous));
         auto duplicate = active.At(L"rules").array.front();
         active[L"rules"].array.push_back(duplicate);
         REQUIRE(rejected([&] { Grants(active); }));
+        batch.NextPhase();
+        REQUIRE(rejected([&] { batch.LiveSettings(); }) && !batch.StillAllowed(pin,previous));
+        REQUIRE(rejected([&] { batch.LiveSettings(); }) && reads == 2);
     }
     const auto embedded = setup::chatroute::Asset(110,false);
     REQUIRE(Sha256(embedded) == SourceSnapshotSha256 && github::ApprovedRules(embedded+" ").empty());
@@ -152,6 +165,12 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     const auto original = automation::ReadBytes(package);
     auto test = [&](std::wstring_view fault, bool assets = false) {
         auto repo = repository, release = latest, data = attachment, rule = source;
+        if (fault == L"upgrade") {
+            auto minimum = ParseJson(original);
+            NormalizeRoute(minimum);
+            rule[L"minimumVersion"] = minimum[L"version"] = Json(L"0.0.1");
+            rule[L"launchPolicySha256"] = Json(Sha256(WriteJson(minimum)));
+        }
         auto& list = release[L"assets"].array;
         auto tag = L"v" + version;
         if (assets) {
@@ -312,15 +331,29 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
             github::SourceChecks group;
             for (const auto& item : programs.entries.array)
                 group.try_emplace(item.At(L"id").String(),item.At(L"candidate").String());
-            const auto rows = VerifySources(root,isolated,catalog,both,trusted,std::move(group),get,save);
-            automation::RemoveUnchangedFile(otherPath,registration);
+            github::Recent cache;
+            const auto rows = VerifySources(root,isolated,catalog,both,trusted,group,get,save,&cache);
             if (rows.array.size() != 2 || requests != 12 || repos != 2 || refs != 2) return false;
             for (const auto& item : rows.array) {
                 const bool isOther = item.At(L"id").String() == otherId;
-                if (item.At(L"verificationKind").String() != (isOther ? L"project" : L"source")) return false;
+                if (item.At(L"verificationKind").String() != (isOther ? L"project" : L"source") ||
+                    item.object.size() != 6 || item.Has(L"display")) return false;
             }
             printf("TRUST same repo, 2 components, distinct grants: %d calls\n",requests.load());
-            return true;
+            // A link always goes online. Returning from the browser must not cost a third batch.
+            requests = 0;
+            const auto link = VerifySource(root,isolated,catalog,both,id,key,get,save,trusted,&cache);
+            if (requests != 10 || !link.At(L"display").Has(L"projectUrl")) return false;
+            requests = 0;
+            auto again = VerifySources(root,isolated,catalog,both,trusted,group,get,save,&cache);
+            if (requests || again.array.size() != 2) return false;
+            revoke = true;
+            if (!rejected([&]{ VerifySource(root,isolated,catalog,both,id,key,get,save,trusted,&cache); })) return false;
+            if (!requests) return false;
+            requests = 0;
+            if (!VerifySources(root,isolated,catalog,both,trusted,group,get,save,&cache).array.empty()) return false;
+            automation::RemoveUnchangedFile(otherPath,registration);
+            return requests > 0;
         }
         const auto row = VerifySource(root,isolated,project ? unpinned : catalog,sources,id,key,get,save,
             project ? sources : github::Rules{});
@@ -330,7 +363,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
             refs == 2 && annotated == (assets ? 0 : 1) && downloads == (assets ? 0 : 1);
     };
     REQUIRE(test(L"bench") && test(L"warm") && test(L"shared"));
-    REQUIRE(test(L"prior"));
+    REQUIRE(test(L"prior") && test(L"upgrade"));
     REQUIRE(test(L""));
     const auto previous = history;
     REQUIRE(test(L"project") && github::Advances(previous,history));
@@ -358,7 +391,8 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         auto revised = group();
         token = cache.Begin(revised,rules,rules,false,30);
         REQUIRE(!revised.at(id).cached);
-        cache.Invalidate();
+        auto link = group();
+        cache.Begin(link,rules,{},true,31);
         REQUIRE(!cache.Finish(token,std::move(warm)));
     }
     REQUIRE(rejected([&] { test(L"project-revoked"); }));

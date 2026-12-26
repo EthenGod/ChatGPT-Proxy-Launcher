@@ -17,15 +17,14 @@ inline std::wstring Hash(const Json& doc) {
 }
 struct Release {
     Json source;
-    SettingsGrants grants;
+    std::shared_ptr<const SettingsGrants> grants;
     Json build = Json::Object();
     Json history = Json::Object();
     std::map<std::wstring, DWORD> sizes;
     std::wstring url;
     std::wstring reference;
     bool project = false;
-    // A classification change invalidates links but must not reset the rollback history.
-    std::wstring Proof() const { return project ? Sha256("project:" + automation::WriteJson(history)) : Hash(history); }
+    std::wstring proof;
 };
 inline void Repository(const Json& repo, const std::wstring& name, long long id, long long owner) {
     Check(repo.At(L"full_name").String() == name && Id(repo.At(L"id")) == id &&
@@ -156,9 +155,11 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool pr
     const auto& name = rule.At(L"repository").String();
     const auto base = L"/repos/" + name;
     auto metadata = [&](const std::wstring& path) { return Document(get(path, Format::Metadata), MaxMetadata); };
-    Repository(metadata(base), name, Id(rule.At(L"repositoryId")), Id(rule.At(L"ownerId")));
     const auto& release = rule.At(L"release");
     const bool manifest = release.At(L"method").String() == L"manifest";
+    // Only prefetch public metadata for the reviewed repository. No asset until its identity matches.
+    if (manifest) get.Prefetch(base + L"/releases/latest");
+    Repository(metadata(base), name, Id(rule.At(L"repositoryId")), Id(rule.At(L"ownerId")));
     Release result;
     result.project = project;
     auto& build = result.build;
@@ -167,6 +168,7 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool pr
         identity = FindManifest(metadata, get, base, rule, version, build);
     } else {
         const auto expected = Expand(release.At(L"tagTemplate").String(), version, true);
+        get.Prefetch(base + L"/git/ref/tags/" + expected);
         identity = Identify(metadata(base + L"/releases/tags/" + expected), base);
         Check(identity.At(L"tag").String() == expected);
         build[L"files"] = Json::Object();
@@ -194,9 +196,15 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool pr
     history[L"component"] = Json(Hash(build));
     history[L"identity"] = Json(Hash(identity));
     history[L"rule"] = Json(Hash(rule));
+    // A classification change invalidates links but must not reset the rollback history.
+    result.proof = project ? Sha256("project:" + automation::WriteJson(history)) : Hash(history);
+    Check(Hex(result.proof,64));
     return result;
 }
 
+inline std::wstring CatalogPath(const wchar_t* file) {
+    return std::wstring(L"/repos/EthenGod/ChatGPT-Launcher-Verified-Programs/contents/") + file + L"?ref=main";
+}
 // A separate read phase prevents same-batch reuse from satisfying both sides of a race check.
 template<class Get>
 void Confirm(Release& result, const Json& rule, Get& get, bool customSettings) {
@@ -210,42 +218,30 @@ void Confirm(Release& result, const Json& rule, Get& get, bool customSettings) {
     const std::wstring directory = L"EthenGod/ChatGPT-Launcher-Verified-Programs";
     const auto dirBase = L"/repos/" + directory;
     Repository(metadata(dirBase), directory, 1506028113, 168217836);
-    auto active = [&](const wchar_t* file) {
-        const auto live = LoadRules(Document(get(dirBase + L"/contents/" + file + L"?ref=main", Format::Catalog)));
-        Check(TrustedProject(live, rule));
-    };
-    active(L"github-sources.json");
-    if (result.project) active(L"trusted-projects.json");
-    if (customSettings) {
-        result.source = rule;
-        result.grants = Grants(Document(get(dirBase + L"/contents/settings-rules.json?ref=main", Format::Catalog)));
-    }
     auto again = Identify(metadata(endpoint), base);
     again[L"commit"] = history.At(L"commit");
     Check(Hash(again) == history.At(L"identity").String());
     const auto current = TagRef(metadata, base, history.At(L"tag").String());
     Check(Hash(current.At(L"object")) == result.reference);
+    // Recheck ownership and the live directory in parallel, after inspecting the pinned release.
+    get.Prefetch(base);
+    if (result.project) get.Prefetch(CatalogPath(L"trusted-projects.json"), Format::Catalog);
+    else if (customSettings) get.Prefetch(CatalogPath(L"settings-rules.json"), Format::Catalog);
+    Check(TrustedProject(get.LiveRules(false),rule));
+    if (result.project) Check(TrustedProject(get.LiveRules(true),rule));
+    if (customSettings) {
+        result.source = rule;
+        result.grants = get.LiveSettings();
+    }
     Repository(metadata(base), name, Id(rule.At(L"repositoryId")), Id(rule.At(L"ownerId")));
 }
 
 inline bool MatchesLocal(const Release& release, const chain::Entry& entry, const Json& overrides,
-    const Json& manifest, std::string_view display, const std::wstring& isolatedRoot) {
-    const auto base = automation::ParentPath(entry.manifestPath);
-    if (!isolatedRoot.empty()) automation::CheckPathUnderRoot(entry.manifestPath, isolatedRoot);
-    // Keep both metadata handles locked throughout the binary checks. Compare with the parsed row.
-    automation::Handle definition, labels;
-    const auto size = LockForVerification(entry.manifestPath,base,definition);
-    if (!size || size > automation::contract::JsonBytes ||
-        LockForVerification(Join(base,L"companion.ui.json"),base,labels) != display.size() || display.empty()) return false;
-    automation::CheckFileContents(labels.value,display);
-    std::string raw(size,'\0');
-    DWORD got = 0;
-    if (!ReadFile(definition.value,raw.data(),size,&got,nullptr) || got != size ||
-        automation::WriteJson(automation::ParseJson(raw)) != automation::WriteJson(manifest)) return false;
+    chain::ManifestSnapshot& manifest, const chain::display::Snapshot& display, const std::wstring& isolatedRoot) {
     const bool custom = overrides.Has(L"settings");
     if (custom && (release.source.type != Json::Type::Object ||
-        !AllowedSettings(overrides, release.source, true, release.grants))) return false;
+        !release.grants || !AllowedSettings(overrides, release.source, true, *release.grants))) return false;
     return MatchesBuild(release.build,entry,overrides,manifest,display,isolatedRoot,
-        release.sizes.empty() ? nullptr : &release.sizes,raw,custom ? &release.source : nullptr);
+        release.sizes.empty() ? nullptr : &release.sizes,custom ? &release.source : nullptr);
 }
 } // namespace setup::programs::github

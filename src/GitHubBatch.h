@@ -3,25 +3,30 @@
 #include "GitHubRelease.h"
 #include <future>
 #include <mutex>
+#include <optional>
 
 namespace setup::programs::github {
 // Share reads only within one phase of one batch. A failed request is not retried for every row.
 template<class Get>
 class Reads {
     Get& get;
-    std::map<std::pair<std::wstring, Format>, std::string> documents;
+    using Key = std::pair<std::wstring, Format>;
+    std::map<Key, std::string> documents;
+    std::optional<Rules> sources, projects;
+    std::optional<std::shared_ptr<const SettingsGrants>> settings;
     size_t bytes = 0;
-    std::map<std::wstring,std::future<std::string>> pending;
+    std::map<Key, std::future<std::string>> pending;
 public:
     explicit Reads(Get& reader) : get(reader) {}
     // Only the coordinator touches these maps. Workers own independent HTTP request handles.
     // The futures join before this reader, the transport or any borrowed state can go away.
-    void Prefetch(const std::wstring& path) {
-        if (pending.size() >= 2 || pending.count(path) || documents.count({path,Format::Metadata}) ||
+    void Prefetch(const std::wstring& path, Format type = Format::Metadata) {
+        const Key key{path,type};
+        if (pending.size() >= 2 || pending.count(key) || documents.count(key) ||
             documents.size() + pending.size() >= 48) return;
         try {
-            pending.emplace(path,std::async(std::launch::async,[&reader=get,path] {
-                return reader(path,Format::Metadata);
+            pending.emplace(key,std::async(std::launch::async,[&reader=get,path,type] {
+                return reader(path,type);
             }));
         } catch (const std::system_error&) {} // No worker available. Read synchronously instead.
     }
@@ -29,8 +34,8 @@ public:
         auto [it, first] = documents.try_emplace({path,type});
         if (first) {
             Check(documents.size() <= 48);
-            auto queued = pending.extract(path);
-            auto data = !queued.empty() && type == Format::Metadata ? queued.mapped().get() : get(path,type);
+            auto queued = pending.extract(it->first);
+            auto data = !queued.empty() ? queued.mapped().get() : get(path,type);
             Check(data.size() <= 1024 * 1024 - bytes);
             bytes += data.size();
             it->second = std::move(data);
@@ -38,7 +43,39 @@ public:
         Check(!it->second.empty());
         return it->second;
     }
-    void NextPhase() { pending.clear(); documents.clear(); bytes = 0; }
+    // One parse per directory and phase, even if every component uses the same repository.
+    const Rules& LiveRules(bool project) {
+        auto& rules = project ? projects : sources;
+        if (!rules) {
+            rules.emplace(); // A failed parse also invalidates previous evidence.
+            const auto path = CatalogPath(project ? L"trusted-projects.json" : L"github-sources.json");
+            *rules = LoadRules(Document((*this)(path, Format::Catalog)));
+        }
+        return *rules;
+    }
+    std::shared_ptr<const SettingsGrants> LiveSettings() {
+        if (!settings) {
+            settings.emplace();
+            const auto& data = (*this)(CatalogPath(L"settings-rules.json"), Format::Catalog);
+            *settings = std::make_shared<const SettingsGrants>(Grants(Document(data)));
+        }
+        Check(*settings != nullptr);
+        return *settings;
+    }
+    // A newly observed revocation supersedes cached evidence, including other rows.
+    bool StillAllowed(const Json& rule, const Release& release) const {
+        return (!sources || TrustedProject(*sources,rule)) &&
+            (!release.project || !projects || TrustedProject(*projects,rule)) &&
+            (!release.grants || !settings || (*settings && **settings == *release.grants));
+    }
+    void NextPhase() {
+        pending.clear();
+        documents.clear();
+        sources.reset();
+        projects.reset();
+        settings.reset();
+        bytes = 0;
+    }
 };
 
 inline constexpr ULONGLONG DisplayMs = 300000, ReuseMs = 60000;
@@ -59,19 +96,20 @@ class Recent {
     SourceChecks saved;
     unsigned long long epoch = 0;
 public:
-    void Invalidate() {
-        std::lock_guard guard(mutex);
-        ++epoch;
-        saved.clear();
-    }
     unsigned long long Begin(SourceChecks& batch, const Rules& sources, const Rules& projects, bool fresh, ULONGLONG now) {
         std::lock_guard guard(mutex);
-        if (!fresh) for (auto& [id,item] : batch) {
-            const auto found = saved.find(id);
-            if (found == saved.end()) continue;
-            const auto& old = found->second;
+        // Batch starts can reach the mutex out of order. Expired evidence is never reused.
+        for (auto it = saved.begin(); it != saved.end();) {
+            if (now - it->second.since >= ReuseMs) it = saved.erase(it);
+            else ++it;
+        }
+        // A fresh link check only replaces the clicked program. Never refresh unrelated timestamps.
+        for (auto& [id,item] : batch) {
+            const auto found = saved.extract(id);
+            if (fresh || found.empty()) continue;
+            const auto& old = found.mapped();
             const auto& rule = sources.at(id);
-            if (old.expected == item.expected && now - old.since < ReuseMs &&
+            if (old.expected == item.expected &&
                 old.release->project == TrustedProject(projects, rule) &&
                 old.release->history.At(L"rule").String() == Hash(rule)) {
                 item.release = old.release;
@@ -79,13 +117,22 @@ public:
                 item.cached = true;
             }
         }
-        saved.clear();
         return ++epoch;
+    }
+    template<class Get>
+    void Reconcile(unsigned long long token, const Rules& rules, const Reads<Get>& batch) {
+        std::lock_guard guard(mutex);
+        if (epoch != token) return;
+        for (auto it = saved.begin(); it != saved.end();) {
+            const auto rule = rules.find(it->first);
+            if (rule == rules.end() || !batch.StillAllowed(rule->second, *it->second.release)) it = saved.erase(it);
+            else ++it;
+        }
     }
     bool Finish(unsigned long long token, SourceChecks&& verified) {
         std::lock_guard guard(mutex);
         if (epoch != token) return false;
-        saved = std::move(verified);
+        saved.merge(verified);
         return true;
     }
 };
