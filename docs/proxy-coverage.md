@@ -38,6 +38,8 @@
 | `setup.ps1` 下载配置器和 WebView2 | 下载发生在部署前，使用 PowerShell 自己的网络设置 | 取决于 PowerShell 版本和策略 | 取决于路由，待测 |
 | 启动器本体、端口检测、错误详情、日志、离线校验 | 本地操作，无需访问聊天服务 | 无需设置 | 无需设置 |
 
+**配置器核对附加程序来源**时，如果当前进程的 `HTTPS_PROXY` 是无凭据的本机 HTTP 代理，且 `NO_PROXY` 为空，会用它访问 GitHub。只接受 `127.0.0.1` 或 `[::1]` 加端口。其他情况沿用 WinHTTP 默认设置。代理不可用时不会改走直连。启动器的代理输入框不控制这项检查。
+
 ### 这次测到了什么
 
 - 主窗口和 Codex 有经代理返回数据的连接，包括 `ws.chatgpt.com`、`files.openai.com` 和 `codex-cloud-backend.chatgpt.com`。Skydive 直连 `chatgpt.com` 和 `ab.chatgpt.com` 时超时。开启 TUN 后重开 Skydive，两个目标都收到了返回。

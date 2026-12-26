@@ -20,12 +20,41 @@ struct Internet {
     Internet& operator=(const Internet&) = delete;
     ~Internet() { WinHttpCloseHandle(value); }
 };
+// Only the configurator's source verification opts in. Never guess a proxy or copy credentials.
+inline std::wstring LoopbackProxy(std::wstring_view url, bool hasBypass) {
+    if (hasBypass || url.substr(0,7) != L"http://") return {};
+    url.remove_prefix(7);
+    if (!url.empty() && url.back() == L'/') url.remove_suffix(1);
+    const auto colon = url.rfind(L':');
+    if (colon == url.npos || (url.substr(0,colon) != L"127.0.0.1" && url.substr(0,colon) != L"[::1]")) return {};
+    const auto digits = url.substr(colon+1);
+    if (digits.empty() || digits.size() > 5 || digits.front() == L'0') return {};
+    unsigned port = 0;
+    for (auto c : digits) {
+        if (c < L'0' || c > L'9') return {};
+        port = port*10 + (c-L'0');
+    }
+    return port <= 65535 ? std::wstring(url) : std::wstring{};
+}
+inline std::wstring ProgramProxy() {
+    wchar_t proxy[64]{}, bypass[2]{};
+    const auto size = GetEnvironmentVariableW(L"HTTPS_PROXY",proxy,_countof(proxy));
+    if (!size || size >= _countof(proxy)) return {};
+    return LoopbackProxy({proxy,size},GetEnvironmentVariableW(L"NO_PROXY",bypass,_countof(bypass)) != 0);
+}
+
+enum class Route { System, ProgramSource };
 class Transport {
     inline static std::atomic<ULONGLONG> limitedUntil{};
     ULONGLONG deadline;
     const std::atomic<bool>* cancelled;
-    Internet session{WinHttpOpen(L"ChatGPT-Launcher-Verification/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    static HINTERNET Open(Route route) {
+        const auto proxy = route == Route::ProgramSource ? ProgramProxy() : std::wstring{};
+        return WinHttpOpen(L"ChatGPT-Launcher-Verification/1",
+            proxy.empty() ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+            proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    Internet session;
     Internet api{WinHttpConnect(session.value,L"api.github.com",443,0)};
     void Bound(HINTERNET handle) const {
         const auto now = GetTickCount64();
@@ -85,8 +114,9 @@ class Transport {
         }
     }
 public:
-    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr)
-        : deadline(GetTickCount64()+budget),cancelled(stop) {}
+    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr,Route route=Route::System)
+        : deadline(GetTickCount64()+budget),cancelled(stop),session(Open(route)) {}
+    explicit Transport(Route route) : Transport(12000,nullptr,route) {}
     static ULONGLONG RetryMs() {
         const auto limit=limitedUntil.load(), now=GetTickCount64();
         return limit>now ? limit-now : 0;

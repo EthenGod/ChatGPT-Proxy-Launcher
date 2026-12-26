@@ -41,6 +41,14 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     REQUIRE(rejected([] { github::Document("{\"id\":1,\"id\":2}"); }));
     REQUIRE(rejected([] { github::Document("\xef\xbb\xbf{}"); }));
     REQUIRE(rejected([] { github::Document(std::string(60001,' ')); }));
+    REQUIRE(github::LoopbackProxy(L"http://127.0.0.1:8080",false) == L"127.0.0.1:8080");
+    REQUIRE(github::LoopbackProxy(L"http://[::1]:65535/",false) == L"[::1]:65535");
+    REQUIRE(github::LoopbackProxy(L"http://127.0.0.1:8080",true).empty());
+    for (auto proxy : {L"", L"https://127.0.0.1:8080", L"socks5://127.0.0.1:80", L"http://user@127.0.0.1:80",
+        L"http://127.0.0.1:80@other", L"http://127.0.0.1:0", L"http://127.0.0.1:65536", L"http://[::1]:+1",
+        L"http://127.0.0.1:80/a", L"http://127.0.0.1:80;other:443", L"http://127.0.0.1.example:8080",
+        L"http://192.0.2.1:8080", L"http://localhost:80", L"http://127.0.0.1:01", L"http://[::1]:80?x=1"})
+        REQUIRE(github::LoopbackProxy(proxy,false).empty());
     REQUIRE(github::RedirectPath(L"https://release-assets.githubusercontent.com/file?a=1") == L"/file?a=1");
     for (auto redirect : {L"http://release-assets.githubusercontent.com/x",L"https://evil.com/x",
         L"https://release-assets.githubusercontent.com.evil.com/x", L"https://release-assets.githubusercontent.com@evil.com/x",

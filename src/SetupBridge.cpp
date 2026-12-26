@@ -306,7 +306,7 @@ Json OnlineProofs(const setup::Paths& paths, const Json& request, bool isolated)
     }
     std::unique_ptr<github::Transport> session;
     auto get = [&](const std::wstring& path, github::Format format) {
-        if (!session) session = std::make_unique<github::Transport>();
+        if (!session) session = std::make_unique<github::Transport>(github::Route::ProgramSource);
         return (*session)(path,format);
     };
     const auto rows = VerifySources(paths.defaultDirectory,L"",setup::programs::EmbeddedCatalog(),
@@ -328,7 +328,7 @@ Json OnlineRow(const setup::Paths& paths, const Json& request, bool isolated) {
         const auto& rules = github::EmbeddedRules();
         github::Check(rules.count(id) != 0);
         recentSources.Invalidate();
-        github::Transport get;
+        github::Transport get(github::Route::ProgramSource);
         return VerifySource(paths.defaultDirectory,L"",setup::programs::EmbeddedCatalog(),rules,id,
             request.At(L"candidate").String(64),get,github::Remember);
     } catch (const automation::Invalid&) { return Json::Object(); }
