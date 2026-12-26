@@ -141,6 +141,8 @@ if($PackageDirectory) {
             $EvidenceDirectory = $PackageDirectory + '-evidence'
         } else { $EvidenceDirectory = Join-Path $projectRoot "Releases\.evidence\v$setupVersion" }
     }
+    $expectBoth = $setupVersion -ceq '1.5.1' -and !!$env:CHATGPT_CHATROUTE_PACKAGE
+    Require ($LegacyAttachments.IsPresent -eq $expectBoth) 'Only v1.5.1 ships the two compatibility files'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PackageDirectory 'ChatGPTLauncher-source.zip'))
     try {
@@ -183,6 +185,9 @@ if($PackageDirectory) {
     Require ($update.tag -ceq ('v' + [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion)) 'Incorrect update version'
     $pinned = Get-Content -LiteralPath (Join-Path $projectRoot 'tools/release-level.json') -Raw | ConvertFrom-Json
     Require ($update.level -ceq $pinned.level -and $update.latestImportant -ceq $pinned.latestImportant -and $update.tag -ceq $pinned.tag) 'Update policy mismatch'
+    if ($setupVersion -ceq '1.5.1' -and $update.sourceCommit -ne ('0' * 40)) {
+        Require ($expectBoth -and $update.level -ceq 'important' -and $update.latestImportant -ceq 'v1.5.1') 'Invalid transition release'
+    }
     Require ($update.schemaVersion -eq 1 -and $update.sourceCommit -cmatch '^[0-9a-f]{40}$') 'Invalid update manifest'
     if ($env:CHATGPT_CHATROUTE_PACKAGE) { Require ($update.sourceCommit -ceq $build.sourceCommit) 'Different source commits' }
     Require ($checksums.Count -eq $files.Count) 'Unexpected checksum count'

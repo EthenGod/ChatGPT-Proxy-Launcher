@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Build, test, and prepare local upload files. Does not publish or change user startup.
-param([switch]$TestPackage, [switch]$LegacyAttachments)
+[CmdletBinding()]
+param([switch]$TestPackage)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
@@ -35,6 +36,11 @@ foreach ($name in $sourceNames) {
 Push-Location $projectRoot
 try {
     $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
+    . (Join-Path $projectRoot 'tools\release-level.ps1')
+    $policyFile = Get-Item -LiteralPath (Join-Path $projectRoot 'tools\release-level.json')
+    if ($policyFile.Length -gt 2048) { throw 'Release policy exceeds the update checker limit.' }
+    $policy = Get-Content -LiteralPath $policyFile.FullName -Raw | ConvertFrom-Json
+    $legacyAttachments = Test-LauncherLegacyAttachments $policy.tag $hasRoute $TestPackage.IsPresent
     if (!$TestPackage) {
         $commit = git rev-parse --verify HEAD
         if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
@@ -108,10 +114,6 @@ try {
             }
         }
     }
-    . (Join-Path $projectRoot 'tools\release-level.ps1')
-    $policyFile = Get-Item -LiteralPath (Join-Path $projectRoot 'tools\release-level.json')
-    if ($policyFile.Length -gt 2048) { throw 'Release policy exceeds the update checker limit.' }
-    $policy = Get-Content -LiteralPath $policyFile.FullName -Raw | ConvertFrom-Json
     $previous = $null
     if (!$TestPackage) {
         if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Release commit changed.' }
@@ -130,7 +132,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $evidence 'launcher.update.json'), ($update | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
     $manifests = @('launcher.update.json')
     if ($hasRoute) { $manifests += $attachment }
-    if ($LegacyAttachments) {
+    if ($legacyAttachments) {
         foreach ($name in $manifests) {
             [IO.File]::Copy((Join-Path $evidence $name), (Join-Path $stage $name))
             $uploads += $name
@@ -138,7 +140,7 @@ try {
     }
     $checksums = foreach ($name in $uploads) { (Get-Sha256 (Join-Path $stage $name)) + '  ' + $name }
     [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
-    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes -EvidenceDirectory $evidence -LegacyAttachments:$LegacyAttachments
+    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes -EvidenceDirectory $evidence -LegacyAttachments:$legacyAttachments
     if ($TestPackage) {
         Write-Host ('Local test package: ' + $stage + '. Existing releases were not changed. Nothing was uploaded.')
         return

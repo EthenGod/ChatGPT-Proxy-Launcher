@@ -6,6 +6,14 @@ $rejected=$false
 try { New-LauncherUpdate v1.5.3 ('a'*40) @{tag='v1.5.3';level='normal';latestImportant='';extra=1} $null }
 catch { $rejected=$true }
 if (!$rejected) {throw 'Unexpected field accepted'}
+if (!(Test-LauncherLegacyAttachments v1.5.1 $true $false)) {throw 'Missing compatibility files'}
+if (Test-LauncherLegacyAttachments v1.5.1 $false $true) {throw 'Incomplete compatibility pair'}
+$rejected=$false
+try { Test-LauncherLegacyAttachments v1.5.1 $false $false } catch { $rejected=$true }
+if (!$rejected) { throw 'Missing ChatRoute accepted' }
+foreach ($tag in 'v1.5.1-beta.1','v1.5.1.0','v1.5.2','v1.6.0-beta.1','v2.0.0') {
+    if (Test-LauncherLegacyAttachments $tag $true $false) {throw "Unexpected compatibility files in $tag"}
+}
 $old=@{latestImportant='v1.5.1'}
 function Test-Level([string]$Tag,[string]$Level,[string]$Last,[bool]$Ok) {
     $pass=$false

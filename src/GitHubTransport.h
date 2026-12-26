@@ -93,10 +93,12 @@ class Transport {
         DWORD status{}, length = sizeof(status);
         Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,nullptr,&status,&length,nullptr) != FALSE);
         if (status == 302 && format == Format::Manifest && !redirected) {
-            wchar_t url[4096];
-            length = sizeof(url);
-            Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_LOCATION,nullptr,url,&length,nullptr) != FALSE);
-            const auto target = RedirectPath(std::wstring_view(url,length/sizeof(wchar_t)));
+            // Only legacy manifest redirects need this buffer. Keep it off every request's stack.
+            std::wstring url(4096,L'\0');
+            length = static_cast<DWORD>(url.size()*sizeof(wchar_t));
+            Check(WinHttpQueryHeaders(h,WINHTTP_QUERY_LOCATION,nullptr,url.data(),&length,nullptr) != FALSE &&
+                length%sizeof(wchar_t)==0 && length/sizeof(wchar_t)<url.size());
+            const auto target = RedirectPath(std::wstring_view(url.data(),length/sizeof(wchar_t)));
             Internet assets(WinHttpConnect(session.value,L"release-assets.githubusercontent.com",443,0));
             return Read(assets.value, target, format, true);
         }
@@ -120,7 +122,7 @@ class Transport {
         const auto limit = format == Format::Metadata ? MaxMetadata : format == Format::Policy ? 2048u : MaxDocument;
         std::string body;
         // Do not allocate based on an untrusted Content-Length.
-        char buffer[8192];
+        char buffer[4096];
         for (;;) {
             DWORD count{};
             const auto room=(std::min)(sizeof(buffer),limit-body.size()+1);

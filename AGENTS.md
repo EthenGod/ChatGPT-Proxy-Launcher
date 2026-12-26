@@ -38,7 +38,7 @@
 - `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。远程级别按发布标签解析出的提交号读取。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个附件。过渡版用 `-LegacyAttachments` 增加更新清单和可选的 ChatRoute 清单。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个附件。仅 v1.5.1 正式版另附 `launcher.update.json` 和 `chatroute.build.json`。以后只上传四个基础附件。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。

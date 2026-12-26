@@ -132,7 +132,7 @@
 ## 发布与目录整理
 
 - `outputs/` 只保留当前构建的两个 EXE。本机检查报告放在 `work/`，不进入源码包；整理时保留其中的备份和历史测试产物。
-- `tools/release-sources.ps1` 按模块列出源码包文件，并追加已登记的语言。打包和测试直接读取同一清单。源码 ZIP 中每项必须恰好出现一次，并使用完整的 `ChatGPTLauncher-source/` 前缀。发布前核对清单完整性；默认只上传四个文件。本地证据单独保存在 `Releases/.evidence/`。v1.5.0 的检查器仍需要更新清单。需要兼容时用 `release.cmd -LegacyAttachments`，发布后核对全部选定附件、标签、版本、SHA-256 和源码包内容。`docs/release-upload.md` 是发布说明的来源，正式版打包时复制到 `Releases/README.md`，测试版复制到同级的 `v版本号.md`。
+- `tools/release-sources.ps1` 按模块列出源码包文件，并追加已登记的语言。打包和测试直接读取同一清单。源码 ZIP 中每项必须恰好出现一次，并使用完整的 `ChatGPTLauncher-source/` 前缀。发布前核对清单完整性；默认只上传四个文件。本地证据单独保存在 `Releases/.evidence/`。v1.5.0 需要更新清单。仅 v1.5.1 正式版自动附上两份兼容文件，必须内嵌 ChatRoute。后续版本不要手动补传。发布后核对附件、标签、版本、SHA-256 和源码包内容。`docs/release-upload.md` 是发布说明的来源，正式版打包时复制到 `Releases/README.md`，测试版复制到同级的 `v版本号.md`。
 - 发布包验证采用新建的隔离目录，不覆盖已有部署。旧 Release 目录保留；本地打包不代表已经上传 GitHub。
 - Rust 去掉调试符号后，错误位置仍可能带有本机依赖目录。正式配置器通过 Cargo 的附加配置把项目根目录映射为相对路径，保留静态运行库选项。`tests/delivery-tests.ps1` 检查三个 EXE 是否含本机项目或用户目录。检查失败时先修正构建参数并重新打包。
 - 审查待发布改动时，同时对照上一版源码 ZIP 和 Git 差异。源码包可能包含当时未提交的改动，不能只按提交标题判断发布范围。
