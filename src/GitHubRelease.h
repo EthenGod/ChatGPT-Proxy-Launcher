@@ -4,7 +4,7 @@
 #include <set>
 
 namespace setup::programs::github {
-enum class Format { Metadata, Catalog, Manifest };
+enum class Format { Metadata, Catalog, Manifest, Policy };
 inline constexpr size_t MaxDocument = 60000, MaxMetadata = 256 * 1024;
 inline Json Document(std::string_view bytes, size_t limit = MaxDocument) {
     Check(bytes.substr(0,3) != "\xef\xbb\xbf");

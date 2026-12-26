@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([string]$PackageDirectory, [hashtable]$SourceHashes)
+param([string]$PackageDirectory, [hashtable]$SourceHashes, [string]$EvidenceDirectory, [switch]$LegacyAttachments)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $projectRoot = Split-Path $PSScriptRoot
@@ -133,6 +133,14 @@ Require (($capability.windows -join ',') -ceq 'main' -and !($capability.PSObject
 Write-Host "PASS delivery: $($names.Count) source files, production features/assets, same-build EXEs, no redistributable DLLs and local permissions"
 
 if($PackageDirectory) {
+    if (!$EvidenceDirectory) {
+        if (Test-Path -LiteralPath (Join-Path $PackageDirectory 'launcher.update.json')) {
+            $EvidenceDirectory = $PackageDirectory
+            $LegacyAttachments = $true
+        } elseif (Test-Path -LiteralPath ($PackageDirectory + '-evidence')) {
+            $EvidenceDirectory = $PackageDirectory + '-evidence'
+        } else { $EvidenceDirectory = Join-Path $projectRoot "Releases\.evidence\v$setupVersion" }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PackageDirectory 'ChatGPTLauncher-source.zip'))
     try {
@@ -156,16 +164,25 @@ if($PackageDirectory) {
     $checksums=@(Get-Content -LiteralPath (Join-Path $PackageDirectory 'SHA256SUMS.txt'))
     $files = @('ChatGPTLauncherSetup.exe','ChatGPTProxyLauncher.exe','ChatGPTLauncher-source.zip')
     if ($env:CHATGPT_CHATROUTE_PACKAGE) {
-        $files += 'chatroute.build.json'
-        $build = Get-Content -LiteralPath (Join-Path $PackageDirectory 'chatroute.build.json') -Raw | ConvertFrom-Json
+        if ($LegacyAttachments) { $files += 'chatroute.build.json' }
+        $build = Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'chatroute.build.json') -Raw | ConvertFrom-Json
         Require ($build.entrySha256 -ceq (Hash (Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'ChatRoute.exe'))) 'Wrong worker'
         Require ($build.files.'sdk/WinDivert.dll' -ceq (Hash (Join-Path $env:CHATGPT_CHATROUTE_PACKAGE 'sdk/WinDivert.dll'))) 'Wrong DLL'
         Require ($build.displaySha256 -ceq (Hash (Join-Path $projectRoot 'extensions/chatroute/companion.ui.json'))) 'Wrong display'
         Require ($build.tag -ceq "v$setupVersion" -and $build.sourceCommit -cmatch '^[a-f0-9]{40}$') 'Wrong release'
     }
-    $files += 'launcher.update.json'
-    $update = Get-Content -LiteralPath (Join-Path $PackageDirectory 'launcher.update.json') -Raw | ConvertFrom-Json
+    if ($LegacyAttachments) {
+        $files += 'launcher.update.json'
+        foreach ($file in $files | Where-Object { $_.EndsWith('.json') }) {
+            Require ((Hash (Join-Path $PackageDirectory $file)) -ceq (Hash (Join-Path $EvidenceDirectory $file))) 'Legacy evidence mismatch'
+        }
+    }
+    $actualFiles = @(Get-ChildItem -LiteralPath $PackageDirectory -Force | ForEach-Object Name)
+    Require (!(Compare-Object ($files + 'SHA256SUMS.txt') $actualFiles -CaseSensitive)) 'Unexpected release attachment'
+    $update = Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'launcher.update.json') -Raw | ConvertFrom-Json
     Require ($update.tag -ceq ('v' + [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion)) 'Incorrect update version'
+    $pinned = Get-Content -LiteralPath (Join-Path $projectRoot 'tools/release-level.json') -Raw | ConvertFrom-Json
+    Require ($update.level -ceq $pinned.level -and $update.latestImportant -ceq $pinned.latestImportant -and $update.tag -ceq $pinned.tag) 'Update policy mismatch'
     Require ($update.schemaVersion -eq 1 -and $update.sourceCommit -cmatch '^[0-9a-f]{40}$') 'Invalid update manifest'
     if ($env:CHATGPT_CHATROUTE_PACKAGE) { Require ($update.sourceCommit -ceq $build.sourceCommit) 'Different source commits' }
     Require ($checksums.Count -eq $files.Count) 'Unexpected checksum count'

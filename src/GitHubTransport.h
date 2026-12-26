@@ -80,7 +80,7 @@ class Transport {
         Check(WinHttpSetOption(h, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off)) &&
             WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_FEATURE, &on, sizeof(on)));
         const auto headers = format == Format::Manifest ? L"Accept: application/octet-stream\r\n" :
-            format == Format::Catalog ? L"Accept: application/vnd.github.raw+json\r\n" : L"Accept: application/vnd.github+json\r\n";
+            (format == Format::Catalog || format == Format::Policy) ? L"Accept: application/vnd.github.raw+json\r\n" : L"Accept: application/vnd.github+json\r\n";
         Check(WinHttpSendRequest(h, headers, static_cast<DWORD>(-1), nullptr,0,0,0) != FALSE);
         Bound(h);
         Check(WinHttpReceiveResponse(h,nullptr) != FALSE);
@@ -111,7 +111,7 @@ class Transport {
         }
         if (status == 404 || status == 410) throw automation::Invalid("origin-missing");
         Check(status == 200);
-        const auto limit = format == Format::Metadata ? MaxMetadata : MaxDocument;
+        const auto limit = format == Format::Metadata ? MaxMetadata : format == Format::Policy ? 2048u : MaxDocument;
         std::string body;
         char buffer[4096];
         for (;;) {

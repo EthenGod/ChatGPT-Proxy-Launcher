@@ -42,11 +42,21 @@ inline std::wstring Escape(const std::wstring& branch) {
     }
     return path;
 }
-inline void Labels(Release& r,const Json& manifest,const std::wstring& commit) {
-    manifest.Fields({L"schemaVersion",L"tag",L"sourceCommit",L"level",L"latestImportant"});
+inline std::wstring PolicyPath(const std::wstring& commit) {
+    Require(setup::programs::Hex(commit,40) && commit.find_first_not_of(L'0')!=commit.npos);
+    return Base+L"/contents/tools/release-level.json?ref="+commit;
+}
+// release.ps1 v1 writes these five constrained ASCII fields in this exact order, without BOM or LF.
+// Compare the uploaded digest without following the legacy attachment redirect.
+inline std::string LegacyBytes(const std::wstring& tag,const std::wstring& commit,
+                               const std::wstring& level,const std::wstring& fix) {
+    return automation::Utf8(LR"({"schemaVersion":1,"tag":")"+tag+LR"(","sourceCommit":")"+commit+
+        LR"(","level":")"+level+LR"(","latestImportant":")"+fix+L"\"}");
+}
+inline void Labels(Release& r,const Json& manifest) {
+    manifest.Fields({L"tag",L"level",L"latestImportant"});
     const auto& level=manifest.At(L"level").String();
-    Require(manifest.At(L"schemaVersion").Integer(1,1)==1 && manifest.At(L"tag").String()==r.tag &&
-        manifest.At(L"sourceCommit").String()==commit && commit!=std::wstring(40,L'0') &&
+    Require(manifest.At(L"tag").String()==r.tag &&
         ((level==L"preview" && r.preview) || (!r.preview && (level==L"normal" || level==L"important"))));
     r.important=manifest.At(L"latestImportant").String(128);
     Require((level==L"important")==(!r.important.empty() && r.important==r.tag));
@@ -75,19 +85,17 @@ Release Inspect(const Json& data, Get& get) {
         }
     }
     Require(setup);
-    if (!item) {
-        Require(version.Compare(Version(L"1.4.2"))<=0);
-        return r;
-    }
-    Require(data.At(L"immutable").Bool() && item->At(L"state").String()==L"uploaded");
-    const auto size=static_cast<size_t>(item->At(L"size").Integer(1,2048));
-    const auto path=Base+L"/releases/assets/"+std::to_wstring(api::Id(item->At(L"id")));
+    if (!item && version.Compare(Version(L"1.4.2"))<=0) return r;
+    Require(data.At(L"immutable").Bool());
     auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
-    auto tag=std::async([&]{return api::TagRef(metadata,Base,r.tag);});
-    const auto bytes=get(path,api::Format::Manifest);
-    const auto hash=setup::programs::Sha256(bytes);
-    Require(bytes.size()==size && hash.size()==64 && item->At(L"digest").String()==L"sha256:"+hash);
-    Labels(r,api::Document(bytes),api::ResolveTag(metadata,Base,tag.get()));
+    const auto commit=api::ResolveTag(metadata,Base,api::TagRef(metadata,Base,r.tag));
+    const auto policy=api::Document(get(PolicyPath(commit),api::Format::Policy),2048);
+    Labels(r,policy);
+    if (item) {
+        const auto legacy=LegacyBytes(r.tag,commit,policy.At(L"level").String(),r.important);
+        Require(api::Id(item->At(L"id")) && static_cast<size_t>(item->At(L"size").Integer(1,2048))==legacy.size() &&
+            api::Digest(*item)==setup::programs::Sha256(legacy));
+    }
     return r;
 }
 template<class Get>
