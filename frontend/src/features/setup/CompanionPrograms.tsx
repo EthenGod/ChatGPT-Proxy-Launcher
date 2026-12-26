@@ -5,9 +5,10 @@ import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert
 import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import type { translator } from '../../i18n'
+import { VerificationSettings } from './VerificationSettings'
 import { ProgramSettings } from './ProgramSettings'
 import { isAdapted } from './contract'
-import type { ListedProgram, ProgramLink, ProgramList, SetupService } from './contract'
+import type { ListedProgram, ProgramLink, ProgramList, SetupService, VerificationStatus } from './contract'
 import { useDelayedLoading } from './SetupSkeleton'
 import { nativeIssue, type ErrorInfo } from './errors'
 
@@ -38,7 +39,7 @@ function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) 
   const kind = program.verification && (program.candidate
     ? program.sourceProof && program.verificationKind !== 'program' && program.verificationKind
     : program.verificationKind === 'program' && 'program')
-  const level = !adapted ? 'unadapted' : !kind ? 'adapted' : kind === 'source' ? 'source' : 'verified'
+  const level = !adapted ? 'unadapted' : !kind ? 'adapted' : kind === 'source' || kind === 'directory' ? kind : 'verified'
   return <span className="program-badge" data-level={level}>
     {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
     <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
@@ -123,7 +124,8 @@ export function ProgramDetails({ program, t, service, onChanged, onSaved }: { on
     {isAdapted(program.status) && program.revision?.startsWith('reg:') &&
       <ProgramSettings program={program} service={service} t={t} onSaved={onSaved} />}
     {program.verification && <p className="program-description" ref={observeTextReflow}>
-      {t(program.verificationKind === 'project' ? 'ui.programs.projectnote'
+      {program.verificationKind === 'directory' ? t('ui.programs.directorynote', { name: program.directory ?? '' })
+        : t(program.verificationKind === 'project' ? 'ui.programs.projectnote'
         : program.sourceProof ? 'ui.programs.sourcenote' : 'ui.programs.programnote')}
     </p>}
     <dl className="program-properties">
@@ -157,6 +159,10 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const showLoading = useDelayedLoading(active && pending && !list && !issue)
   const [request, refresh] = useReducer(n => n + 1, 0)
   const forceCheck = useRef(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [reviewStatus, setReviewStatus] = useState<VerificationStatus>()
+  const lastReview = useRef<{ key: string; at: number; result: Promise<VerificationStatus> } | null>(null)
+  const skipCheck = useRef(false)
   const results = useRef<HTMLDivElement>(null)
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
@@ -169,7 +175,9 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   useEffect(() => {
     if (!active) return
     let current = true
+    let reviewTimer: number | undefined
     setPending(true)
+    setReviewStatus(undefined)
     const queue = checks.current
     async function checkSources(result: ProgramList) {
       if (!service.verifySources || !current) return
@@ -195,8 +203,36 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
         setList({ ...result, entries })
         onRefresh(entries)
         if (Number.isFinite(next)) expiry.current = window.setTimeout(publish, Math.ceil(next))
+        else setReviewStatus(previous => previous === 'confirmed' ? undefined : previous)
       }
       publish()
+      const match = matches.find(item => item.verificationKind === 'directory' && item.review)
+      const review = match?.review
+      const key = review && match ? review + match.sourceProof + match.candidate : ''
+      if (!match || !review || !service.reviewSources) return
+      const apply = (status: VerificationStatus) => {
+        if (!current || performance.now() - received >= match.remainingMs) return
+        setReviewStatus(status)
+        if (status !== 'confirmed' && status !== 'limited' && status !== 'offline') {
+          byId.delete(match.id)
+          window.clearTimeout(expiry.current)
+          publish()
+        }
+      }
+      // A focus refresh may finish before an earlier review. Join the same promise so its
+      // revocation also removes the newer view of this exact proof.
+      const previous = lastReview.current
+      if (!fresh && previous?.key === key && performance.now() - previous.at < 60_000) {
+        void previous.result.then(apply)
+        return
+      }
+      reviewTimer = window.setTimeout(() => {
+        if (!current || !service.reviewSources || performance.now() - received >= match.remainingMs) return
+        const result = service.reviewSources([{ id: match.id, candidate: match.candidate }], review)
+          .catch((): VerificationStatus => 'offline')
+        lastReview.current = { key, at: performance.now(), result }
+        void result.then(apply)
+      }, 1500)
     }
     void service.listPrograms().then(result => {
       if (!current) return
@@ -206,6 +242,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       setList(result)
       setIssue(null)
       onRefresh(result.entries)
+      if (skipCheck.current) { skipCheck.current = false; return }
       if (result.incomplete || !service.verifySources || !result.entries.some(row => row.candidate)) return
       const run = () => {
         queue.busy = true
@@ -226,6 +263,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     return () => {
       current = false
       queue.next = undefined
+      window.clearTimeout(reviewTimer)
     }
   }, [service, active, revision, request, onRefresh])
   useEffect(() => {
@@ -279,6 +317,9 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     <div ref={observeWrappedRow} className="programs-heading">
       <div className="programs-label"><h2 ref={observeTextReflow} id="programs-title">{t('ui.programs')}</h2>{help}</div>
       <div className="program-actions">
+        {service.verificationSettings && <Button className="text-button" aria-expanded={settingsOpen}
+          aria-controls={settingsOpen ? 'verification-settings' : undefined} disabled={locked}
+          onClick={() => setSettingsOpen(open => !open)}>{t('ui.verify.title')}</Button>}
         <Hint label={t('ui.programs.refresh')}><Button className="icon-button program-refresh" disabled={locked || pending}
           focusableWhenDisabled={pending && !locked} aria-label={t('ui.programs.refresh')} aria-busy={pending} onClick={() => { forceCheck.current = true; refresh() }}>
           <RefreshCw size={15} style={{ transform: 'rotate(' + request * 180 + 'deg)' }} /></Button></Hint>
@@ -286,6 +327,18 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
         <Button className="control-button program-add" disabled={locked} onClick={onAdd}><Plus size={15} />{t('setup.action.add')}</Button>
       </div>
     </div>
+    {settingsOpen && <VerificationSettings t={t} service={service} locked={locked}
+      onChanged={(clear, tested) => {
+        window.clearTimeout(expiry.current)
+        lastReview.current = null
+        setReviewStatus(undefined)
+        skipCheck.current = clear
+        forceCheck.current = !clear && !tested
+        setList(null)
+        onRefresh([])
+        refresh()
+      }} />}
+    {reviewStatus && <div className="program-advice" role="status">{t(`ui.verify.${reviewStatus}`)}</div>}
     <span className="sr-only" aria-live="polite">{showLoading && t('ui.programs.loading')}</span>
     <div ref={results} className="program-results" aria-busy={pending}>
       {entries.length > 0 && <ScrollBox className="program-scroll" label={t('ui.programs')}>

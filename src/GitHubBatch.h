@@ -15,6 +15,7 @@ class Reads {
     std::optional<Rules> sources, projects;
     std::optional<std::shared_ptr<const SettingsGrants>> settings;
     size_t bytes = 0;
+    bool parsedSources = false;
     std::map<Key, std::future<std::string>> pending;
 public:
     explicit Reads(Get& reader) : get(reader) {}
@@ -50,6 +51,7 @@ public:
             rules.emplace(); // A failed parse also invalidates previous evidence.
             const auto path = CatalogPath(project ? L"trusted-projects.json" : L"github-sources.json");
             *rules = LoadRules(Document((*this)(path, Format::Catalog)));
+            if (!project) parsedSources = true;
         }
         return *rules;
     }
@@ -68,7 +70,12 @@ public:
             (!release.project || !projects || TrustedProject(*projects,rule)) &&
             (!release.grants || !settings || (*settings && **settings == *release.grants));
     }
+    // A timeout or a malformed response cannot be treated as a confirmed withdrawal.
+    bool Withdrawn(const Json& rule) const {
+        return parsedSources && !TrustedProject(*sources,rule);
+    }
     void NextPhase() {
+        parsedSources = false;
         pending.clear();
         documents.clear();
         sources.reset();
@@ -96,6 +103,11 @@ class Recent {
     SourceChecks saved;
     unsigned long long epoch = 0;
 public:
+    void Clear() {
+        std::lock_guard guard(mutex);
+        ++epoch;
+        saved.clear();
+    }
     unsigned long long Begin(SourceChecks& batch, const Rules& sources, const Rules& projects, bool fresh, ULONGLONG now) {
         std::lock_guard guard(mutex);
         // Batch starts can reach the mutex out of order. Expired evidence is never reused.

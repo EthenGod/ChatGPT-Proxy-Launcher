@@ -1,4 +1,4 @@
-import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
+import { chatRouteId, type ChatRouteOptions, type ProgramList, type VerificationAction, type VerificationOptions, type VerificationReport } from '../features/setup/contract'
 import verifiedSnapshot from '../../../src/VerifiedPrograms.json'
 import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
 import chatRouteManifest from '../../../extensions/chatroute/companion.json'
@@ -152,6 +152,11 @@ export class MockSetupService implements PreviewSetupService {
     if (!enabled) this.previousStatus.set(row.id, row.status)
     row.status = enabled ? this.previousStatus.get(row.id) ?? (registered ? 'adapted' : 'ordinary')
       : registered ? 'adapted-disabled' : 'disabled'
+  }
+  private directoryOptions: VerificationOptions = { mode: 'github', catalog: '', key: '', id: '', url: '', later: false, seconds: 12 }
+  async verificationSettings(action: VerificationAction, options?: VerificationOptions): Promise<VerificationReport> {
+    if (action === 'save' && options) this.directoryOptions = { ...options }
+    return { status: action === 'test' ? 'isolated' : 'ok', programs: [chatRouteId], options: { ...this.directoryOptions } }
   }
   async listPrograms(): Promise<ProgramList> {
     const firstRead = ++this.calls.list === 1

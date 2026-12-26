@@ -1251,6 +1251,79 @@ describe('settings prototype behavior', () => {
       expect(service.verifySources).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
   })
+  it('keeps catalogue trust separate from the mirror and requires key confirmation', async () => {
+    const { user, service } = mount(undefined, true)
+    const settings = vi.spyOn(service, 'verificationSettings')
+    await user.click(await screen.findByRole('button', { name: '验证来源' }))
+    await user.click(await screen.findByRole('button', { name: /可信名单/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '其他签名目录' }))
+    fireEvent.change(screen.getByLabelText(/维护仓库/), { target: { value: 'Example/Directory' } })
+    fireEvent.change(screen.getByLabelText(/维护者公钥/), { target: { value: '1'.repeat(128) } })
+    await user.click(screen.getByRole('button', { name: /验证服务器/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '自定义 HTTPS' }))
+    fireEvent.change(screen.getByLabelText(/公网 HTTPS/), { target: { value: 'https://example.com/index.json' } })
+    const save = screen.getByRole('button', { name: '保存验证设置' })
+    expect(save).toBeDisabled()
+    const trust = screen.getByRole('switch', { name: /独立渠道/ })
+    await user.click(trust)
+    const later = screen.getByRole('switch', { name: /稍后尝试/ })
+    expect(later).toHaveAttribute('aria-checked', 'false')
+    await user.click(later)
+    await user.click(save)
+    await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
+      mode: 'custom', catalog: 'Example/Directory', later: true, url: 'https://example.com/index.json',
+    })))
+    fireEvent.change(screen.getByLabelText(/维护者公钥/), { target: { value: '2'.repeat(128) } })
+    expect(trust).toHaveAttribute('aria-checked', 'false')
+    expect(save).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '清除验证缓存' }))
+    await screen.findByText(/保留撤销和版本记录/)
+    await user.click(within(document.getElementById('verification-settings')!).getByRole('button', { name: '恢复默认' }))
+    expect(screen.queryByLabelText(/维护者公钥/)).toBeNull()
+  })
+  it.each([false, true])('only schedules an authorized GitHub review, enabled=%s', async enabled => {
+    const proof = { verification: 'https://github.com/example/demo/releases/tag/v1.0.0',
+      verificationKind: 'directory', directory: 'Example/Directory', remainingMs: 50_000, sourceProof: 'f'.repeat(64) }
+    let ready!: () => void
+    const pending = new Promise<void>(resolve => { ready = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn(async ([item]) => { await pending; return [{ ...proof, ...item, review: enabled ? '1' : undefined }] }),
+      reviewSources: vi.fn().mockResolvedValue('conflict'),
+    })
+    service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })
+    mount(service, true)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledOnce())
+    const row = screen.getByText('External').closest('li')!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await act(async () => { ready(); await pending })
+      expect(row).toHaveTextContent('第三方目录匹配')
+      expect(row).not.toHaveTextContent('已验证')
+      expect(service.reviewSources).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+      expect(service.reviewSources).toHaveBeenCalledTimes(enabled ? 1 : 0)
+      expect(row).toHaveTextContent(enabled ? '已适配' : '第三方目录匹配')
+    } finally { vi.useRealTimers() }
+  })
+  it('applies a pending withdrawal after focus refreshes the same directory proof', async () => {
+    let withdraw!: (status: 'conflict') => void
+    const result = new Promise<'conflict'>(resolve => { withdraw = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn(async ([item]) => [{ ...item, verificationKind: 'directory', directory: 'Example/Directory',
+        remainingMs: 50_000, sourceProof: 'e'.repeat(64), review: '4', verification: 'https://github.com/example/demo/releases/tag/v1' }]),
+      reviewSources: vi.fn(() => result),
+    })
+    service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })
+    mount(service, true)
+    const row = (await screen.findByText('External')).closest('li')!
+    await waitFor(() => expect(service.reviewSources).toHaveBeenCalledOnce(), { timeout: 4000 })
+    fireEvent.focus(window)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(2))
+    expect(row).toHaveTextContent('第三方目录匹配')
+    await act(async () => { withdraw('conflict'); await result })
+    expect(row).toHaveTextContent('已适配')
+    expect(service.reviewSources).toHaveBeenCalledOnce()
+  })
   it('requests new proof on explicit refresh even within the reuse period', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
       verifySources: vi.fn().mockResolvedValue([]),

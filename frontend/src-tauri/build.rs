@@ -228,6 +228,7 @@ fn main() {
                 "add_setup_program",
                 "list_setup_programs",
                 "verify_program_source",
+                "verification_settings",
                 "open_program_link",
                 "set_program_enabled",
                 "query_update",

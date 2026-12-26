@@ -124,7 +124,11 @@ describe('desktop command boundary', () => {
     vi.mocked(invoke).mockResolvedValueOnce({ proofs: [proof] })
     expect(await service.verifySources!([input], true)).toEqual([proof])
     expect(invoke).toHaveBeenCalledWith('verify_program_source', { candidates: [input], fresh: true })
-    for (const change of [{ id: 'unknown' }, { candidate: '3'.repeat(64) }, { remainingMs: 0 },
+    const signed = { ...proof, verificationKind: 'directory', directory: 'Example/Directory', review: '14' }
+    vi.mocked(invoke).mockResolvedValueOnce({ proofs: [signed] })
+    expect(await service.verifySources!([input], false)).toEqual([signed])
+    for (const change of [{ verificationKind: 'directory' }, { directory: 'Example/Directory' },
+      { verificationKind: 'directory', directory: 'https://example.org' }, { review: '1' }, { id: 'unknown' }, { candidate: '3'.repeat(64) }, { remainingMs: 0 },
       { verificationKind: 'program' }, { verificationKind: undefined }, { verification: 'https://example.org/demo' }]) {
       vi.mocked(invoke).mockResolvedValueOnce({ proofs: [{ ...proof, ...change }] })
       expect(await service.verifySources!([input], false)).toEqual([])

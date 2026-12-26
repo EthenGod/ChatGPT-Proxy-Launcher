@@ -101,6 +101,7 @@ class Transport {
             auto previous=limitedUntil.load();
             while (previous<until && !limitedUntil.compare_exchange_weak(previous,until)) {}
         }
+        if (status == 404 || status == 410) throw automation::Invalid("origin-missing");
         Check(status == 200);
         const auto limit = format == Format::Metadata ? MaxMetadata : MaxDocument;
         std::string body;

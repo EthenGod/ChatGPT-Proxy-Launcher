@@ -149,6 +149,149 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     attachment[L"repositoryId"] = Json::Number(42);
     attachment[L"sourceCommit"] = Json(sha);
     attachment[L"tag"] = Json(L"suite-v5");
+    // Ephemeral test signer. Never import a production key or contact a real server.
+    {
+        struct Signer {
+            BCRYPT_KEY_HANDLE handle{};
+            ~Signer() { if (handle) BCryptDestroyKey(handle); }
+        } signer;
+        REQUIRE(BCryptGenerateKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE,&signer.handle,256,0)>=0);
+        REQUIRE(BCryptFinalizeKeyPair(signer.handle,0)>=0);
+        BYTE exported[sizeof(BCRYPT_ECCKEY_BLOB)+64];
+        DWORD length{};
+        REQUIRE(BCryptExportKey(signer.handle,nullptr,BCRYPT_ECCPUBLIC_BLOB,exported,sizeof(exported),&length,0)>=0);
+        REQUIRE(length==sizeof(exported));
+        const auto hex=[](const BYTE* bytes) {
+            const auto digits=L"0123456789abcdef";
+            std::wstring value;
+            for (size_t i=0;i<64;++i) {
+                value+=digits[bytes[i]>>4];
+                value+=digits[bytes[i]&15];
+            }
+            return value;
+        };
+        auto options=feed::Settings{}.Encode();
+        options[L"catalog"]=Json(L"Example/Reviewed");
+        options[L"mode"]=Json(L"custom");
+        options[L"url"]=Json(L"https://updates.example.com/v1/index.json");
+        options[L"id"]=Json(id);
+        options[L"key"]=Json(hex(exported+sizeof(BCRYPT_ECCKEY_BLOB)));
+        const auto settings=feed::Parse(options,rules);
+        const auto domain=feed::Endpoint(settings.Url());
+        REQUIRE(domain.host==L"updates.example.com" && domain.path==L"/v1/index.json" && !settings.later);
+        options[L"mode"]=Json(L"raw");
+        const auto mirror=feed::Parse(options,rules);
+        REQUIRE(mirror.Scope()==settings.Scope() && mirror.Url()!=settings.Url());
+        for (auto url : {L"http://bad.example/x",L"https://127.0.0.1/x",L"https://[::1]/x",
+            L"https://localhost/x",L"https://foo.local/x",L"https://x.org:443/x",L"https://a@x.org/x",
+            L"https://x.com/../x",L"https://x.com/x?token=a",L"https://x.com/a%2fx",L"https://x.com/x#frag"})
+            REQUIRE(rejected([&]{ feed::Endpoint(url); }));
+        BYTE loop[]={127,0,0,1},internal[]={192,168,1,1},publicDns[]={1,1,1,1},loop6[16]{},public6[16]{0x26,0x06};
+        REQUIRE(!feed::PublicAddress(loop,AF_INET) && !feed::PublicAddress(internal,AF_INET) &&
+            !feed::PublicAddress(loop6,AF_INET6) && feed::PublicAddress(public6,AF_INET6) && feed::PublicAddress(publicDns,AF_INET));
+        const auto now=feed::Now();
+        auto data=ParseJson(R"({"purpose":"launcher-directory-v1","catalog":"Example/Reviewed","sequence":10,
+            "withdrawn":false,"releases":[{"releaseId":7,"publishedAt":"2026-01-01T00:00:00Z",
+            "immutable":true,"draft":false,"prerelease":false}]})");
+        for (auto field : {L"id",L"repository",L"repositoryId",L"ownerId",L"launchPolicySha256"}) data[field]=source.At(field);
+        data[L"issuedAt"]=Json::Number(now-1);
+        data[L"expiresAt"]=Json::Number(now+600);
+        data[L"releases"].array[0][L"build"]=attachment;
+        const auto sign=[&](const Json& doc){
+            const auto bytes=WriteJson(doc);
+            BYTE digest[32],signature[64];
+            DWORD n=sizeof(digest);
+            github::Check(CryptHashCertificate2(L"SHA256",0,nullptr,reinterpret_cast<const BYTE*>(bytes.data()),
+                static_cast<DWORD>(bytes.size()),digest,&n)!=FALSE);
+            github::Check(BCryptSignHash(signer.handle,nullptr,digest,n,signature,sizeof(signature),&n,0)>=0 && n==64);
+            auto envelope=Json::Object();
+            envelope[L"document"]=Json(automation::FromUtf8(bytes));
+            envelope[L"signature"]=Json(hex(signature));
+            return WriteJson(envelope);
+        };
+        const auto packet=sign(data);
+        const auto index=feed::Read(packet,settings,source,now);
+        const auto mark=feed::Advance(index,Json{},now);
+        REQUIRE(index.releases.size()==1 && !index.withdrawn && index.sequence==10);
+        REQUIRE(feed::Read(packet,mirror,source,now).digest==index.digest);
+        REQUIRE(rejected([&]{feed::Read(packet,settings,source,now+600);}));
+        REQUIRE(rejected([&]{feed::Read(packet,settings,source,now-10);}));
+        REQUIRE(rejected([&]{feed::Advance(index,mark,now-1);}));
+        auto other=settings;
+        other.catalog=L"Other/List";
+        REQUIRE(other.Scope()!=settings.Scope() && rejected([&]{feed::Read(packet,other,source,now);}));
+        auto corrupt=ParseJson(packet);
+        corrupt[L"document"].text+=L' ';
+        REQUIRE(rejected([&]{feed::Read(WriteJson(corrupt),settings,source,now);}));
+        auto invalid=data;
+        invalid[L"ownerId"]=Json::Number(222);
+        REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
+        invalid=data;
+        invalid[L"releases"].array[0][L"prerelease"]=Json(true);
+        REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
+        invalid=data;
+        invalid[L"withdrawn"]=Json(true);
+        REQUIRE(rejected([&]{feed::Read(sign(invalid),settings,source,now);}));
+        invalid[L"releases"]=Json::Array();
+        const auto forked=feed::Read(sign(invalid),settings,source,now);
+        REQUIRE(rejected([&]{feed::Advance(forked,mark,now);}));
+        invalid[L"sequence"]=Json::Number(11);
+        const auto withdrawn=feed::Read(sign(invalid),settings,source,now);
+        const auto revoked=feed::Advance(withdrawn,mark,now);
+        REQUIRE(rejected([&]{feed::Advance(index,revoked,now);}));
+        feed::Runtime runtime;
+        runtime.Change(settings,false);
+        auto before=runtime.Start();
+        const auto noop=[](const feed::Settings&,const feed::Index&) {};
+        REQUIRE(runtime.Cached(before,false).empty());
+        runtime.Accept(before,index,packet,false,noop);
+        REQUIRE(runtime.Cached(before,false)==packet);
+        runtime.Accept(before,index,packet,true,noop);
+        // A late review must not touch the newer view, including after explicit refresh.
+        REQUIRE(runtime.Cached(before,true).empty());
+        REQUIRE(rejected([&]{runtime.Current(before,packet,[]{});}));
+        REQUIRE(rejected([&]{runtime.Accept(before,index,packet,true,noop);}));
+        auto expired=index;
+        expired.expires=now;
+        runtime.Accept(before,expired,packet,false,noop);
+        REQUIRE(runtime.Cached(before,false).empty());
+        runtime.Limit(settings.Url(),true);
+        REQUIRE(rejected([&]{runtime.Limit(settings.Url(),false);}));
+        runtime.Limit(mirror.Url(),false);
+        runtime.Change(mirror,false);
+        REQUIRE(*before.cancelled && rejected([&]{runtime.Cached(before,false);}));
+        int calls=0;
+        const auto never=[&](const std::wstring&,github::Format)->std::string { ++calls; return {}; };
+        github::SourceChecks checks;
+        checks.try_emplace(id,key);
+        Json saved;
+        const auto save=[&](const auto&,const auto& history){saved=history;};
+        const auto proofs=VerifySources(root,isolated,catalog,rules,{},checks,never,save,nullptr,true,{},&index);
+        REQUIRE(calls==0 && proofs.array.size()==1 && proofs.array[0].At(L"verificationKind").String()==L"directory");
+        REQUIRE(feed::SameRelease(saved,index.releases.at(version).history));
+        REQUIRE(VerifySources(root,isolated,collision,rules,{},checks,never,save,nullptr,true,{},&index).array.empty());
+        REQUIRE(VerifySources(root,isolated,catalog,rules,{},checks,never,save,nullptr,true,{},&withdrawn).array.empty());
+        for (int pass=0;pass<7;++pass) {
+            if (pass==6) runtime.Change(mirror,false);
+            auto view=runtime.Start();
+            const auto tick=std::chrono::steady_clock::now();
+            auto wire=runtime.Cached(view,false);
+            const bool reused=!wire.empty();
+            REQUIRE(reused==(pass!=0 && pass!=6));
+            if (!reused) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                wire=packet;
+            }
+            const auto decoded=feed::Read(wire,mirror,source,feed::Now());
+            runtime.Accept(view,decoded,wire,reused,noop);
+            const auto rows=VerifySources(root,isolated,catalog,rules,{},checks,never,save,nullptr,true,{},&decoded);
+            REQUIRE(rows.array.size()==1);
+            printf("DIRECTORY %d calls=%d %.2f ms\n",pass,reused?0:1,
+                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tick).count());
+        }
+        REQUIRE(calls==0);
+        puts("PASS signed directory: ephemeral P-256, pin, expiry, replay, withdrawal, policy, isolation and zero origin calls");
+    }
     const auto latest = ParseJson(R"({"id":7,"tag_name":"suite-v5","draft":false,"prerelease":false,"immutable":true,
         "url":"https://api.github.com/repos/EthenGod/ChatGPT-Proxy-Launcher/releases/7",
         "published_at":"2026-01-01T00:00:00Z","assets":[]})");
@@ -295,11 +438,12 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         const auto save = [&](const auto&,const Json& value) { history = value; saved = true; };
         if (fault == L"bench" || fault == L"warm") {
             github::Recent cache;
+            github::Names withdrawals;
             auto run = [&](bool fresh = false) {
                 github::SourceChecks items;
                 items.try_emplace(id,key);
                 saved = false;
-                return VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,&cache,fresh);
+                return VerifySources(root,isolated,catalog,sources,{},std::move(items),get,save,&cache,fresh,{},nullptr,&withdrawals);
             };
             for (int i = 0; i < 6; ++i) {
                 requests = 0;
@@ -319,7 +463,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
             Put(exe,fixture);
             if (!stale.array.empty() || saved || requests || run().array.empty() || !requests) return false;
             revoke = true;
-            if (!run(true).array.empty() || saved || !run().array.empty()) return false;
+            if (!withdrawals.empty() || !run(true).array.empty() || !withdrawals.count(id) || saved || !run().array.empty()) return false;
             return true;
         }
         if (shared) {
