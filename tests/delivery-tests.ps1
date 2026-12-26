@@ -100,7 +100,15 @@ function Read-Imports([string]$Path) {
         $entry+=20
     }
 }
-foreach($exe in @($setup,$launcher,$notice)) {
+$update=Join-Path $projectRoot 'work/update/ChatGPTLauncherUpdate.exe'
+# Use a one-byte mapping to locate the exact payload, including embedded NULs.
+$raw=[Text.Encoding]::GetEncoding(28591)
+$updateBytes=[IO.File]::ReadAllBytes($update)
+$updateHash=[Security.Cryptography.SHA256]::Create().ComputeHash($updateBytes)
+Require ($raw.GetString([IO.File]::ReadAllBytes($launcher)).Contains($raw.GetString($updateHash))) 'Launcher did not pin this update helper'
+Require ($raw.GetString([IO.File]::ReadAllBytes($setup)).Contains($raw.GetString($updateBytes))) 'Setup embedded a different update helper'
+Write-Host 'PASS same-build update helper and launcher digest'
+foreach($exe in @($setup,$launcher,$notice,$update)) {
     $imports=@(Read-Imports $exe)
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable
     # VC++ libraries and a separate WebView loader, not the OS-provided UCRT.

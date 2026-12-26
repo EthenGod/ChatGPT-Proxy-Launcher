@@ -89,6 +89,8 @@ ChatGPTLauncherSetup.exe --headless info --result <新文件绝对路径>
 
 `.env`、程序、快捷方式和新增的能力发现文件纳入文件提交与回滚。系统自带自启在文件提交成功后另行处理；失败只产生警告。部署不自动启动 ChatGPT，也不执行扩展清单。
 
+安装和首次升级成功后，再添加内置的更新检查程序。注册失败时保留部署结果，返回 `committed=true` 和退出码 10。`actionsRequired` 包含 `retry-update-checker`。可再次提交部署，或在配置器中重试添加。已停用的程序保持停用，已主动移除的注册不会重新创建。查询和预检不安装、不联网。
+
 无界面模式不调用需要抢焦点的 ChatGPT 退出逻辑。写入 `.env` 后，在结果中返回 `restart-chatgpt` 待办项。自带自启无法确认时返回 `check-official-startup` 待办项，不打开 Windows 设置。
 
 ## 3. 统一结果

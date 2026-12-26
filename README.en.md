@@ -92,6 +92,14 @@ If setup is already open, running it again shows the existing window. If you ope
 
 To add or improve a translation, see the [community translation guide](docs/translating.en.md). Only language files need editing; no C++ changes are required.
 
+### Check for updates
+
+Select **Check for updates** to choose stable releases or include previews. If you opened Setup manually, follow its GitHub download link. If you used PowerShell, copy the new command, close Setup, then run it. **Update now** updates an older local launcher and keeps unsaved changes in the form.
+
+New installations and upgrades add **Launcher Update**. By default it checks at the next launch after 24 hours and only reports important updates. If you missed an important fix, it recommends the latest stable version. Each normal version is announced once. Change the interval or channel, or disable the checker, under **Companion programs**. It exits after each check.
+
+After a ChatGPT update, the launcher tries to restore missing Codex, local MCP and Meetings Python proxy settings you previously enabled. If you changed the proxy address manually or the service identity cannot be confirmed, review and save your settings in Setup.
+
 ### Open plugins or other programs after ChatGPT
 
 Open the launcher with standard permissions. Running it as administrator skips all companion programs. Verification badges do not grant administrator access.

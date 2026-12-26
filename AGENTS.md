@@ -37,7 +37,7 @@
 - `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`release.cmd` 另生成 `launcher.update.json`。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个基础附件。内嵌 ChatRoute 时再加 `chatroute.build.json`。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个基础附件。另附 `launcher.update.json`。内嵌 ChatRoute 时再加 `chatroute.build.json`。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。
@@ -48,6 +48,7 @@
 - `extensions/chatroute/Endpoints.h` 匹配双栈连接及所属进程。用 `build.ps1 -TestPackets` 离线检查数据包。可选[出口探针](docs/chatroute.md#单独检查代理出口)不参与构建。
 - `extensions/chatroute/TargetFiles.*` 核验商店版 Skydive 更新和文件摘要。`Targets.h` 绑定运行进程、包名与路径。只有显式运行 `packet-tests.exe --check-installed-skydive` 才会在测试中读取本机商店包。
 - `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
+- [更新与启动修复](docs/developer-guide.md#启动检查与修复)由 `src/UpdateCheck.h`、`src/SetupUpdate.h`、`src/UpdateSchedule.h` 和 `src/LauncherUpdate.cpp` 负责。完整构建通过 `tools/build-update.cmd` 静态链接 `frontend/repair`。更新配置器界面见 `SetupUpdates.tsx`，离线样本见 `tests/update-tests.cpp`。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。

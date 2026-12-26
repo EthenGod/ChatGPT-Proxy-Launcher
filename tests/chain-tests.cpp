@@ -239,7 +239,7 @@ struct Case {
         setup::AutomationCommand command; command.operation = operation; command.resultPath = Join(root, L"api-" + std::to_wstring(++results) + L".json");
         if (operation == L"companion-register") command.manifestPath = manifest;
         if (operation == L"companion-remove") command.entryId = document.At(L"id").String();
-        command.replaceManifest = replace; command.request = request; return setup::RunAutomation(command, paths, {nullptr, 0}, Disable);
+        command.replaceManifest = replace; command.request = request; return setup::RunAutomation(command, paths, {nullptr, 0}, Disable, true);
     }
     void Register() { auto r = Call(L"companion-register"); if (r.At(L"exitCode").Integer(0, 255)) throw Invalid(automation::Utf8(r.At(L"code").String()).c_str()); }
     Json Run() { chain::RunOptions o; o.root = paths.defaultDirectory; o.launcher = Join(root, L"ChatGPTProxyLauncher.exe"); o.feedback = 0; return chain::Run(o, L"C:\\isolated\\ChatGPT.exe", Legacy); }
