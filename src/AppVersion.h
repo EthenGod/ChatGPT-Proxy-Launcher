@@ -2,7 +2,7 @@
 #pragma once
 
 // Keep the setup, launcher and notice manifests in sync.
-#define APP_VERSION_NUMBER 1,4,2,0
+#define APP_VERSION_NUMBER 1,5,0,0
 // Automation exposes the numeric version; release labels appear in the UI and file properties.
-#define APP_VERSION_TEXT "1.4.2"
-#define APP_RELEASE_VERSION "1.4.2"
+#define APP_VERSION_TEXT "1.5.0"
+#define APP_RELEASE_VERSION "1.5.0"
