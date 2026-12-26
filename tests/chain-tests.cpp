@@ -572,6 +572,42 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(mixed.Call(L"companion-register").At(L"code").String()==L"unexpected-priority");
             puts("PASS mixed manifests: actual child order high, normal, low, dependent high, shortcut");
         }
+        {
+            Case form(base,L"settings",self,L"task");
+            auto& doc = form.document;
+            doc[L"schemaVersion"]=Json::Number(2);
+            doc[L"priority"]=Json(L"normal");
+            doc[L"entry"][L"arguments"].array.emplace_back(L"safe");
+            doc[L"settings"]=automation::ParseJson(R"([
+                {"key":"on","type":"switch","label":"Enable","default":false,"apply":"immediate"},
+                {"key":"port","type":"number","label":"Port","min":1,"max":65535,"default":80,"apply":"restart","when":{"key":"on","equals":true}},
+                {"key":"profile","type":"select","choices":[{"value":"a","label":"A"}],"label":"Mode","default":"a","apply":"next"},
+                {"key":"many","type":"multi","choices":[{"value":"b","label":"B"}],"label":"Many","default":[],"apply":"next"},
+                {"key":"file","type":"file","label":"File","default":"","apply":"next"},
+                {"key":"text","type":"text","label":"Text","default":"safe","argument":1,"apply":"next"}
+            ])");
+            auto overrides = automation::ParseJson(R"({"settings":{"on":true,"port":65535,"many":["b"],"text":"中文 \"space\"","file":"C:\\test.txt"}})");
+            const auto read = [&] { return chain::ParseManifest(form.manifest,doc,overrides,nullptr); };
+            auto values = read();
+            REQUIRE(values.config.At(L"port").Integer(1,65535)==65535 && values.arguments.at(1)==L"中文 \"space\"");
+            overrides[L"settings"][L"on"]=Json(false);
+            REQUIRE(read().config.At(L"port").Integer(1,65535)==80);
+            const auto reject = [&] { try { read(); } catch (const Invalid&) { return true; } return false; };
+            for (auto bad : {R"({"port":0})", R"({"port":65536})", R"({"text":"--flag"})", R"({"on":1})",
+                    R"({"many":["b","b"]})", R"({"file":"..\\foo"})", R"({"profile":"z"})", R"({"unknown":true})"}) {
+                overrides[L"settings"]=automation::ParseJson(bad);
+                REQUIRE(reject());
+            }
+            overrides=Json::Object();
+            doc[L"config"][L"profile"]=Json(L"must-not-change");
+            REQUIRE(reject());
+            doc[L"config"].object.erase(L"profile");
+            doc[L"settings"].array[1][L"when"][L"key"]=Json(L"port"); REQUIRE(reject());
+            doc[L"settings"].array[1][L"when"][L"key"]=Json(L"on");
+            doc[L"settings"].array[1][L"key"]=Json(L"on"); REQUIRE(reject());
+            doc[L"settings"].array[1][L"key"]=Json(L"requestElevation"); REQUIRE(reject());
+            puts("PASS six setting types, hidden defaults, invalid values, cycles, collisions, no elevation or switch injection");
+        }
         Case budget(base, L"budget", self, L"timeout"); budget.document[L"id"] = Json(L"org.example.a"); budget.Save(); budget.Register();
         budget.manifest = Join(budget.package, L"second.json"); budget.document[L"id"] = Json(L"org.example.b"); budget.Save(); budget.Register();
         Write(Join(budget.paths.defaultDirectory, L"companion-policy.json"), automation::ParseJson("{\"schemaVersion\":1,\"budgetMs\":1000,\"feedback\":\"quiet\"}"));

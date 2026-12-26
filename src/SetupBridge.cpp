@@ -93,6 +93,7 @@ struct SourceCheck {
     const std::wstring& expected;
     std::wstring version;
     const github::Release* release = nullptr;
+    bool customSettings = false;
 };
 struct ProgramList {
     Json entries = Json::Array();
@@ -201,6 +202,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
                 key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels);
                 if (check && key == check->expected) {
                     check->version = entry.version;
+                    check->customSettings = record.json.At(L"overrides").Has(L"settings");
                     if (check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
                         *snapshot,labels,isolatedRoot)) verification = check->release->url;
                 }
@@ -231,7 +233,7 @@ Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, co
         return row;
     };
     read();
-    const auto release = github::Inspect(rule->second, check.version, get);
+    const auto release = github::Inspect(rule->second, check.version, get, check.customSettings);
     check.release = &release;
     auto row = read();
     github::Check(row.At(L"verification").String() == release.url);

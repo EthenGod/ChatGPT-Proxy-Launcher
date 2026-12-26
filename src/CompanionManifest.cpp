@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionManifest.h"
+#include "CompanionSettings.h"
 #include <algorithm>
 #include <bitset>
 #include <set>
@@ -76,7 +77,9 @@ std::wstring Relative(const std::wstring& base, const std::wstring& rel, bool di
     return full;
 }
 void ApplyOverrides(Entry& e, const Json& overrides) {
-    overrides.Fields({L"enabled", L"arguments", L"config", L"timeoutMs", L"maxAttempts"});
+    overrides.Fields({L"enabled", L"arguments", L"config", L"timeoutMs", L"maxAttempts", L"settings"});
+    if (overrides.Has(L"settings") && (overrides.At(L"settings").type != Json::Type::Object || overrides.At(L"settings").object.size() > 32))
+        throw Invalid("invalid-companion-settings");
     if (overrides.Has(L"enabled")) e.enabled = overrides.At(L"enabled").Bool();
     if (overrides.Has(L"arguments")) e.arguments = Arguments(overrides.At(L"arguments"));
     if (overrides.Has(L"config")) e.config = overrides.At(L"config");
@@ -110,7 +113,7 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
 }
 Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
     Entry e; e.manifestPath = std::move(absoluteFile);
-    j.Fields({L"schemaVersion", L"priority", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
+    j.Fields({L"schemaVersion", L"priority", L"settings", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
     const auto schema = j.At(L"schemaVersion").Integer(0, MAXDWORD);
     if (schema == rules::PrioritySchema) {
         e.schema = rules::PrioritySchema;
@@ -193,6 +196,7 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overri
     }
     if (j.Has(L"config")) e.config = j.At(L"config");
     ApplyOverrides(e, overrides);
+    settings::Resolve(e,j,overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
     return e;
 }

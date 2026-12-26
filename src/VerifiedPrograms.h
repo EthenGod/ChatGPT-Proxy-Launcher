@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "CompanionDisplay.h"
+#include "CompanionSettings.h"
 #include "SetupProgramToggle.h"
 #include "SetupChatRoute.h"
 #include "FileSha256.h"
@@ -12,6 +13,8 @@ inline constexpr wchar_t SnapshotSha256[] = L"a04010b852428d6720626d306e3d2a1703
 
 inline constexpr wchar_t SourceSnapshotSha256[] = L"177e3e87c78b26cf2f2831b8724f3cdf565992d110977448728c3a523c2f8693";
 
+inline constexpr wchar_t SettingsSnapshotSha256[] = L"74f80242b4275606689c4779f7ec8728dc79ffd8eaa46781e2ea334c507cdba6";
+
 struct Catalog {
     std::wstring url;
     std::map<std::wstring, std::map<std::wstring, Json>> programs;
@@ -19,6 +22,58 @@ struct Catalog {
 
 inline bool Hex(const std::wstring& text, size_t size) {
     return text.size() == size && text.find_first_not_of(L"0123456789abcdef") == text.npos;
+}
+
+using SettingsGrants = std::map<std::wstring, std::set<std::wstring>>;
+inline SettingsGrants Grants(const Json& catalog) {
+    catalog.Fields({L"schemaVersion",L"rules"});
+    catalog.At(L"schemaVersion").Integer(1,1);
+    const auto& rules = catalog.At(L"rules");
+    if (rules.type != Json::Type::Array || rules.array.size() > 128) throw automation::Invalid("invalid-settings-directory");
+    SettingsGrants result;
+    std::set<std::wstring> ids;
+    for (const auto& rule : rules.array) {
+        rule.Fields({L"scope",L"id",L"version",L"policySha256",L"keys"});
+        const auto& scope = rule.At(L"scope").String();
+        const auto& id = rule.At(L"id").String();
+        const auto& version = rule.At(L"version").String();
+        const auto& policy = rule.At(L"policySha256").String();
+        const auto& keys = rule.At(L"keys").array;
+        const auto binding = scope + L"/" + id + L"@" + version;
+        if ((scope != L"fixed" && scope != L"github") || !chain::ValidId(id) || !Hex(policy,64) || keys.empty() ||
+            keys.size() > 32 || !ids.insert(binding).second) throw automation::Invalid("invalid-settings-binding");
+        chain::CompareVersion(version,version);
+        auto& allowed = result[binding + L":" + policy];
+        for (const auto& key : keys)
+            if (!chain::settings::Key(key.String()) || !allowed.insert(key.String()).second) throw automation::Invalid("invalid-settings-key");
+    }
+    return result;
+}
+inline const SettingsGrants& EmbeddedGrants() {
+    static const SettingsGrants grants = []() -> SettingsGrants {
+        try {
+            const auto data = chatroute::Asset(111,false);
+            if (data.size() > 65536 || Sha256(data) != SettingsSnapshotSha256) return {};
+            const auto json = automation::ParseJson(data);
+            if (!Hex(json.At(L"commit").String(),40)) return {};
+            return Grants(json.At(L"catalog"));
+        } catch (const automation::Invalid&) { return {}; }
+        catch (const IoError&) { return {}; }
+    }();
+    return grants;
+}
+// The manifest parser validates every value and binds the destination. A grant only narrows the keys.
+inline bool AllowedSettings(const Json& overrides, const Json& rule, bool source, const SettingsGrants& grants) {
+    overrides.Fields({L"enabled",L"settings"});
+    if (!overrides.Has(L"settings")) return true;
+    const auto& values = overrides.At(L"settings");
+    if (values.type != Json::Type::Object) return false;
+    const auto& version = rule.At(source ? L"minimumVersion" : L"version").String();
+    const auto& policy = rule.At(source ? L"launchPolicySha256" : L"manifestSha256").String();
+    const auto match = grants.find((source ? L"github/" : L"fixed/") + rule.At(L"id").String() + L"@" + version + L":" + policy);
+    if (match == grants.end()) return false;
+    for (const auto& pair : values.object) if (!match->second.count(pair.first)) return false;
+    return true;
 }
 
 // Only the build's immutable resource can establish provenance. A missing or
@@ -93,12 +148,13 @@ inline void NormalizeRoute(Json& manifest) {
 // Fixed builds and manifest releases use canonical JSON. Individual assets must match byte for byte.
 inline bool MatchesBuild(const Json& item, const chain::Entry& entry, const Json& overrides,
     Json manifest, std::string_view display, const std::wstring& isolatedRoot,
-    const std::map<std::wstring, DWORD>* sizes = nullptr, std::string_view raw = {}) {
+    const std::map<std::wstring, DWORD>* sizes = nullptr, std::string_view raw = {},
+    const Json* liveSource = nullptr, const SettingsGrants& grants = EmbeddedGrants()) {
     try {
         if (entry.kind != companions::Kind::Exe || display.empty() || entry.id != item.At(L"id").String() ||
             entry.version != item.At(L"version").String() || entry.name != item.At(L"name").String() ||
             manifest.At(L"entry").At(L"path").String() != item.At(L"entry").String()) return false;
-        overrides.Fields({L"enabled"});
+        if (!AllowedSettings(overrides, liveSource ? *liveSource : item, liveSource != nullptr, grants)) return false;
         if (entry.id == chatroute::Id) NormalizeRoute(manifest);
         const auto& definition = item.At(L"manifestSha256").String(64);
         const auto& labels = item.At(L"displaySha256").String(64);

@@ -143,7 +143,7 @@ inline std::wstring Candidate(const Catalog& fixed, const Json& rule, const chai
             }
         }
         const auto& minimum = rule.At(L"minimumVersion").String();
-        record.At(L"overrides").Fields({L"enabled"});
+        if (!AllowedSettings(record.At(L"overrides"), rule, true, EmbeddedGrants())) return {};
         if (labels.empty() || entry.kind != companions::Kind::Exe || entry.id != rule.At(L"id").String() ||
             entry.name != rule.At(L"name").String() || chain::CompareVersion(entry.version, minimum) < 0 ||
             manifest.At(L"entry").At(L"path").String() != rule.At(L"entry").String() ||

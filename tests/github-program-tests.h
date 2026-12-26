@@ -11,6 +11,29 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         try { fn(); } catch (const automation::Invalid&) { return true; }
         return false;
     };
+    {
+        const auto bytes = setup::chatroute::Asset(111,false);
+        REQUIRE(Sha256(bytes) == SettingsSnapshotSha256);
+        const auto doc=ParseJson(setup::chatroute::Asset(112,false));
+        const auto grants = Grants(doc);
+        auto pin = ParseJson(R"({"id":"org.example.utility","version":"1.0.0"})");
+        pin[L"manifestSha256"]=Json(std::wstring(64,L'a'));
+        const auto permitted=ParseJson(R"({"settings":{"mode":"a"}})");
+        REQUIRE(AllowedSettings(permitted,pin,false,grants));
+        REQUIRE(!AllowedSettings(permitted,pin,false,{}));
+        REQUIRE(!AllowedSettings(ParseJson(R"({"settings":{"other":true}})"),pin,false,grants));
+        REQUIRE(rejected([&] { AllowedSettings(ParseJson(R"({"arguments":["fake"]})"),pin,false,grants); }));
+        pin[L"manifestSha256"]=Json(std::wstring(64,L'b'));
+        REQUIRE(!AllowedSettings(permitted,pin,false,grants));
+        auto active=doc;
+        active[L"rules"].array[0][L"scope"]=Json(L"github");
+        pin[L"launchPolicySha256"]=Json(std::wstring(64,L'a'));
+        pin[L"minimumVersion"]=Json(L"1.0.0");
+        REQUIRE(AllowedSettings(permitted,pin,true,Grants(active)) && !AllowedSettings(permitted,pin,true,grants));
+        auto duplicate = active.At(L"rules").array.front();
+        active[L"rules"].array.push_back(duplicate);
+        REQUIRE(rejected([&] { Grants(active); }));
+    }
     const auto embedded = setup::chatroute::Asset(110,false);
     REQUIRE(Sha256(embedded) == SourceSnapshotSha256 && github::ApprovedRules(embedded+" ").empty());
     const auto approved = github::ApprovedRules(embedded);

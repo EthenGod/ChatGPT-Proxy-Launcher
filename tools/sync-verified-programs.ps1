@@ -6,14 +6,16 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
     [Parameter(ParameterSetName='Sync')][switch]$Check,
     [switch]$GitHubSources,
+    [switch]$Settings,
     [Parameter(ParameterSetName='Review', Mandatory)][string]$ReviewFile
 )
 $ErrorActionPreference = 'Stop'
 $repo = 'EthenGod/ChatGPT-Launcher-Verified-Programs'
 $Commit = $Commit.ToLowerInvariant()
-$fileName = if ($GitHubSources) { 'github-sources.json' } else { 'catalog.json' }
-$pinName = if ($GitHubSources) { 'SourceSnapshotSha256' } else { 'SnapshotSha256' }
-$localName = if ($GitHubSources) { 'VerifiedSources.json' } else { 'VerifiedPrograms.json' }
+if ($Settings -and $GitHubSources) { throw 'Choose one catalog' }
+$fileName = if ($Settings) { 'settings-rules.json' } elseif ($GitHubSources) { 'github-sources.json' } else { 'catalog.json' }
+$pinName = if ($Settings) { 'SettingsSnapshotSha256' } elseif ($GitHubSources) { 'SourceSnapshotSha256' } else { 'SnapshotSha256' }
+$localName = if ($Settings) { 'VerifiedSettings.json' } elseif ($GitHubSources) { 'VerifiedSources.json' } else { 'VerifiedPrograms.json' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 function Get-CatalogDigest([byte[]]$Bytes) {
     $hash = [Security.Cryptography.SHA256]::Create()
@@ -59,10 +61,20 @@ if (!$ReviewFile) {
     }
 }
 $doc = $json | ConvertFrom-Json
-$field = if ($GitHubSources) { 'sources' } else { 'programs' }
+$field = if ($Settings) { 'rules' } elseif ($GitHubSources) { 'sources' } else { 'programs' }
 if ($doc.schemaVersion -ne 1 -or $doc.$field -isnot [array] -or $doc.$field.Count -gt 128) { throw 'Invalid catalog' }
 $seen = @{}
 foreach ($item in $doc.$field) {
+    if ($Settings) {
+        $key = "$($item.scope)/$($item.id)@$($item.version)"
+        if ($seen.ContainsKey($key) -or $item.scope -cnotin 'fixed','github' -or !$item.id -or !$item.version -or
+            $item.policySha256 -cnotmatch '^[a-f0-9]{64}$' -or $item.keys -isnot [array] -or
+            !$item.keys.Count -or $item.keys.Count -gt 32 -or ($item.keys -cnotmatch '^[a-z][A-Za-z0-9_]{0,47}$')) {
+            throw 'Invalid settings rule'
+        }
+        $seen[$key] = $true
+        continue
+    }
     if ($GitHubSources) {
         if ($item.type -cne 'github' -or !$item.id -or $seen.ContainsKey($item.id) -or
             $item.launchPolicySha256 -cnotmatch '^[0-9a-f]{64}$' -or $item.release.method -cnotin 'assets','manifest') {

@@ -70,4 +70,14 @@ if ([IO.File]::ReadAllText((Join-Path $test 'src\VerifiedSources.json')) -cne $s
 $mockPayload = $utf8.GetBytes($raw)
 try { $null = & $script -GitHubSources -Commit $sourceCommit; throw 'Fixed pin authorized sources' }
 catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
+$expectedFile = 'settings-rules.json'
+$doc = [IO.File]::ReadAllText((Join-Path $root 'src\VerifiedSettings.json'))
+$rev = ($doc | ConvertFrom-Json).commit
+$start = $doc.IndexOf([char]10) + 1
+$mockPayload = $utf8.GetBytes($doc.Substring($start, $doc.Length - 2 - $start))
+$null = & $script -Settings -Commit $rev
+$null = & $script -Settings -Commit $rev -Check
+$mockPayload = $utf8.GetBytes($doc)
+try { $null = & $script -Settings -Commit $rev; throw 'Unexpected settings grant' }
+catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
 Write-Host 'PASS offline catalogs: independent pins, atomic update, redirects, partial response, wrong commit and modified bytes'

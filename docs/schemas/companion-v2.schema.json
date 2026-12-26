@@ -5,6 +5,35 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "priority", "id", "name", "version", "requires", "entry", "readiness"],
   "$defs": {
+    "field": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key", "label", "type", "default", "apply"],
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z][A-Za-z0-9_]{0,47}$"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "group": {"type": "string", "minLength": 1, "maxLength": 80},
+        "help": {"type": "string", "minLength": 1, "maxLength": 256},
+        "type": {"enum": ["switch", "select", "number", "text", "multi", "file"]},
+        "default": {"type": ["string", "integer", "boolean", "array"]},
+        "apply": {"enum": ["immediate", "next", "restart"]},
+        "argument": {"type": "integer", "minimum": 0, "maximum": 127},
+        "min": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+        "max": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+        "choices": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+          "type": "object", "additionalProperties": false, "required": ["value","label"],
+          "properties": {"value":{"type":"string","minLength":1,"maxLength":80},"label":{"type":"string","minLength":1,"maxLength":80}}
+        }},
+        "when": {"type":"object","additionalProperties":false,"required":["key","equals"],
+          "properties":{"key":{"type":"string","maxLength":48},"equals":{"type":["string","boolean"]}}}
+      },
+      "allOf": [
+        {"if":{"properties":{"type":{"const":"number"}}},"then":{"required":["min","max"],"properties":{"default":{"type":"integer"}}}},
+        {"if":{"properties":{"type":{"enum":["select","multi"]}}},"then":{"required":["choices"]}},
+        {"if":{"properties":{"type":{"const":"switch"}}},"then":{"properties":{"default":{"type":"boolean"}}}},
+        {"if":{"properties":{"type":{"const":"multi"}}},"then":{"properties":{"default":{"type":"array","uniqueItems":true},"argument":false}}},
+        {"if":{"properties":{"type":{"enum":["select","file","text"]}}},"then":{"properties":{"default":{"type":"string"}}}}
+      ]
+    },
     "id": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$"},
     "version": {"type": "string", "maxLength": 32, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
     "relativePath": {"type": "string", "minLength": 1, "maxLength": 1024},
@@ -13,6 +42,7 @@
   "properties": {
     "schemaVersion": {"const": 2},
     "priority": {"enum": ["high", "normal", "low"]},
+    "settings": {"type": "array", "items": {"$ref": "#/$defs/field"}, "minItems": 1, "maxItems": 32},
     "id": {"$ref": "#/$defs/id"},
     "name": {"type": "string", "minLength": 1, "maxLength": 80},
     "version": {"$ref": "#/$defs/version"},

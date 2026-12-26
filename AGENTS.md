@@ -49,6 +49,7 @@
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。
+- `src/CompanionSettings.h` 校验 v2 清单的可编辑字段和条件，按键合并配置或替换固定位置的参数。设置授权快照为 `src/VerifiedSettings.json`。
 - `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和失败通知策略。
 - `src/NoticeClient.h` 仅在失败时校验同目录的通知程序。`src/LauncherNotice.cpp` 处理 Windows 通知和点击激活。`src/NoticeWindow.cpp`、`src/NoticeWindow.xaml` 显示详情。`tools/build-notice.cmd` 在启动器之前构建。`tests/notice-tests.cpp` 隔离校验通知和点击回调。
 - `tools/verify-launcher.ps1` 对照可信配置器的内嵌资源，离线核对启动器和通知程序。隔离负例见 `tests/delivery-tests.ps1`。

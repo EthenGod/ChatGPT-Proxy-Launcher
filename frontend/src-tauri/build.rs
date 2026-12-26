@@ -13,7 +13,9 @@ fn main() {
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let catalog_path = root.join("src/VerifiedPrograms.json");
     let source_path = root.join("src/VerifiedSources.json");
+    let settings_path = root.join("src/VerifiedSettings.json");
     for (path, field) in [
+        (&settings_path, "SettingsSnapshotSha256"),
         (&catalog_path, "SnapshotSha256"),
         (&source_path, "SourceSnapshotSha256"),
     ] {
@@ -158,6 +160,7 @@ fn main() {
     };
     resource(109, catalog_path);
     resource(110, source_path);
+    resource(111, settings_path);
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
