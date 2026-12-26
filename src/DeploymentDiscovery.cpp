@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "DeploymentDiscovery.h"
+#include "ReleaseVersion.h"
 #include "SetupCore.h"
 #include <shlobj.h>
 #include <wrl/client.h>
@@ -51,12 +52,8 @@ std::wstring ReadAppVersion(const std::wstring& path, bool includeReleaseLabel) 
     if (includeReleaseLabel && VerQueryValueW(data.data(), L"\\StringFileInfo\\040904B0\\ProductVersion", &value, &length)
         && value && length > version.size() + 2 && length <= 128) {
         const auto* text = static_cast<const wchar_t*>(value);
-        if (text[length - 1] == L'\0') {
-            const std::wstring label(text, length - 1);
-            if (label.compare(0, version.size() + 1, version + L"-") == 0 &&
-                label.find_first_not_of(L"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-", version.size() + 1) == std::wstring::npos)
-                return label;
-        }
+        if (text[length - 1] == L'\0' && updates::MatchesPreview({text,length-1},version))
+            return {text,length-1};
     }
     return version;
 }

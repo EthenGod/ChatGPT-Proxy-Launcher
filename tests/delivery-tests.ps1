@@ -101,13 +101,9 @@ function Read-Imports([string]$Path) {
     }
 }
 $update=Join-Path $projectRoot 'work/update/ChatGPTLauncherUpdate.exe'
-# Use a one-byte mapping to locate the exact payload, including embedded NULs.
-$raw=[Text.Encoding]::GetEncoding(28591)
-$updateBytes=[IO.File]::ReadAllBytes($update)
-$updateHash=[Security.Cryptography.SHA256]::Create().ComputeHash($updateBytes)
-Require ($raw.GetString([IO.File]::ReadAllBytes($launcher)).Contains($raw.GetString($updateHash))) 'Launcher did not pin this update helper'
-Require ($raw.GetString([IO.File]::ReadAllBytes($setup)).Contains($raw.GetString($updateBytes))) 'Setup embedded a different update helper'
-Write-Host 'PASS same-build update helper and launcher digest'
+$policy=Join-Path $projectRoot 'tools/release-level.json'
+& (Join-Path $projectRoot 'work/update-tests.exe') --resources $setup $launcher $update (Hash $policy) (Hash $update)
+Require ($LASTEXITCODE -eq 0) 'Wrong update helper, digest or release policy resource'
 foreach($exe in @($setup,$launcher,$notice,$update)) {
     $imports=@(Read-Imports $exe)
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable

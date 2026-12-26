@@ -115,6 +115,7 @@ $files = @(
     'src/SetupUpdate.h'
     'src/LauncherUpdate.cpp'
     'src/UpdateProgram.json'
+    'src/UpdateResources.rc'
     'src/UpdateDisplay.json'
     'src/AutomationContract.h'
     'src/AutomationIO.cpp'

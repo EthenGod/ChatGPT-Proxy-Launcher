@@ -116,7 +116,7 @@ int CheckInstalled() {
         const auto until=Time(Read(L"Rate"),L"until");
         if (until>now && until-now<=86400) { SetTime(L"Retry",until); return 0; }
         api::Transport get(4500);
-        const auto choice=Check(get,version,schedule.preview,schedule.important);
+        const auto choice=Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version));
         SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
         const auto delivered=L"Delivered."+choice.tag;
         if (Notify(choice.important,choice.tag,ReadTime(delivered.c_str())?choice.tag:L"")) {

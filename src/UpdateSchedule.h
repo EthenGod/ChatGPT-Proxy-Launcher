@@ -60,20 +60,26 @@ inline bool Notify(bool important,const std::wstring& recommended,const std::wst
 }
 inline std::wstring Directory(const std::wstring& root) { return root+L"\\LauncherUpdate"; }
 inline std::wstring Image(const std::wstring& root) { return Directory(root)+L"\\"+CheckerFile; }
+// Returned bytes are valid only while the containing PE image remains mapped.
+inline std::string_view ResourceBytes(HMODULE module,WORD id,DWORD limit) noexcept {
+    const auto res=FindResourceW(module,MAKEINTRESOURCEW(id),RT_RCDATA);
+    const auto size=res?SizeofResource(module,res):0;
+    if (!size || size>limit) return {};
+    const auto data=LoadResource(module,res);
+    const auto bytes=data?static_cast<const char*>(LockResource(data)):nullptr;
+    return bytes?std::string_view(bytes,size):std::string_view{};
+}
 inline bool Pinned(const std::wstring& root,automation::Handle& lock) {
-    const auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(105),RT_RCDATA);
-    if (!resource || SizeofResource(nullptr,resource)!=32) return false;
-    const auto loaded=LoadResource(nullptr,resource);
-    if (!loaded) return false;
-    const auto hash=LockResource(loaded);
+    const auto hash=ResourceBytes(nullptr,105,32);
+    if (hash.size()!=32) return false;
     const auto image=Image(root);
     automation::CheckPathUnderRoot(image,root);
     lock.Reset(CreateFileW(image.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
-    return hash && lock && GetFileInformationByHandle(lock.value,&info) && !info.nFileSizeHigh && info.nNumberOfLinks==1 &&
+    return lock && GetFileInformationByHandle(lock.value,&info) && !info.nFileSizeHigh && info.nNumberOfLinks==1 &&
         !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE)) &&
-        info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash);
+        info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash.data());
 }
 // The launcher never opens TOML or .env. A changed desktop image is the only automatic trigger.
 inline void BeforeLaunch(const std::wstring& root,PCWSTR chat) noexcept try {

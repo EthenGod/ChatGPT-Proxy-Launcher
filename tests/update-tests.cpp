@@ -3,7 +3,38 @@
 #include <cstdio>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
-int main() {
+namespace {
+// Read resources by ID. A matching byte sequence elsewhere in an EXE does not count.
+struct Image {
+    HMODULE module;
+    explicit Image(PCWSTR path):module(LoadLibraryExW(path,nullptr,
+        LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) {}
+    ~Image() { if (module) FreeLibrary(module); }
+    Image(const Image&)=delete;
+    Image& operator=(const Image&)=delete;
+    std::string_view Asset(WORD id) const {
+        return module?updates::ResourceBytes(module,id,8*1024*1024):std::string_view{};
+    }
+};
+int Resources(PCWSTR setupPath,PCWSTR launcherPath,PCWSTR helperPath,PCWSTR policyHash,PCWSTR helperHash) {
+    const Image configurator(setupPath),launcher(launcherPath),helper(helperPath);
+    const auto policy=configurator.Asset(116);
+    TEST(!policy.empty() && policy.size()<=2048 && policy==helper.Asset(116));
+    TEST(setup::programs::Sha256(policy)==policyHash);
+    const auto pin=launcher.Asset(105),embedded=configurator.Asset(113);
+    TEST(pin.size()==32 && !embedded.empty() && embedded.size()<=8*1024*1024);
+    TEST(setup::programs::Sha256(embedded)==helperHash);
+    BYTE hash[32]; DWORD size=sizeof(hash);
+    TEST(CryptStringToBinaryW(helperHash,0,CRYPT_STRING_HEXRAW,hash,&size,nullptr,nullptr) &&
+        size==sizeof(hash) && !memcmp(hash,pin.data(),size));
+    puts("PASS same-build update helper, launcher digest and embedded release policies");
+    return 0;
+}
+}
+
+int wmain(int argc,wchar_t** argv) {
+    if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
+    TEST(argc==1);
     using namespace updates;
     using automation::ParseJson;
     using automation::WriteJson;
@@ -66,12 +97,24 @@ int main() {
     };
     const auto alias=release(L"v1.5.1.0",false,3,L"normal",L"v1.5.1");
     TEST(rejected([&]{Inspect(alias,get);}));
+    TEST(MatchesPreview(L"1.5.3.0-rc.1",L"1.5.3") && !MatchesPreview(L"1.5.4-rc.1",L"1.5.3"));
+    TEST(!MatchesPreview(L"1.5.3-rc..1",L"1.5.3") && !MatchesPreview(L"1.5.3--rc",L"1.5.3"));
+    const std::wstring installed=L"1.5.3-beta.1";
+    const auto policy=R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.2"})";
+    const auto included=PreviewFix(installed,policy);
+    TEST(included==L"v1.5.2" && PreviewFix(L"1.5.3-beta.2",policy).empty());
+    TEST(PreviewFix(installed,"{}").empty() && PreviewFix(installed,"invalid").empty());
+    TEST(PreviewFix(installed,R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.3"})").empty());
+    TEST(PreviewFix(installed,R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.2-rc.1"})").empty());
     const auto stable=release(L"v1.5.3",false,1,L"normal",L"v1.5.2");
     const auto beta=release(L"v1.6.0-beta.10",true,2,L"preview",L"");
     auto& latest=routes[Base+L"/releases/latest"]=stable;
     auto& page=routes[Base+L"/releases?per_page=8&page=1"]=Json::Array();
     auto draft=beta; draft[L"draft"]=Json(true);
     page.array={draft,stable,beta};
+    TEST(Check(get,installed,false,true).important);
+    TEST(Check(get,installed,false,true,{},included).tag.empty());
+    TEST(Check(get,installed,true,false,{},included).tag==L"v1.6.0-beta.10");
     const auto previewAsset=Base+L"/releases/assets/2";
     auto offline=routes.extract(previewAsset);
     const auto recommendation=Check(get,L"1.5.0",true,false);

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "SetupResources.h"
 #include "AppVersion.h"
+#include "UpdateResources.rc"
 IDI_CHATGPT ICON "../assets/ChatGPT.ico"
 114 RCDATA "UpdateProgram.json"
 115 RCDATA "UpdateDisplay.json"

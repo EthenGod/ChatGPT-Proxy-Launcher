@@ -28,6 +28,21 @@ inline bool PowerShell() {
     while(Process32NextW(list.value,&e));
     return false;
 }
+// A larger preview version alone never proves that a stable fix was included.
+inline std::wstring PreviewFix(const std::wstring& installed,std::string_view policy) try {
+    const auto doc=automation::ParseJson(policy,2048);
+    doc.Fields({L"tag",L"level",L"latestImportant"});
+    if (doc.At(L"tag").String(128)!=L"v"+installed || doc.At(L"level").String()!=L"preview") return {};
+    const auto& fix=doc.At(L"latestImportant").String(128);
+    if (fix.empty()) return {};
+    const Version current(installed);
+    const auto previous=FromTag(fix);
+    return !current.Stable() && previous.Stable() && previous.Compare(current)<0 ? fix : L"";
+} catch (const automation::Invalid&) { return {}; }
+inline std::wstring IncludedFix(const std::wstring& installed) {
+    if (installed.find(L'-')==installed.npos) return {};
+    return PreviewFix(installed,ResourceBytes(nullptr,116,2048));
+}
 inline bool Reuse(const Json& cache,ULONGLONG now,const std::wstring& scope) {
     const auto last=Time(cache,L"checked");
     return last && now>=last && now-last<600 && cache.Has(L"scope") && cache.At(L"scope").text==scope &&
@@ -50,7 +65,9 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
     }
     const auto now=Now();
     const auto cache=Read(L"Setup");
-    const auto scope=setup::programs::Sha256(automation::Utf8(std::wstring(L"" APP_RELEASE_VERSION)+(preview?L":1:":L":0:")+branch));
+    const std::wstring installed=L"" APP_RELEASE_VERSION;
+    const auto fix=IncludedFix(installed);
+    const auto scope=setup::programs::Sha256(automation::Utf8(installed+L":"+fix+(preview?L":1:":L":0:")+branch));
     Require(scope.size()==64);
     try {
         const auto until=Time(Read(L"Rate"),L"until");
@@ -63,7 +80,7 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
                 return result;
             }
             api::Transport get(10000,stop);
-            candidate=Check(get,L"" APP_RELEASE_VERSION,preview,false,branch);
+            candidate=Check(get,installed,preview,false,branch,fix);
             auto data=Json::Object();
             data[L"scope"]=Json(scope); data[L"tag"]=Json(candidate.tag);
             data[L"important"]=Json(candidate.important); data[L"checked"]=Json::Number(now);

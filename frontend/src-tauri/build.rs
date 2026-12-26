@@ -173,6 +173,7 @@ fn main() {
     );
     resource(114, root.join("src/UpdateProgram.json"));
     resource(115, root.join("src/UpdateDisplay.json"));
+    resource(116, root.join("tools/release-level.json"));
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));

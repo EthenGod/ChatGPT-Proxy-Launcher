@@ -15,12 +15,9 @@ inline bool Exists(const std::wstring& path) {
     throw automation::IoError(code);
 }
 inline std::string_view Asset(WORD id) {
-    const auto res=FindResourceW(nullptr,MAKEINTRESOURCEW(id),RT_RCDATA);
-    const auto bytes=res?SizeofResource(nullptr,res):0;
-    const auto loaded=res?LoadResource(nullptr,res):nullptr;
-    const auto data=loaded?LockResource(loaded):nullptr;
-    if (!data || !bytes || bytes>8*1024*1024) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
-    return {static_cast<const char*>(data),bytes};
+    const auto bytes=updates::ResourceBytes(nullptr,id,8*1024*1024);
+    if (bytes.empty()) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
+    return bytes;
 }
 inline std::wstring State(const Paths& paths) { return Join(paths.defaultDirectory,L"update-install.json"); }
 inline Json ParseState(const std::string& raw) {

@@ -60,6 +60,11 @@ struct Version {
         return aText.empty() ? (bText.empty()?0:-1) : 1;
     }
 };
+// Accept only well-formed preview labels for the numeric PE version we read.
+inline bool MatchesPreview(std::wstring_view label,std::wstring_view numeric) try {
+    if (label.find(L'-')==label.npos) return false;
+    return Version(label).numbers==Version(numeric).numbers;
+} catch (const automation::Invalid&) { return false; }
 inline Version FromTag(const std::wstring& tag) {
     Require(tag.size()>1 && tag[0]==L'v');
     return Version(std::wstring_view(tag).substr(1));
