@@ -72,7 +72,8 @@ struct Verified {
 // themselves can be reused across observations, never a local verdict or an unsigned high water mark.
 class Cache {
     std::mutex mutex;
-    std::string pointer, records;
+    std::string pointer;
+    std::shared_ptr<const std::string> records;
     std::wstring stamp, digest, commit;
     github::Names checked;
     bool reusable=false;
@@ -85,7 +86,8 @@ public:
     void Clear() {
         std::lock_guard lock(mutex);
         ++generation;
-        pointer.clear(); records.clear(); stamp.clear(); digest.clear(); checked.clear();
+        reusable=false;
+        pointer.clear(); records.reset(); stamp.clear(); digest.clear(); checked.clear();
     }
     template<class Get,class Mirror,class Record>
     Verified Read(const Root& root,const feed::Ticket& ticket,const github::Rules& rules,const Catalog& fixed,
@@ -94,7 +96,8 @@ public:
         if (!ticket.settings.Direct() || (mirrored && !ticket.settings.later))
             throw automation::Invalid("stale-index");
         Verified result;
-        std::string head,body;
+        std::string head;
+        std::shared_ptr<const std::string> body;
         auto now=feed::Now();
         result.fetched=GetTickCount64();
         {
@@ -104,10 +107,11 @@ public:
             if (!fresh && reusable && stamp==ticket.stamp && !pointer.empty() && now>=observed &&
                 now-observed<static_cast<long long>(github::ReuseMs/1000) &&
                 result.fetched-fetched<github::ReuseMs) {
-                head=pointer; result.commit=commit;
-                result.checked=checked; result.fetched=fetched; now=observed;
+                head=std::move(pointer); result.commit=commit;
+                result.checked=std::move(checked); result.fetched=fetched; now=observed;
                 result.hot=true;
-            } else reusable=false;
+            }
+            reusable=false;
         }
         if (!result.hot) {
             result.commit=CurrentCommit(get);
@@ -139,8 +143,9 @@ public:
             Check(pending.At(L"schemaVersion").Integer(1,1) && Denials(pending.At(L"denied"))==state.denied);
         }
         Check(!*ticket.cancelled);
-        if (body.empty()) body=mirrored?mirror():get(At(result.commit,L"release-index/records.json"),github::Format::Catalog);
-        result.bundle=ReadBundle(root,state,body,rules,fixed,feed::Now());
+        if (!body) body=std::make_shared<const std::string>(mirrored?mirror():
+            get(At(result.commit,L"release-index/records.json"),github::Format::Catalog));
+        result.bundle=ReadBundle(root,state,*body,rules,fixed,feed::Now());
         {
             std::lock_guard lock(mutex);
             Current(result,ticket);
@@ -170,6 +175,10 @@ public:
             return github::Document(get(path,github::Format::Metadata),github::MaxMetadata);
         };
         auto release=std::async([&]{return read(base+L"/releases/"+std::to_wstring(Id(history.At(L"release"))));});
+        // The signed record already binds the tag. Recheck all three public endpoints together.
+        auto target=std::async([&] {
+            return github::ResolveTag(read,base,github::TagRef(read,base,history.At(L"tag").String()));
+        });
         const auto scope=key.substr(0,key.size()-64);
         if (!v.repositories.count(scope)) {
             github::Repository(read(base),repo,Id(rule.At(L"repositoryId")),Id(rule.At(L"ownerId")));
@@ -177,18 +186,28 @@ public:
         }
         auto live=github::Identify(release.get(),base);
         Check(live.At(L"tag").String()==history.At(L"tag").String());
-        live[L"commit"]=Json(github::ResolveTag(read,base,github::TagRef(read,base,live.At(L"tag").String())));
+        live[L"commit"]=Json(target.get());
         Check(github::Hash(live)==history.At(L"identity").String());
         v.checked.insert(key);
     }
     template<class Get>
     void Finish(Verified& v,const feed::Ticket& ticket,Get& get) {
-        if (!v.hot || v.contacted) Check(Head(get)==v.commit);
+        if (!v.hot || v.contacted) {
+            {
+                std::lock_guard lock(mutex);
+                Current(v,ticket);
+            }
+            Check(Head(get)==v.commit);
+        }
         std::lock_guard lock(mutex);
         Current(v,ticket);
-        reusable=true;
         pointer=std::move(v.head);
         checked=std::move(v.checked);
+        reusable=true;
+    }
+    void Validate(const Verified& v,const feed::Ticket& ticket) {
+        std::lock_guard lock(mutex);
+        Current(v,ticket);
     }
 };
 template<class Get>

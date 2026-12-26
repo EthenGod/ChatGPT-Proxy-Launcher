@@ -309,7 +309,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     const auto latest = ParseJson(R"({"id":7,"tag_name":"suite-v5","draft":false,"prerelease":false,"immutable":true,
         "url":"https://api.github.com/repos/EthenGod/ChatGPT-Proxy-Launcher/releases/7",
         "published_at":"2026-01-01T00:00:00Z","assets":[]})");
-    REQUIRE(index_test::CheckBundle(root,isolated,catalog,collision,source,rules,attachment,latest,key)==0);
+    REQUIRE(index_test::CheckBundle(root,isolated,catalog,collision,source,rules,attachment,latest,key,package)==0);
     const auto asset = [](const std::wstring& name, int index, const std::string& bytes) {
         auto info = Json::Object();
         info[L"name"] = Json(name);

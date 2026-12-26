@@ -70,17 +70,18 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
     const auto scope=setup::programs::Sha256(automation::Utf8(installed+L":"+fix+(preview?L":1:":L":0:")+branch));
     Require(scope.size()==64);
     try {
-        const auto until=Time(Read(L"Rate"),L"until");
         Recommendation candidate;
         if (!manual && Reuse(cache,now,scope)) {
             candidate={cache.At(L"tag").String(128),cache.At(L"important").Bool()};
         } else {
+            const auto until=Time(Read(L"Rate"),L"until");
             if (until>now && until-now<=86400) {
                 result[L"status"]=Json(L"limit");
                 return result;
             }
             api::Transport get(10000,stop);
             candidate=Check(get,installed,preview,false,branch,fix);
+            Require(!stop || !stop->load());
             auto data=Json::Object();
             data[L"scope"]=Json(scope); data[L"tag"]=Json(candidate.tag);
             data[L"important"]=Json(candidate.important); data[L"checked"]=Json::Number(now);

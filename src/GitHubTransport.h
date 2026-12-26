@@ -79,6 +79,12 @@ class Transport {
         DWORD on = WINHTTP_ENABLE_SSL_REVOCATION;
         Check(WinHttpSetOption(h, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off)) &&
             WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_FEATURE, &on, sizeof(on)));
+        // Only compress public API metadata. Keep manifest, policy and catalog byte streams exact.
+        if (format==Format::Metadata) {
+            DWORD coding=WINHTTP_DECOMPRESSION_FLAG_GZIP;
+            // Older transports can fall back to identity. Bound the decoded bytes in both cases.
+            (void)WinHttpSetOption(h,WINHTTP_OPTION_DECOMPRESSION,&coding,sizeof(coding));
+        }
         const auto headers = format == Format::Manifest ? L"Accept: application/octet-stream\r\n" :
             (format == Format::Catalog || format == Format::Policy) ? L"Accept: application/vnd.github.raw+json\r\n" : L"Accept: application/vnd.github+json\r\n";
         Check(WinHttpSendRequest(h, headers, static_cast<DWORD>(-1), nullptr,0,0,0) != FALSE);
@@ -113,10 +119,14 @@ class Transport {
         Check(status == 200);
         const auto limit = format == Format::Metadata ? MaxMetadata : format == Format::Policy ? 2048u : MaxDocument;
         std::string body;
-        char buffer[4096];
+        // Do not allocate based on an untrusted Content-Length.
+        char buffer[8192];
         for (;;) {
             DWORD count{};
-            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
+            const auto room=(std::min)(sizeof(buffer),limit-body.size()+1);
+            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline &&
+                WinHttpReadData(h,buffer,static_cast<DWORD>(room),&count) && GetTickCount64() < deadline &&
+                (!cancelled || !cancelled->load()));
             if (!count) return body;
             Check(count <= limit - body.size());
             body.append(buffer,count);

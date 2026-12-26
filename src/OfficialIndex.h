@@ -157,6 +157,13 @@ inline Json NextMark(const Root& root,const Status& status,const Json& prior,lon
 using Versions=std::map<std::wstring,github::Release>;
 struct Bundle {
     std::map<std::wstring,Versions> programs;
+    // Each ID appears at most once per batch. Transfer its parsed record to the verifier.
+    std::shared_ptr<github::Release> Take(const std::wstring& id,const std::wstring& version) {
+        const auto it=programs.find(id);
+        if (it==programs.end()) return {};
+        auto row=it->second.extract(version);
+        return row.empty()?nullptr:std::make_shared<github::Release>(std::move(row.mapped()));
+    }
     const github::Release* Find(const std::wstring& id,const std::wstring& version) const {
         const auto it=programs.find(id);
         if (it==programs.end()) return nullptr;

@@ -65,7 +65,8 @@ inline Json Claim(PCWSTR purpose) {
     return item;
 }
 static int CheckBundle(const std::wstring& root,const std::wstring& isolated,const Catalog& catalog,const Catalog& collision,
-                       const Json& rule,const github::Rules& rules,const Json& build,const Json& latest,const std::wstring& candidate) {
+                       const Json& rule,const github::Rules& rules,const Json& build,const Json& latest,const std::wstring& candidate,
+                       const std::wstring& package) {
     using automation::WriteJson;
     const auto rejected=[](auto call){try { call(); } catch(const automation::Invalid&) { return true; } return false;};
     const Key signing, renewal;
@@ -195,21 +196,53 @@ static int CheckBundle(const std::wstring& root,const std::wstring& isolated,con
     const auto load=[&](bool fresh){return cache.Read(pin,ticket,rules,catalog,fetch,mirror,advance,fresh);};
     github::SourceChecks checks;
     checks.try_emplace(id,candidate);
-    const auto never=[](const auto&,github::Format)->std::string { throw automation::Invalid("unexpected-network"); };
+    unsigned saved=0;
+    const auto save=[&](const auto&,const Json&){++saved;};
+    const auto verify=[&](auto& index,auto& get) {
+        SignedReview review{cache,index,ticket};
+        return VerifySources(root,isolated,catalog,rules,{},checks,get,save,nullptr,true,{},nullptr,nullptr,&review);
+    };
     for (int pass=0;pass<3;++pass) {
         calls=0;
         const auto start=std::chrono::steady_clock::now();
         auto verified=load(pass==2);
-        const auto confirm=[&](const auto&,const Json& history){cache.Confirm(verified,ticket,rule,history,fetch);};
-        const auto rows=VerifySources(root,isolated,catalog,rules,{},checks,never,confirm,
-            nullptr,true,{},nullptr,nullptr,&verified);
-        cache.Confirm(verified,ticket,rule,verified.bundle.Find(id,version)->history,fetch);
-        cache.Finish(verified,ticket,fetch);
+        const auto rows=verify(verified,fetch);
+        REQUIRE(saved==static_cast<unsigned>(pass+1));
         REQUIRE(rows.array.size()==1 && rows.array[0].At(L"signedIndex").Bool() &&
             rows.array[0].At(L"verificationKind").String()==L"source" && calls==(pass==0?10:pass==1?0:6));
         printf("OFFICIAL event %d calls=%d %.2f ms\n",pass,calls.load(),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }
+    // The local package can change while the release or closing ref is on the wire.
+    auto changedOnDisk=load(true);
+    const auto original=automation::ReadBytes(package);
+    const auto swapAtFinish=[&](const std::wstring& path,github::Format format) {
+        if (path==official::CatalogBase+L"/git/ref/heads/main") Put(package,original+" ");
+        return fetch(path,format);
+    };
+    const auto staleRows=verify(changedOnDisk,swapAtFinish);
+    Put(package,original);
+    REQUIRE(staleRows.array.empty() && saved==3);
+    auto fork=load(true);
+    reference[L"object"][L"sha"]=Json(std::wstring(40,L'2'));
+    REQUIRE(rejected([&]{verify(fork,fetch);}) && saved==3);
+    reference[L"object"][L"sha"]=Json(commit);
+    auto invalidated=load(true);
+    std::promise<void> closing,cleared;
+    auto resumed=cleared.get_future();
+    const auto clearAtFinish=[&](const std::wstring& path,github::Format format) {
+        if (path==official::CatalogBase+L"/git/ref/heads/main") {
+            closing.set_value();
+            if (resumed.wait_for(std::chrono::seconds(5))!=std::future_status::ready)
+                throw std::runtime_error("cache clear blocked by a network wait");
+        }
+        return fetch(path,format);
+    };
+    auto worker=std::async(std::launch::async,[&]{return rejected([&]{verify(invalidated,clearAtFinish);});});
+    const auto reached=closing.get_future().wait_for(std::chrono::seconds(5));
+    cache.Clear();
+    cleared.set_value();
+    REQUIRE(worker.get() && reached==std::future_status::ready && saved==3);
     limited=true;
     REQUIRE(rejected([&]{load(true);}) && rejected([&]{load(false);}));
     limited=false;

@@ -119,8 +119,10 @@ int CheckInstalled() {
         api::Transport get(4500);
         const auto choice=Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version));
         SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
+        if (choice.tag.empty()) return 0;
         const auto delivered=L"Delivered."+choice.tag;
-        if (Notify(choice.important,choice.tag,ReadTime(delivered.c_str())?choice.tag:L"")) {
+        const bool deliveredBefore=!choice.important && ReadTime(delivered.c_str())!=0;
+        if (Notify(choice.important,choice.tag,deliveredBefore?choice.tag:L"")) {
             bool shown=false;
             try {shown=Toast(choice);} catch (...) {}
             if (shown && !choice.important) SetTime(delivered.c_str(),now);

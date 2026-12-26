@@ -120,7 +120,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog = setup::programs::EmbeddedCatalog(),
     std::wstring_view selected = {}, const github::Rules& rules = github::EmbeddedRules(), github::SourceChecks* checks = nullptr,
     const github::Rules& projects = github::EmbeddedProjects(), bool preparing = false,
-    const feed::Index* external = nullptr, const official::Verified* signedIndex = nullptr) {
+    const feed::Index* external = nullptr, official::Bundle* signedIndex = nullptr) {
     std::optional<official::Status> known;
     const auto wanted = [&](const std::wstring& id) {
         return checks ? checks->count(id) != 0 : selected.empty() || selected == id;
@@ -213,8 +213,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
                     check->version = entry.version;
                     check->customSettings = record.json.At(L"overrides").Has(L"settings");
                     if (signedIndex) {
-                        const auto release=signedIndex->bundle.Find(entry.id,entry.version);
-                        if (release) check->release=std::make_shared<github::Release>(*release);
+                        check->release=signedIndex->Take(entry.id,entry.version);
                     } else if (external && !check->customSettings) {
                         const auto release=external->releases.find(entry.version);
                         if (release!=external->releases.end())
@@ -253,6 +252,11 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
 }
+struct SignedReview {
+    official::Cache& cache;
+    official::Verified& index;
+    const feed::Ticket& ticket;
+};
 struct OriginReview {
     github::Names withdrawn;
     const feed::Index* directory = nullptr;
@@ -263,23 +267,36 @@ template<class Get, class Save>
 Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, const setup::programs::Catalog& catalog,
     const github::Rules& rules, const github::Rules& projects, github::SourceChecks checks, Get& get, Save save,
     github::Recent* recent = nullptr, bool fresh = false, std::wstring_view linkId = {}, const feed::Index* external = nullptr,
-    OriginReview* origin = nullptr,const official::Verified* signedIndex = nullptr) {
+    OriginReview* origin = nullptr,SignedReview* signedIndex = nullptr) {
     github::Check(!checks.empty() && checks.size() <= 128);
     for (const auto& [id,check] : checks)
         github::Check(rules.count(id) && setup::programs::Hex(check.expected,64));
     const auto since = GetTickCount64();
     const auto token = recent ? recent->Begin(checks,rules,projects,fresh,since) : 0;
-    const auto read = [&](bool preparing) {
+    const auto read = [&](bool preparing,official::Bundle* pending=nullptr) {
         ProgramList list;
         std::vector<std::wstring> targets;
-        ListRegistered(root,list,targets,isolatedRoot,catalog,linkId,rules,&checks,projects,preparing,external,signedIndex);
+        ListRegistered(root,list,targets,isolatedRoot,catalog,linkId,rules,&checks,projects,preparing,external,pending);
         github::Check(!list.incomplete);
         return std::move(list.entries);
     };
     const bool cold = std::any_of(checks.begin(),checks.end(),[](const auto& pair) { return !pair.second.cached; });
+    auto rows=Json::Array();
+    bool localComplete=false;
     if (signedIndex) {
-        github::Check(!external && !recent && signedIndex->state.stamp.expires>feed::Now());
-        for (auto& entry:checks) entry.second.since=since;
+        auto& [cache,index,ticket]=*signedIndex;
+        github::Check(!external && !recent && index.state.stamp.expires>feed::Now());
+        // A warm pass usually needs just one scan. Never use its local verdict across an HTTP wait.
+        rows=read(!index.hot,&index.bundle);
+        for (auto& [id,item]:checks) {
+            if (!item.release) continue;
+            item.since=since;
+            try { cache.Confirm(index,ticket,rules.at(id),item.release->history,get); }
+            catch (const automation::Invalid&) { item.release.reset(); }
+            catch (const automation::IoError&) { item.release.reset(); }
+        }
+        cache.Finish(index,ticket,get);
+        localComplete=index.hot && !index.contacted;
     } else if (external) {
         // External directories cannot exercise project or settings grants. They only narrow
         // the already approved source rules and never replace a pinned version.
@@ -328,9 +345,10 @@ Json VerifySources(const std::wstring& root, const std::wstring& isolatedRoot, c
         for (auto& [id,item] : checks)
             if (item.cached && !requests.StillAllowed(rules.at(id),*item.release)) item.release.reset();
     }
-    if (!external && !signedIndex && std::none_of(checks.begin(),checks.end(),[](const auto& pair) { return pair.second.release; }))
+    if (!external && std::none_of(checks.begin(),checks.end(),[](const auto& pair) { return pair.second.release; }))
         return Json::Array();
-    auto rows = read(false);
+    if (!localComplete) rows=read(false);
+    if (signedIndex) signedIndex->cache.Validate(signedIndex->index,signedIndex->ticket);
     for (const auto& row : rows.array) {
         const auto& id = row.At(L"id").String();
         auto& item = checks.at(id);
@@ -511,8 +529,8 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
             // No fallback for enrolled programs. The same signed status covers the entire batch.
             verified=official::Load(officialCache,directories,ticket,get,fresh);
             auto& state=verified->state;
+            SignedReview reviewIndex{officialCache,*verified,ticket};
             const auto saveSigned=[&](const auto& program,const Json& history) {
-                officialCache.Confirm(*verified,ticket,rules.at(program),history,get);
                 directories.Current(ticket,{},[&] {
                     official::Observe(root,state,false);
                     feed::CheckVeto(program,rules.at(program));
@@ -520,7 +538,7 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
                 });
             };
             proofs=VerifySources(paths.defaultDirectory,L"",catalog,rules,github::EmbeddedProjects(),
-                std::move(enrolled),get,saveSigned,nullptr,true,id,nullptr,nullptr,&*verified);
+                std::move(enrolled),get,saveSigned,nullptr,true,id,nullptr,nullptr,&reviewIndex);
         }
         if (!mirror && !checks.empty()) {
             const auto save=[&](const auto& program,const Json& history) {
@@ -536,7 +554,7 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
             directories.Current(ticket,{},revoke);
             for (auto& row:rows.array) proofs.array.push_back(std::move(row));
         }
-        if (verified) officialCache.Finish(*verified,ticket,get);
+        if (verified) officialCache.Validate(*verified,ticket);
         directories.Current(ticket,{},[&] {
             if (verified) {
                 official::Observe(root,verified->state,false);

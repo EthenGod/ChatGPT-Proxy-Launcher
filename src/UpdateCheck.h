@@ -66,7 +66,7 @@ inline void Labels(Release& r,const Json& manifest) {
     }
 }
 template<class Get>
-Release Inspect(const Json& data, Get& get) {
+Release Inspect(const Json& data, Get& get, std::wstring_view compared={}) {
     Release r{data.At(L"tag_name").String(128),{},data.At(L"prerelease").Bool()};
     const auto version=FromTag(r.tag);
     Require(r.preview!=version.Stable() && !data.At(L"draft").Bool() &&
@@ -87,10 +87,13 @@ Release Inspect(const Json& data, Get& get) {
         }
     }
     Require(setup);
-    if (!item && version.Compare(Version(L"1.4.2"))<=0) return r;
-    Require(data.At(L"immutable").Bool());
+    const bool historical=!item && version.Compare(Version(L"1.4.2"))<=0;
+    if (historical && compared.empty()) return r;
+    if (!historical) Require(data.At(L"immutable").Bool());
     auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
     const auto commit=api::ResolveTag(metadata,Base,api::TagRef(metadata,Base,r.tag));
+    Require(compared.empty() || compared==commit);
+    if (historical) return r;
     const auto policy=api::Document(get(PolicyPath(commit),api::Format::Policy),2048);
     Labels(r,policy);
     if (item) {
@@ -105,17 +108,21 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
                      const std::wstring& branch={},const std::wstring& installedFix={}) {
     Require(Branch(branch));
     auto metadata=[&](const std::wstring& path){return api::Document(get(Base+path,api::Format::Metadata),api::MaxMetadata);};
+    preview=preview && !onlyImportant;
     const bool list=preview || !branch.empty();
     // The worker only reads a public path in our fixed repository. Its future joins before
     // this scope can release the transport. Inspect no release until the owner is checked.
     auto first=std::async([&]{return metadata(list?L"/releases?per_page=8&page=1":L"/releases/latest");});
+    std::future<Json> branchTip;
+    if (!branch.empty()) branchTip=std::async([&]{return metadata(L"/branches/"+Escape(branch));});
     api::Repository(metadata(L""),Repository,1416917976,168217836);
     Json stable, recent;
+    std::wstring stableCommit,previewCommit;
     if (!list) stable=first.get();
     else {
         std::wstring head;
         if (!branch.empty()) {
-            const auto ref=metadata(L"/branches/"+Escape(branch));
+            const auto ref=branchTip.get();
             head=ref.At(L"commit").At(L"sha").String(40);
             Require(ref.At(L"name").String()==branch && setup::programs::Hex(head,40) &&
                 head.find_first_not_of(L'0')!=head.npos);
@@ -150,6 +157,11 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
                     const auto& status=result.At(L"status").String();
                     if (status==L"behind" || status==L"diverged") continue;
                     Require(status==L"ahead" || status==L"identical");
+                    // A branch and a tag can share a name. Bind the compared base to the resolved tag.
+                    const auto& base=result.At(L"base_commit").At(L"sha").String(40);
+                    Require(setup::programs::Hex(base,40) && base==result.At(L"merge_base_commit").At(L"sha").String(40) &&
+                        (status==L"identical")==(base==head));
+                    (beta?previewCommit:stableCommit)=base;
                 }
                 if (!beta) {
                     if (newestPreview<=order[i].rank) recent=Json{};
@@ -163,13 +175,13 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
         }
     }
     Require(!stable.At(L"prerelease").Bool());
-    const auto regular=Inspect(stable,get);
+    const auto regular=Inspect(stable,get,stableCommit);
     // A verified, missed stable fix takes precedence. An unavailable preview
     // must not hide it, and older previews need no additional asset requests.
     const auto fallback=StableChoice(installed,regular,onlyImportant,installedFix);
     if (fallback.important || onlyImportant || !preview || !recent.Has(L"id")) return fallback;
     const auto candidate=FromTag(recent.At(L"tag_name").String(128));
     if (candidate.Compare(FromTag(regular.tag))<=0 || candidate.Compare(Version(installed))<=0) return fallback;
-    return {Inspect(recent,get).tag,false};
+    return {Inspect(recent,get,previewCommit).tag,false};
 }
 }

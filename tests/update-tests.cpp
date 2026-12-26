@@ -134,8 +134,13 @@ int wmain(int argc,wchar_t** argv) {
     branch[L"name"]=Json(L"refactor/ui"); branch[L"commit"]=Json::Object(); branch[L"commit"][L"sha"]=Json(tip);
     routes[Base+L"/compare/v1.6.0-beta.10..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"diverged"})");
     routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"]=ParseJson(R"({"status":"ahead"})");
+    auto& comparison=routes.at(Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2");
+    TEST(rejected([&]{Check(get,L"1.5.2",true,false,L"refactor/ui");}));
+    comparison[L"base_commit"]=Json::Object();
+    comparison[L"base_commit"][L"sha"]=Json(commit(1));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
     TEST(Check(get,L"1.5.2",true,false,L"refactor/ui").tag==L"v1.5.3");
-    // One older page entry per possible comparison. Keep the winner last in the input.
+    // One older page candidate per possible comparison. Keep the winner last in the input.
     page.array.clear();
     for (int i=1;i<=7;++i) {
         auto past=release(L"v1.4."+std::to_wstring(i),false,10+i,L"normal",L"");
@@ -165,10 +170,18 @@ int wmain(int argc,wchar_t** argv) {
     }
     TEST(Check(delayed,L"1.5.2",false,false,L"refactor/ui").tag==L"v1.5.3" && requests==6);
     // An invalid branch answer or a page without a stable release cannot confirm "up to date".
-    auto& comparison=routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1&page=2"];
+    comparison[L"status"]=Json(L"identical");
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"status"]=Json(L"ahead");
+    comparison[L"base_commit"][L"sha"]=Json(commit(2));
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
+    TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
+    comparison[L"base_commit"][L"sha"]=Json(commit(1));
+    comparison[L"merge_base_commit"]=comparison.At(L"base_commit");
     comparison[L"status"]=Json(L"unknown");
     TEST(rejected([&]{Check(get,L"1.5.2",false,false,L"refactor/ui");}));
-    comparison[L"status"]=Json(L"identical");
+    comparison[L"status"]=Json(L"ahead");
     page.array[7]=beta;
     for (size_t i=0;i<7;++i) page.array[i]=draft;
     auto& next=routes[Base+L"/releases?per_page=8&page=2"]=Json::Array();
