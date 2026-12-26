@@ -1049,7 +1049,7 @@ describe('settings prototype behavior', () => {
     let finish!: (result: typeof proof) => void
     const first = new Promise<typeof proof>(resolve => { finish = resolve })
     const service = Object.assign(new MockSetupService('normal', 0), {
-      verifySource: vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined),
+      verifySources: vi.fn().mockReturnValueOnce(first).mockResolvedValue([]),
     })
     await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
     const program = service.programs.find(p => p.name === 'ChatRoute')!
@@ -1057,17 +1057,17 @@ describe('settings prototype behavior', () => {
     program.candidate = 'b'.repeat(64)
     mount(service, true)
     const row = (await screen.findByText('ChatRoute')).closest('li')!
-    await waitFor(() => expect(service.verifySource).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(1))
     for (const count of [2, 3]) {
       program.candidate = String(count).repeat(64)
       fireEvent.focus(window)
       await waitFor(() => expect(service.calls.list).toBe(count))
       await waitFor(() => expect(row.closest('.program-results')).toHaveAttribute('aria-busy', 'false'))
     }
-    expect(service.verifySource).toHaveBeenCalledTimes(1)
+    expect(service.verifySources).toHaveBeenCalledTimes(1)
     await act(async () => { finish(proof); await first })
-    expect(service.verifySource).toHaveBeenCalledTimes(2)
-    expect(service.verifySource).toHaveBeenLastCalledWith(program.id, '3'.repeat(64))
+    expect(service.verifySources).toHaveBeenCalledTimes(2)
+    expect(service.verifySources).toHaveBeenLastCalledWith([{ id: program.id, candidate: '3'.repeat(64) }], false)
     expect(row).not.toHaveTextContent('发布来源匹配')
     expect(row).toHaveTextContent('已适配')
   })
@@ -1218,10 +1218,130 @@ describe('settings prototype behavior', () => {
     await dialog.findByText('程序信息已变更。请核对列表后重试。')
     expect(dialog.queryByRole('button', { name: '保存并重启此程序' })).toBeNull()
   })
-  it('shows a separate asynchronous release match and withdraws it on refresh', async () => {
-    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0' }
+  it('expires mixed proofs independently while the next local list is pending', async () => {
+    let ready!: () => void
+    const checking = new Promise<void>(resolve => { ready = resolve })
     const service = Object.assign(new MockSetupService('normal', 0), {
-      openProgramLink: vi.fn(), verifySource: vi.fn().mockResolvedValueOnce(proof).mockRejectedValue(new Error('offline')),
+      verifySources: vi.fn(async (items: { id: string; candidate: string }[]) => {
+        await checking
+        return items.map(item => ({ ...item, verificationKind: 'source' as const,
+          verification: 'https://github.com/example/demo/releases/tag/v1.0.0',
+          sourceProof: 'a'.repeat(64), remainingMs: item.id === 'example.fast' ? 100 : 500 }))
+      }),
+    })
+    for (const name of ['fast', 'slow']) service.programs.push({ id: 'example.' + name, name, status: 'adapted',
+      path: name + '.exe', arguments: '', candidate: (name === 'fast' ? 'b' : 'c').repeat(64) })
+    mount(service, true)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledOnce())
+    const fast = screen.getByText('fast').closest('li')!
+    const slow = screen.getByText('slow').closest('li')!
+    const blocked = vi.spyOn(service, 'listPrograms').mockReturnValue(new Promise<ProgramList>(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await act(async () => { ready(); await checking })
+      expect(fast).toHaveTextContent('发布来源匹配')
+      expect(slow).toHaveTextContent('发布来源匹配')
+      fireEvent.focus(window)
+      expect(blocked).toHaveBeenCalledOnce()
+      await act(async () => { await vi.advanceTimersByTimeAsync(101) })
+      expect(fast).toHaveTextContent('已适配')
+      expect(slow).toHaveTextContent('发布来源匹配')
+      await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+      expect(slow).toHaveTextContent('已适配')
+      expect(service.verifySources).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+  it('keeps catalogue trust separate from the mirror and requires key confirmation', async () => {
+    const { user, service } = mount(undefined, true)
+    const settings = vi.spyOn(service, 'verificationSettings')
+    await user.click(await screen.findByRole('button', { name: '验证来源' }))
+    await user.click(await screen.findByRole('button', { name: /可信名单/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '其他签名目录' }))
+    fireEvent.change(screen.getByLabelText(/维护仓库/), { target: { value: 'Example/Directory' } })
+    fireEvent.change(screen.getByLabelText(/维护者公钥/), { target: { value: '1'.repeat(128) } })
+    await user.click(screen.getByRole('button', { name: /验证服务器/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '自定义 HTTPS' }))
+    fireEvent.change(screen.getByLabelText(/公网 HTTPS/), { target: { value: 'https://example.com/index.json' } })
+    const save = screen.getByRole('button', { name: '保存验证设置' })
+    expect(save).toBeDisabled()
+    const trust = screen.getByRole('switch', { name: /独立渠道/ })
+    await user.click(trust)
+    const later = screen.getByRole('switch', { name: /稍后尝试/ })
+    expect(later).toHaveAttribute('aria-checked', 'false')
+    await user.click(later)
+    await user.click(save)
+    await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
+      mode: 'custom', catalog: 'Example/Directory', later: true, url: 'https://example.com/index.json',
+    })))
+    fireEvent.change(screen.getByLabelText(/维护者公钥/), { target: { value: '2'.repeat(128) } })
+    expect(trust).toHaveAttribute('aria-checked', 'false')
+    expect(save).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '清除验证缓存' }))
+    await screen.findByText(/保留撤销和版本记录/)
+    await user.click(within(document.getElementById('verification-settings')!).getByRole('button', { name: '恢复默认' }))
+    expect(screen.queryByLabelText(/维护者公钥/)).toBeNull()
+  })
+  it.each([false, true])('only schedules an authorized GitHub review, enabled=%s', async enabled => {
+    const proof = { verification: 'https://github.com/example/demo/releases/tag/v1.0.0',
+      verificationKind: 'directory', directory: 'Example/Directory', remainingMs: 50_000, sourceProof: 'f'.repeat(64) }
+    let ready!: () => void
+    const pending = new Promise<void>(resolve => { ready = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn(async ([item]) => { await pending; return [{ ...proof, ...item, review: enabled ? '1'.repeat(64) : undefined }] }),
+      reviewSources: vi.fn().mockResolvedValue('conflict'),
+    })
+    service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })
+    mount(service, true)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledOnce())
+    const row = screen.getByText('External').closest('li')!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await act(async () => { ready(); await pending })
+      expect(row).toHaveTextContent('第三方目录匹配')
+      expect(row).not.toHaveTextContent('已验证')
+      expect(service.reviewSources).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+      expect(service.reviewSources).toHaveBeenCalledTimes(enabled ? 1 : 0)
+      expect(row).toHaveTextContent(enabled ? '已适配' : '第三方目录匹配')
+    } finally { vi.useRealTimers() }
+  })
+  it('applies a pending withdrawal after focus refreshes the same directory proof', async () => {
+    let withdraw!: (status: 'conflict') => void
+    const result = new Promise<'conflict'>(resolve => { withdraw = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn(async ([item]) => [{ ...item, verificationKind: 'directory', directory: 'Example/Directory',
+        remainingMs: 50_000, sourceProof: 'e'.repeat(64), review: '4'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1' }]),
+      reviewSources: vi.fn(() => result),
+    })
+    service.programs.push({ name: 'External', id: 'example.demo', candidate: 'd'.repeat(64), status: 'adapted', path: 'demo.exe', arguments: '' })
+    mount(service, true)
+    const row = (await screen.findByText('External')).closest('li')!
+    await waitFor(() => expect(service.reviewSources).toHaveBeenCalledOnce(), { timeout: 4000 })
+    fireEvent.focus(window)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(2))
+    expect(row).toHaveTextContent('第三方目录匹配')
+    await act(async () => { withdraw('conflict'); await result })
+    expect(row).toHaveTextContent('已适配')
+    expect(service.reviewSources).toHaveBeenCalledOnce()
+  })
+  it('requests new proof on explicit refresh even within the reuse period', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn().mockResolvedValue([]),
+    })
+    await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
+    const item = service.programs.find(p => p.name === 'ChatRoute')!
+    delete item.verification
+    item.candidate = 'b'.repeat(64)
+    const { user } = mount(service, true)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: '刷新附加程序列表' }))
+    await waitFor(() => expect(service.verifySources).toHaveBeenLastCalledWith(
+      [{ id: item.id, candidate: item.candidate }], true))
+  })
+  it.each(['source', 'project'] as const)('shows the %s basis and withdraws it on refresh', async verificationKind => {
+    const proof = { sourceProof: 'a'.repeat(64), verification: 'https://github.com/example/demo/releases/tag/v1.0.0', verificationKind, remainingMs: 60_000 }
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      openProgramLink: vi.fn(), verifySources: vi.fn().mockImplementationOnce(async ([candidate]) => [{ ...candidate, ...proof }]).mockRejectedValue(new Error('offline')),
     })
     await service.configureChatRoute({ remove: false, port: 1080, rtc: false, quic: false })
     const program = service.programs.find(p => p.name === 'ChatRoute')!
@@ -1229,18 +1349,19 @@ describe('settings prototype behavior', () => {
     program.candidate = 'b'.repeat(64)
     const { user } = mount(service, true)
     const row = (await screen.findByText('ChatRoute')).closest('li')!
-    await within(row).findByText('发布来源匹配')
-    expect(row).not.toHaveTextContent('已验证')
-    expect(service.verifySource).toHaveBeenCalledWith(program.id, program.candidate)
+    const label = verificationKind === 'source' ? '发布来源匹配' : '已验证'
+    await within(row).findByText(label)
+    expect(row).not.toHaveTextContent(verificationKind === 'source' ? '已验证' : '发布来源匹配')
+    expect(service.verifySources).toHaveBeenCalledWith([{ id: program.id, candidate: program.candidate }], false)
     await user.click(within(row).getByRole('button'))
     const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
-    expect(dialog.getByText(/逐版人工审核/)).toBeVisible()
+    expect(dialog.getByText(verificationKind === 'source' ? /仅核对发布来源/ : /可信项目/)).toBeVisible()
     await user.click(dialog.getByRole('button', { name: '查看发布' }))
     expect(service.openProgramLink).toHaveBeenCalledWith(program.id, 'verification', proof.verification, true,
       { candidate: program.candidate, sourceProof: proof.sourceProof })
     fireEvent.focus(window)
-    await waitFor(() => expect(service.verifySource).toHaveBeenCalledTimes(2))
-    expect(dialog.queryByText('发布来源匹配')).toBeNull()
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(2))
+    expect(dialog.queryByText(label)).toBeNull()
     expect(row).toHaveTextContent('已适配')
   })
   it('keeps verification separate from enabled state and drops stale proof on a failed refresh', async () => {

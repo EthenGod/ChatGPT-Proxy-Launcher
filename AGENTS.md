@@ -16,7 +16,8 @@
 - `src/SetupProgramToggle.h` 处理单项启停。注册扩展只改 `overrides.enabled`。普通入口在 `StartupApps` 和 `.cgl-disabled` 之间移动。
 - 链式启动的[管理员权限申请](docs/companion-elevation.md)由 `tools/check-companion-elevation.cpp` 离线预审，测试见 `tests/companion-elevation-tests.ps1`。`src/CompanionRunner.cpp` 在派发两类入口前检查启动器权限。
 - `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。`src/FileSha256.h` 由附加程序与通知程序共用。目录同步离线测试见 `tests/verified-catalog-tests.ps1`。
-- `src/GitHubSources.h` 读取独立审核的来源规则，`src/GitHubRelease.h` 核对不可变发布，`src/GitHubTransport.h` 限制联网并记录版本。隔离测试在 `tests/github-program-tests.h`。`tools/chatroute-build.cpp` 从暂存配置器提取组件摘要。
+- `src/GitHubSources.h` 读取来源和单项可信项目快照，`src/GitHubBatch.h` 管理批量查询和短期复用，`src/GitHubRelease.h` 核对不可变发布，`src/GitHubTransport.h` 限制联网并记录版本。隔离测试在 `tests/github-program-tests.h`。`tools/chatroute-build.cpp` 从暂存配置器提取组件摘要。
+- [验证来源](docs/verification-servers.md)的设置在 `VerificationSettings.tsx`，签名和防回退在 `src/VerificationFeed.h`，HTTPS 限制在 `src/VerificationNetwork.h`。签发工具为 `tools/sign-verification-index.ps1`，离线测试见 `tests/verification-index-tests.ps1`。
 - `frontend/desktop.ps1 -Command sample` 生成可双击的附加程序示例版。示例存于 `platform/mock.ts`，只在内存中操作。`tests/ui-prototype-tests.ps1 -Sample` 和 `tests/ui-program-sample-checks.js` 验证独立窗口与示例场景。`tests/ui-program-clip-checks.js` 逐帧检查语言过渡时的列表裁剪。
 - 新 UI 构建入口为 `frontend/desktop.ps1`。测试源码统一放在 `tests/frontend/`、`tests/rust/` 和 `tests/setup-bridge-*`；测试包及缓存放在 `work/`。`test-harness` 只编入隔离测试包，不进入普通 Tauri 构建或发布产物。
 - `frontend/desktop.ps1 -Command prototype` 构建内存模拟原型，`-Command harness` 构建真实接口的隔离测试包。`frontend/preview.ps1` 默认打开原型，加 `-Functional` 打开隔离功能界面。`tests/ui-prototype-tests.ps1` 同样支持 `-Functional`，检查内嵌页面、调用计数、关闭保护和所属进程清理。两种测试包均强制使用隔离路径；系统操作用替身。

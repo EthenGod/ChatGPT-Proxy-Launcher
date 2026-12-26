@@ -21,6 +21,7 @@
     "allow-add-setup-program",
     "allow-list-setup-programs",
     "allow-verify-program-source",
+    "allow-verification-settings",
     "allow-open-program-link",
     "allow-set-program-enabled",
     "allow-query-update",

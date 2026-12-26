@@ -20,12 +20,49 @@ struct Internet {
     Internet& operator=(const Internet&) = delete;
     ~Internet() { WinHttpCloseHandle(value); }
 };
+// Only the configurator's source verification opts in. Never guess a proxy or copy credentials.
+inline std::wstring LoopbackProxy(std::wstring_view url, bool hasBypass) {
+    if (hasBypass || url.substr(0,7) != L"http://") return {};
+    url.remove_prefix(7);
+    if (!url.empty() && url.back() == L'/') url.remove_suffix(1);
+    const auto colon = url.rfind(L':');
+    if (colon == url.npos || (url.substr(0,colon) != L"127.0.0.1" && url.substr(0,colon) != L"[::1]")) return {};
+    const auto digits = url.substr(colon+1);
+    if (digits.empty() || digits.size() > 5 || digits.front() == L'0') return {};
+    unsigned port = 0;
+    for (auto c : digits) {
+        if (c < L'0' || c > L'9') return {};
+        port = port*10 + (c-L'0');
+    }
+    return port <= 65535 ? std::wstring(url) : std::wstring{};
+}
+inline std::wstring ProgramProxy() {
+    wchar_t proxy[64]{}, bypass[2]{};
+    const auto size = GetEnvironmentVariableW(L"HTTPS_PROXY",proxy,_countof(proxy));
+    if (!size || size >= _countof(proxy)) return {};
+    return LoopbackProxy({proxy,size},GetEnvironmentVariableW(L"NO_PROXY",bypass,_countof(bypass)) != 0);
+}
+
+enum class Route { System, ProgramSource };
+// Share the same GitHub backoff only when both checks use the default route.
+struct RateLimits {
+    std::atomic<ULONGLONG> system{}, loopback{};
+    std::atomic<ULONGLONG>& For(std::wstring_view proxy) { return proxy.empty() ? system : loopback; }
+};
 class Transport {
-    inline static std::atomic<ULONGLONG> limitedUntil{};
+    inline static RateLimits limits;
+    std::atomic<ULONGLONG>& limitedUntil;
     ULONGLONG deadline;
     const std::atomic<bool>* cancelled;
-    Internet session{WinHttpOpen(L"ChatGPT-Launcher-Verification/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    static std::wstring Proxy(Route route) {
+        return route == Route::ProgramSource ? ProgramProxy() : std::wstring{};
+    }
+    static HINTERNET Open(const std::wstring& proxy) {
+        return WinHttpOpen(L"ChatGPT-Launcher-Verification/1",
+            proxy.empty() ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+            proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    Internet session;
     Internet api{WinHttpConnect(session.value,L"api.github.com",443,0)};
     void Bound(HINTERNET handle) const {
         const auto now = GetTickCount64();
@@ -72,6 +109,7 @@ class Transport {
             auto previous=limitedUntil.load();
             while (previous<until && !limitedUntil.compare_exchange_weak(previous,until)) {}
         }
+        if (status == 404 || status == 410) throw automation::Invalid("origin-missing");
         Check(status == 200);
         const auto limit = format == Format::Metadata ? MaxMetadata : MaxDocument;
         std::string body;
@@ -84,11 +122,14 @@ class Transport {
             body.append(buffer,count);
         }
     }
+    Transport(DWORD budget,const std::atomic<bool>* stop,const std::wstring& proxy)
+        : limitedUntil(limits.For(proxy)),deadline(GetTickCount64()+budget),cancelled(stop),session(Open(proxy)) {}
 public:
-    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr)
-        : deadline(GetTickCount64()+budget),cancelled(stop) {}
-    static ULONGLONG RetryMs() {
-        const auto limit=limitedUntil.load(), now=GetTickCount64();
+    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr,Route route=Route::System)
+        : Transport(budget,stop,Proxy(route)) {}
+    explicit Transport(Route route) : Transport(12000,nullptr,route) {}
+    static ULONGLONG RetryMs(Route route=Route::System) {
+        const auto limit=limits.For(Proxy(route)).load(), now=GetTickCount64();
         return limit>now ? limit-now : 0;
     }
     std::string operator()(const std::wstring& path, Format format) const {
@@ -97,11 +138,16 @@ public:
     }
 };
 
-inline bool Advances(const Json& previous, const Json& current) {
+inline void CheckHistory(const Json& previous) {
     // A corrupt record must not silently reset a previously observed high-water mark.
     previous.Fields({L"release",L"published",L"commit",L"tag",L"version",L"component",L"identity",L"rule"});
     for (auto key : {L"component",L"identity",L"rule"}) Check(Hex(previous.At(key).String(),64));
-    Check(Hex(previous.At(L"commit").String(),40) && Token(previous.At(L"tag").String(128)));
+    const auto& commit = previous.At(L"commit").String(40);
+    Check(Hex(commit,40) && commit.find_first_not_of(L'0') != commit.npos && Token(previous.At(L"tag").String(128)));
+    Date(previous.At(L"published"));
+}
+inline bool Advances(const Json& previous, const Json& current) {
+    CheckHistory(previous);
     const auto version = chain::CompareVersion(current.At(L"version").String(),previous.At(L"version").String());
     // A newly reviewed policy can supersede the old one only with a newer component and release.
     if (version < 0 || (!version && (previous.At(L"component").String() != current.At(L"component").String() ||
@@ -111,7 +157,7 @@ inline bool Advances(const Json& previous, const Json& current) {
     return Date(current.At(L"published")) > Date(previous.At(L"published")) &&
         previous.At(L"tag").String() != current.At(L"tag").String();
 }
-// No files, URLs, proxy settings, credentials or positive cache. Serialize compare-and-set across configurators.
+// Only rollback history is persisted. Serialize compare-and-set across configurators.
 inline void Remember(const std::wstring& id, const Json& history) {
     automation::UserLock lock;
     Check(lock.Acquire(L"GitHubVerificationHistory",500) == ERROR_SUCCESS);

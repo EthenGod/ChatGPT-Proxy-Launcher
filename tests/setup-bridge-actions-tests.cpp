@@ -221,10 +221,10 @@ int wmain(int argc, wchar_t** argv) {
         const bool benchmark = !wcscmp(argv[1], L"--benchmark-verification");
         if (benchmark || !wcscmp(argv[1], L"--verify-package")) {
             const auto& catalog = setup::programs::EmbeddedCatalog();
-            Json snapshot;
+            chain::ManifestSnapshot snapshot;
             const auto entry = chain::ReadManifest(setup::Join(argv[2], L"companion.json"), Json::Object(), nullptr, &snapshot);
             setup::LinkIcon icon;
-            std::string labels;
+            chain::display::Snapshot labels;
             chain::display::Read(entry, argv[2], icon, &labels);
             const auto& build = catalog.programs.at(entry.id).at(entry.version);
             const auto check = [&] { return setup::programs::MatchesBuild(build, entry, Json::Object(), snapshot, labels, argv[2]); };
@@ -531,6 +531,25 @@ int wmain(int argc, wchar_t** argv) {
             const auto dll = setup::Join(base, L"sdk\\WinDivert.dll");
             const auto ui = setup::Join(base, L"companion.ui.json");
             const auto labels = automation::ReadBytes(ui);
+            {
+                chain::ManifestSnapshots snapshots;
+                snapshots.try_emplace(installed.At(L"id").String());
+                const auto records = chain::ReadRegistry(paths.defaultDirectory, chain::RegistrationJson::Keep, nullptr, &snapshots);
+                REQUIRE(records.size() == 1 && records.front().error.empty());
+                chain::display::Snapshot display;
+                setup::LinkIcon icon;
+                chain::display::Read(records.front().entry, root, icon, &display);
+                REQUIRE(display.bytes == labels);
+                for (const auto* path : {reg.c_str(), package.c_str(), ui.c_str()}) {
+                    automation::Handle writer(CreateFileW(path, GENERIC_WRITE | DELETE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+                    REQUIRE(!writer && GetLastError() == ERROR_SHARING_VIOLATION);
+                }
+            }
+            const auto alias = setup::Join(base, L"ui-hardlink-test.json");
+            REQUIRE(CreateHardLinkW(alias.c_str(), ui.c_str(), nullptr));
+            REQUIRE(!verified());
+            REQUIRE(DeleteFileW(alias.c_str()) && verified());
             {
                 automation::Handle writer(CreateFileW(dll.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));

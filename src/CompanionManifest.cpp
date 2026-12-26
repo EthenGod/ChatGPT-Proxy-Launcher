@@ -88,7 +88,7 @@ void ApplyOverrides(Entry& e, const Json& overrides) {
 }
 int CompareVersion(const std::wstring& left, const std::wstring& right) { const auto a = Version(left), b = Version(right); return a == b ? 0 : a < b ? -1 : 1; }
 void ValidateOverrides(const Json& overrides) { Entry value; ApplyOverrides(value, overrides); }
-Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
+Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead, ManifestSnapshot* snapshot) {
     if (overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool()) {
         Entry e; e.id = id; e.manifestPath = automation::FullPath(manifest); ApplyOverrides(e, overrides); return e;
     }
@@ -104,14 +104,15 @@ static std::wstring ManifestPath(const std::wstring& path, ManifestPathFilter ca
 }
 static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead,
     Json* disposableConfig);
-Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
+Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, ManifestSnapshot* snapshot) {
     auto path = ManifestPath(file, canRead);
-    auto manifest = automation::ParseJson(automation::ReadBytes(path));
+    if (snapshot) snapshot->bytes = automation::ReadLockedBytes(path, snapshot->file);
+    auto manifest = snapshot ? automation::ParseJson(snapshot->bytes) : automation::ParseJson(automation::ReadBytes(path));
     // A verification snapshot must retain the original document. For dispatch
     // alone the parsed configuration can be transferred without a deep copy.
     auto* config = !snapshot && manifest.Has(L"config") ? &manifest[L"config"] : nullptr;
     auto entry = ParseEntry(std::move(path), manifest, overrides, canRead, config);
-    if (snapshot) *snapshot = std::move(manifest);
+    if (snapshot) snapshot->document = std::move(manifest);
     return entry;
 }
 Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
@@ -225,11 +226,16 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
         Record r; r.path = Join(folder, data.cFileName); r.id = data.cFileName; r.id.resize(r.id.size() - 5);
         try {
             if (!ValidId(r.id) || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) throw Invalid("invalid-registration-file");
-            r.json = automation::ParseJson(automation::ReadBytes(r.path));
+            ManifestSnapshot* snapshot = nullptr;
+            if (snapshots) {
+                const auto it = snapshots->find(r.id);
+                if (it != snapshots->end()) snapshot = &it->second;
+            }
+            r.json = automation::ParseJson(snapshot ? automation::ReadLockedBytes(r.path, snapshot->registration)
+                : automation::ReadBytes(r.path));
             r.json.Fields({L"schemaVersion", L"managedBy", L"id", L"manifestPath", L"overrides"});
             if (r.json.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::RegistrySchema) throw Invalid("unsupported-schema-version");
             if (r.json.At(L"managedBy").String() != rules::ManagedBy || r.json.At(L"id").String() != r.id) throw Invalid("foreign-registration");
-            auto snapshot = snapshots && snapshots->count(r.id) ? &snapshots->at(r.id) : nullptr;
             r.entry = ReadRegisteredEntry(r.id, r.json.At(L"manifestPath").String(), r.json.At(L"overrides"), canRead, snapshot);
         } catch (const Invalid& ex) { r.error = automation::FromUtf8(ex.what()); }
         catch (const automation::IoError&) { r.error = L"read-failed"; }

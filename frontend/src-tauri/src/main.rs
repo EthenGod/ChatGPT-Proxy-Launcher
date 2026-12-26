@@ -161,29 +161,58 @@ async fn list_setup_programs(
 }
 #[tauri::command]
 async fn verify_program_source(
-    id: String,
-    candidate: String,
+    candidates: Vec<serde_json::Value>,
+    fresh: bool,
+    review: Option<String>,
 ) -> Result<serde_json::Value, BridgeError> {
     // No UI handles or setup writes. Never queue network work ahead of a save or a close.
     static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if cfg!(any(
-        feature = "test-harness",
-        feature = "ui-prototype",
-        feature = "program-sample"
-    )) {
+    static REVIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if candidates.is_empty()
+        || candidates.len() > 128
+        || cfg!(any(
+            feature = "test-harness",
+            feature = "ui-prototype",
+            feature = "program-sample"
+        ))
+    {
         return Err(BridgeError::native(ERROR_ACCESS_DENIED));
     }
     tokio::task::spawn_blocking(move || {
-        let Ok(_guard) = CHECK.try_lock() else {
-            return Ok(serde_json::json!({}));
+        let guard = if review.is_some() { &REVIEW } else { &CHECK };
+        let Ok(_guard) = guard.try_lock() else {
+            return Ok(serde_json::json!({"status":"offline"}));
         };
         bridge::action(
             Action::ListPrograms,
-            &serde_json::json!({"id":id,"candidate":candidate}),
+            &serde_json::json!({"candidates":candidates,"fresh":fresh,"review":review.unwrap_or_default()}),
             None,
             0,
         )
         .1
+    })
+    .await
+    .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?
+}
+#[tauri::command]
+async fn verification_settings(
+    state: tauri::State<'_, NativeState>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, BridgeError> {
+    if cfg!(feature = "test-harness") {
+        return action(&state, Action::Verification, request, 0).await;
+    }
+    static TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    tokio::task::spawn_blocking(move || {
+        let _test = if request["action"] == "test" {
+            Some(
+                TEST.try_lock()
+                    .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?,
+            )
+        } else {
+            None
+        };
+        bridge::action(Action::Verification, &request, None, 0).1
     })
     .await
     .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?
@@ -528,6 +557,7 @@ fn main() {
             add_setup_program,
             list_setup_programs,
             verify_program_source,
+            verification_settings,
             open_program_link,
             set_program_enabled,
             query_update,

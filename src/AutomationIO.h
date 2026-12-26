@@ -32,6 +32,8 @@ void CheckPlainPath(const std::wstring& path); // Reject existing reparse points
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory);
 void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root); // Strict descendant, with the same reparse checks.
 std::string ReadBytes(const std::wstring& path, size_t maximum = contract::JsonBytes);
+// Hold the same read-only handle from the first byte through a local verification pass.
+std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum = contract::JsonBytes);
 // Only for per-attempt, disposable data. Persistent results also require a flush.
 void WriteTemporaryBytes(HANDLE file, const std::string& bytes);
 void WriteBytes(HANDLE file, const std::string& bytes);

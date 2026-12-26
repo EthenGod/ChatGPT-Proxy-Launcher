@@ -25,9 +25,24 @@ export interface ProgramDisplay extends ProgramLabels {
   issuesUrl?: string
   translations?: Record<string, ProgramLabels>
 }
-export interface SourceProof { sourceProof: string; verification: string }
+export interface SourceCandidate { id: string; candidate: string }
+export interface VerificationOptions {
+  mode: 'github' | 'raw' | 'cdn' | 'custom'; catalog: string; key: string; id: string
+  url: string; later: boolean; seconds: number
+}
+export type VerificationAction = 'read' | 'save' | 'clear' | 'test'
+export type VerificationStatus = 'ok' | 'offline' | 'stale' | 'conflict' | 'limited' | 'invalid' | 'withdrawn' | 'isolated' | 'confirmed'
+export interface VerificationReport {
+  status: VerificationStatus; programs: string[]; options?: VerificationOptions
+  ms?: number; issuedAt?: number; expiresAt?: number; invalidated?: boolean
+}
+export interface SourceProof extends SourceCandidate {
+  sourceProof: string; verification: string; verificationKind: 'source' | 'project' | 'directory'; remainingMs: number
+  directory?: string; review?: string
+}
 export interface ListedProgram extends ProgramEntry {
   id: string; status: ProgramStatus; verification?: string; candidate?: string; sourceProof?: string
+  verificationKind?: 'program' | SourceProof['verificationKind']; directory?: string
   revision?: string; icon?: string; display?: ProgramDisplay
 }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
@@ -74,7 +89,9 @@ interface SetupActions {
   save(options: SetupOptions, mcp?: SetupSnapshot['mcp']): Promise<SaveResult>
   listPrograms(): Promise<ProgramList>
   setProgramEnabled(key: string, revision: string, enabled: boolean): Promise<void>
-  verifySource?(id: string, candidate: string): Promise<SourceProof | undefined>
+  verificationSettings?(action: VerificationAction, options?: VerificationOptions): Promise<VerificationReport>
+  verifySources?(candidates: SourceCandidate[], fresh: boolean): Promise<SourceProof[]>
+  reviewSources?(candidates: SourceCandidate[], review: string): Promise<VerificationStatus>
   openProgramLink?(id: string, field: ProgramLink, url: string, requireVerified?: boolean, proof?: { candidate: string; sourceProof: string }): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>

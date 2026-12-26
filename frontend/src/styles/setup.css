@@ -226,7 +226,11 @@ button svg { flex-shrink: 0; }
 .programs-heading { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .programs-label, .program-actions, .program-title, .program-identity { display: flex; align-items: center; }
 .programs-label, .program-actions { gap: 2px; }
-.program-actions { margin-inline-start: auto; }
+.program-actions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+.verification-settings { padding: 12px; background: var(--gray-2); border-radius: var(--radius-control); }
+.verification-settings .setting-row { flex-wrap: wrap; gap: 6px; }
+.verification-settings .control-button { max-width: 100%; white-space: normal; }
+.program-badge[data-level=directory] { color: var(--gray-12); background: var(--gray-4); }
 .program-actions .icon-button { width: 30px; height: 30px; border-radius: var(--radius-help); }
 .program-add { min-height: 32px; padding: 4px 9px; gap: 4px; margin-inline-start: 4px; }
 .program-refresh svg { transition: transform var(--motion-enter) ease-out; }

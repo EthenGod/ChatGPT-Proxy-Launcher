@@ -1,4 +1,4 @@
-import { chatRouteId, type ChatRouteOptions, type ProgramList } from '../features/setup/contract'
+import { chatRouteId, type ChatRouteOptions, type ProgramList, type VerificationAction, type VerificationOptions, type VerificationReport } from '../features/setup/contract'
 import verifiedSnapshot from '../../../src/VerifiedPrograms.json'
 import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
 import chatRouteManifest from '../../../extensions/chatroute/companion.json'
@@ -140,7 +140,7 @@ export class MockSetupService implements PreviewSetupService {
     this.snapshot.chatRoute = !remove
     this.programs = this.programs.filter(p => p.id !== chatRouteId)
     if (!remove) this.programs.push({ id: chatRouteId, name: 'ChatRoute', status: 'adapted',
-      verification: 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + verifiedSnapshot.commit + '/catalog.json',
+      verificationKind: 'program', verification: 'https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/blob/' + verifiedSnapshot.commit + '/catalog.json',
       display: { ...chatRouteDisplay, icon: 'builtin:network', version: chatRouteManifest.version },
       path: defaultDirectory + '\\ChatRoute\\sample\\ChatRoute.exe', arguments: '--chain' })
   }
@@ -152,6 +152,11 @@ export class MockSetupService implements PreviewSetupService {
     if (!enabled) this.previousStatus.set(row.id, row.status)
     row.status = enabled ? this.previousStatus.get(row.id) ?? (registered ? 'adapted' : 'ordinary')
       : registered ? 'adapted-disabled' : 'disabled'
+  }
+  private directoryOptions: VerificationOptions = { mode: 'github', catalog: '', key: '', id: '', url: '', later: false, seconds: 12 }
+  async verificationSettings(action: VerificationAction, options?: VerificationOptions): Promise<VerificationReport> {
+    if (action === 'save' && options) this.directoryOptions = { ...options }
+    return { status: action === 'test' ? 'isolated' : 'ok', programs: [chatRouteId], options: { ...this.directoryOptions } }
   }
   async listPrograms(): Promise<ProgramList> {
     const firstRead = ++this.calls.list === 1

@@ -70,6 +70,17 @@ if ([IO.File]::ReadAllText((Join-Path $test 'src\VerifiedSources.json')) -cne $s
 $mockPayload = $utf8.GetBytes($raw)
 try { $null = & $script -GitHubSources -Commit $sourceCommit; throw 'Fixed pin authorized sources' }
 catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
+$expectedFile = 'trusted-projects.json'
+$sourceDoc = [IO.File]::ReadAllText((Join-Path $root 'src\VerifiedProjects.json'))
+$sourceCommit = ($sourceDoc | ConvertFrom-Json).commit
+$start = $sourceDoc.IndexOf([char]10) + 1
+$mockPayload = $utf8.GetBytes($sourceDoc.Substring($start, $sourceDoc.Length - 2 - $start))
+$null = & $script -Projects -Commit $sourceCommit
+$null = & $script -Projects -Commit $sourceCommit -Check
+if ([IO.File]::ReadAllText((Join-Path $test 'src\VerifiedProjects.json')) -cne $sourceDoc) { throw 'Project sync mismatch' }
+$mockPayload = $utf8.GetBytes([IO.File]::ReadAllText((Join-Path $root 'src\VerifiedSources.json')))
+try { $null = & $script -Projects -Commit $sourceCommit; throw 'Source pin authorized projects' }
+catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
 $expectedFile = 'settings-rules.json'
 $doc = [IO.File]::ReadAllText((Join-Path $root 'src\VerifiedSettings.json'))
 $rev = ($doc | ConvertFrom-Json).commit

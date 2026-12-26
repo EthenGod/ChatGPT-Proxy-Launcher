@@ -38,6 +38,8 @@ Testing covered Windows x64, launcher 1.3.0, desktop package 26.1215.5372.0 and 
 | `setup.ps1` downloads for setup and WebView2 | PowerShell uses its own settings before deployment | Depends on PowerShell version and policy | Depends on routing, untested |
 | Launcher, port detection, error details, logs and offline checks | Local operations require no connection to the chat service | No setting needed | No setting needed |
 
+**Checking companion sources in Setup** uses the existing `HTTPS_PROXY` of the Setup process when it points to a local HTTP proxy without credentials and `NO_PROXY` is empty. Only `127.0.0.1` or `[::1]` with a port qualifies. Otherwise WinHTTP defaults apply. A failed proxy request does not switch to a direct connection. The launcher proxy field does not control this check.
+
 ### What the tests showed
 
 - The main window and Codex received data through the proxy, including connections to `ws.chatgpt.com`, `files.openai.com` and `codex-cloud-backend.chatgpt.com`. Skydive timed out connecting directly to `chatgpt.com` and `ab.chatgpt.com`. Both destinations responded after Skydive reopened with TUN on.
