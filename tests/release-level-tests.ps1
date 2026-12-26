@@ -19,4 +19,9 @@ Test-Level v1.5.3 important v1.5.1 $false
 Test-Level v1.5.3-beta.10 preview '' $true
 Test-Level v1.5.3-beta.10 important v1.5.3 $false
 Test-Level v1.5.3-beta.10 preview v1.5.3 $false
+Test-Level v1.5.3.0-beta.1 preview v1.5.3 $false
+Test-Level v1.5.3.1-beta.1 preview v1.5.3 $true
+Test-Level v1.5.1.0 normal v1.5.1 $false
+Test-Level v65536.0.0 normal v1.5.1 $false
+Test-Level ('v1.5.3-' + ('b' * 122)) preview '' $false
 Write-Host 'PASS release levels: carry forward last important fix, reject inconsistent labels, keep previews separate'

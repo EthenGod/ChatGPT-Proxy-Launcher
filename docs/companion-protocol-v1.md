@@ -111,6 +111,7 @@ ChatGPT 进程创建成功也不代表其界面、登录或网络已经就绪。
 v2 作者清单可内嵌 `settings`，最多 32 项。这样字段定义、参数位置和优先级都受启动清单摘要保护。见[示例](examples/companion-v2.json)和[结构](schemas/companion-v2.schema.json)。配置器只读取声明，不执行扩展脚本。
 
 - 每项指定唯一 `key`、单行 `label`、`type`、`default` 和 `apply`。可加 `group` 和 `help`。生效方式为 `immediate`、`next` 或 `restart`。不要在默认值中保存凭据。
+- `key` 以小写英文字母开头。只能用英文字母、数字和下划线，最多 48 个字符。保留名不区分大小写，包括 `requestElevation`、`priority`、`entry`、`arguments`、`hostPath`、`workingDirectory`、`runtime`、`command`、`executable`、`dependsOn`、`constructor` 和 `prototype`。
 - `switch` 用布尔值。`number` 指定有符号 32 位整数上下限 `min`、`max`。`text` 最多 512 个字符。`file` 允许空值或本地路径，不代表授权读写该文件。`select` 和 `multi` 提供最多 32 个不同的 `choices`，每项有 `label` 和 `value`。多选值是无重复字符串数组。
 - `when` 只能引用前面的开关或单选配置项。父项隐藏或不符合 `equals` 时，保留用户值，运行时使用默认值。默认值必须能安全停用对应功能。
 - 用户值保存在 `overrides.settings`。默认按字段名放入上下文的 `input.config`。不得与原 `config` 重名。EXE 可用从 0 开始的 `argument` 指向一个已有参数，默认值必须与该位置一致。每个位置仅可绑定一次。禁止多选值、命令模板、选项前缀或修改可执行路径。

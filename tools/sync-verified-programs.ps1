@@ -63,14 +63,27 @@ if (!$ReviewFile) {
 $doc = $json | ConvertFrom-Json
 $field = if ($Settings) { 'rules' } elseif ($GitHubSources) { 'sources' } else { 'programs' }
 if ($doc.schemaVersion -ne 1 -or $doc.$field -isnot [array] -or $doc.$field.Count -gt 128) { throw 'Invalid catalog' }
+if ($Settings -and ($doc -isnot [pscustomobject] -or ($doc.schemaVersion -isnot [int] -and $doc.schemaVersion -isnot [long]) -or
+    ($doc.PSObject.Properties.Name | Where-Object { $_ -cnotin 'schemaVersion','rules' }))) { throw 'Invalid settings catalog' }
 $seen = @{}
 foreach ($item in $doc.$field) {
     if ($Settings) {
         $key = "$($item.scope)/$($item.id)@$($item.version)"
-        if ($seen.ContainsKey($key) -or $item.scope -cnotin 'fixed','github' -or !$item.id -or !$item.version -or
-            $item.policySha256 -cnotmatch '^[a-f0-9]{64}$' -or $item.keys -isnot [array] -or
-            !$item.keys.Count -or $item.keys.Count -gt 32 -or ($item.keys -cnotmatch '^[a-z][A-Za-z0-9_]{0,47}$')) {
+        if ($item -isnot [pscustomobject] -or $seen.ContainsKey($key) -or
+            ($item.PSObject.Properties.Name | Where-Object { $_ -cnotin 'scope','id','version','policySha256','keys' }) -or
+            $item.scope -isnot [string] -or $item.scope -cnotin 'fixed','github' -or
+            $item.id -isnot [string] -or $item.id -cnotmatch '\A(?=.{3,128}\z)(?=[^.]*\.)[a-z][a-z0-9]*([.-][a-z0-9]+)+\z' -or
+            $item.version -isnot [string] -or $item.version -cnotmatch '\A(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}\z' -or
+            $item.policySha256 -isnot [string] -or $item.policySha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+            $item.keys -isnot [array] -or !$item.keys.Count -or $item.keys.Count -gt 32) {
             throw 'Invalid settings rule'
+        }
+        $null = [version]$item.version
+        $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $item.keys) {
+            if ($name -isnot [string] -or $name -cnotmatch '\A[a-z][A-Za-z0-9_]{0,47}\z' -or
+                $name -imatch '\A(requestElevation|priority|entry|arguments|hostPath|workingDirectory|runtime|command|executable|dependsOn|constructor|prototype)\z' -or
+                !$allowed.Add($name)) { throw 'Invalid settings key' }
         }
         $seen[$key] = $true
         continue

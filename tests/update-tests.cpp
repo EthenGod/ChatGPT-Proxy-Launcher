@@ -64,6 +64,8 @@ int main() {
     auto get=[&](const std::wstring& s,api::Format) {
         Require(routes.count(s)>0); return WriteJson(routes.at(s));
     };
+    const auto alias=release(L"v1.5.1.0",false,3,L"normal",L"v1.5.1");
+    TEST(rejected([&]{Inspect(alias,get);}));
     const auto stable=release(L"v1.5.3",false,1,L"normal",L"v1.5.2");
     const auto beta=release(L"v1.6.0-beta.10",true,2,L"preview",L"");
     auto& latest=routes[Base+L"/releases/latest"]=stable;

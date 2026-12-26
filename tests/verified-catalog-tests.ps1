@@ -80,4 +80,24 @@ $null = & $script -Settings -Commit $rev -Check
 $mockPayload = $utf8.GetBytes($doc)
 try { $null = & $script -Settings -Commit $rev; throw 'Unexpected settings grant' }
 catch { if (!$_.Exception.Message.Contains('Unapproved catalog')) { throw } }
+$valid = [IO.File]::ReadAllText((Join-Path $root 'tests\settings-rules.json'))
+$review = Join-Path $test 'settings-review.json'
+function Test-SettingsReview([string]$Text, [bool]$Expected) {
+    [IO.File]::WriteAllText($review, $Text, $utf8)
+    $accepted = $false
+    try {
+        $null = & $script -Settings -Commit $rev -ReviewFile $review
+        $accepted = $true
+    } catch { if ($Expected) { throw } }
+    if ($accepted -ne $Expected) { throw "Unexpected settings review result for $Text" }
+}
+Test-SettingsReview $valid $true
+foreach ($name in @('enabled','requestElevation','constructor','pRototype','mode\n','')) {
+    Test-SettingsReview ($valid.Replace('"mode"', '"' + $name + '"')) $false
+}
+Test-SettingsReview ($valid.Replace('"1.0.0"', '"2147483648.0.0"')) $false
+Test-SettingsReview ($valid.Replace('"keys":', '"extra":false,"keys":')) $false
+Test-SettingsReview ($valid.Replace('"scope"', '"Scope"')) $false
+Test-SettingsReview ($valid.Replace('"rules"', '"Rules"')) $false
+Test-SettingsReview ($valid.Replace('"mode"', '12')) $false
 Write-Host 'PASS offline catalogs: independent pins, atomic update, redirects, partial response, wrong commit and modified bytes'

@@ -51,7 +51,7 @@ inline void Labels(Release& r,const Json& manifest,const std::wstring& commit) {
     Require((level==L"important")==(!r.important.empty() && r.important==r.tag));
     if (!r.important.empty()) {
         const auto fix=FromTag(r.important);
-        Require(fix.Stable() && fix.Compare(FromTag(r.tag))<=0);
+        Require(fix.Stable() && (r.important==r.tag || fix.Compare(FromTag(r.tag))<0));
     }
 }
 template<class Get>
