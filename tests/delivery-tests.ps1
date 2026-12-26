@@ -148,6 +148,11 @@ if($PackageDirectory) {
         Require ($build.displaySha256 -ceq (Hash (Join-Path $projectRoot 'extensions/chatroute/companion.ui.json'))) 'Wrong display'
         Require ($build.tag -ceq "v$setupVersion" -and $build.sourceCommit -cmatch '^[a-f0-9]{40}$') 'Wrong release'
     }
+    $files += 'launcher.update.json'
+    $update = Get-Content -LiteralPath (Join-Path $PackageDirectory 'launcher.update.json') -Raw | ConvertFrom-Json
+    Require ($update.tag -ceq ('v' + [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion)) 'Incorrect update version'
+    Require ($update.schemaVersion -eq 1 -and $update.sourceCommit -cmatch '^[0-9a-f]{40}$') 'Invalid update manifest'
+    if ($env:CHATGPT_CHATROUTE_PACKAGE) { Require ($update.sourceCommit -ceq $build.sourceCommit) 'Different source commits' }
     Require ($checksums.Count -eq $files.Count) 'Unexpected checksum count'
     foreach($name in $files) {
         Require ($checksums -ccontains ((Hash (Join-Path $PackageDirectory $name))+'  '+$name)) "Package checksum mismatch: $name"

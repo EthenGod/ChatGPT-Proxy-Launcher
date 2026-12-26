@@ -16,6 +16,12 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\localization-tests.obj /Fe:wo
 if errorlevel 1 exit /b %errorlevel%
 work\localization-tests.exe
 if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\update-tests.obj /Fe:work\update-tests.exe tests\update-tests.cpp work\AutomationJson.obj /link /LTCG crypt32.lib advapi32.lib
+if errorlevel 1 exit /b %errorlevel%
+work\update-tests.exe
+if errorlevel 1 exit /b %errorlevel%
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0release-level-tests.ps1"
+if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /permissive- /bigobj /external:anglebrackets /external:W0 /O1 /MT /Fo:work\notice-tests.obj /Fe:work\notice-tests.exe tests\notice-tests.cpp work\notice\Localization.obj work\AutomationJson.obj work\AutomationIO.obj work\LauncherResources.res /link /LTCG /SUBSYSTEM:CONSOLE windowsapp.lib ole32.lib shell32.lib user32.lib advapi32.lib uuid.lib
 if errorlevel 1 exit /b %errorlevel%
 work\notice-tests.exe "%CD%"

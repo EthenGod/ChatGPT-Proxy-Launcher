@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-only
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '..\tools\release-level.ps1')
+$old=@{latestImportant='v1.5.1'}
+function Test-Level([string]$Tag,[string]$Level,[string]$Last,[bool]$Ok) {
+    $pass=$false
+    try {
+        $body=New-LauncherUpdate $Tag ('a'*40) @{tag=$Tag;level=$Level;latestImportant=$Last} $old
+        $pass=$body.latestImportant -ceq $Last -and $body.tag -ceq $Tag
+    } catch { if ($Ok) {throw} }
+    if ($pass -ne $Ok) {throw "Level validation failed: $Tag $Level $Last"}
+}
+Test-Level v1.5.3 normal v1.5.1 $true
+Test-Level v1.5.3 normal '' $false
+Test-Level v1.5.3 normal v1.5.2 $false
+Test-Level v1.5.3 important v1.5.3 $true
+Test-Level v1.5.3 important v1.5.1 $false
+Test-Level v1.5.3-beta.10 preview '' $true
+Test-Level v1.5.3-beta.10 important v1.5.3 $false
+Test-Level v1.5.3-beta.10 preview v1.5.3 $false
+Write-Host 'PASS release levels: carry forward last important fix, reject inconsistent labels, keep previews separate'
