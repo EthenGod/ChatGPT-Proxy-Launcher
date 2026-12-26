@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "AutomationIO.h"
+#include "FileSha256.h"
+
+namespace updates {
+inline constexpr wchar_t CheckerId[]=L"io.github.ethengod.launcher-update";
+inline constexpr wchar_t CheckerFile[]=L"ChatGPTLauncherUpdate.exe";
+inline constexpr wchar_t SettingsKey[]=L"Software\\ChatGPTLauncher\\Updates";
+using automation::Json;
+inline Json Read(const wchar_t* name) {
+    char bytes[4096]; DWORD n=sizeof(bytes);
+    if (RegGetValueW(HKEY_CURRENT_USER,SettingsKey,name,RRF_RT_REG_BINARY,nullptr,bytes,&n)!=ERROR_SUCCESS)
+        return Json::Object();
+    try {
+        auto json=automation::ParseJson({bytes,n});
+        if (json.type==Json::Type::Object) return json;
+    } catch (const automation::Invalid&) {}
+    return Json::Object();
+}
+inline bool Write(const wchar_t* name,const Json& value) {
+    const auto bytes=automation::WriteJson(value);
+    return bytes.size()<=4096 && RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_BINARY,
+        bytes.data(),static_cast<DWORD>(bytes.size()))==ERROR_SUCCESS;
+}
+inline ULONGLONG Now() {
+    FILETIME t{}; GetSystemTimeAsFileTime(&t);
+    return ((static_cast<ULONGLONG>(t.dwHighDateTime)<<32)|t.dwLowDateTime)/10000000;
+}
+inline ULONGLONG ReadTime(PCWSTR name) {
+    ULONGLONG value{}; DWORD size=sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER,SettingsKey,name,RRF_RT_REG_QWORD,nullptr,&value,&size)==ERROR_SUCCESS ? value : 0;
+}
+inline bool SetTime(PCWSTR name,ULONGLONG value) {
+    return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_QWORD,&value,sizeof(value))==ERROR_SUCCESS;
+}
+// The checker and the dispatcher must agree on the range and on the clock.
+// Changing channel must not inherit the previous channel's successful check.
+struct Schedule {
+    PCWSTR last;
+    unsigned hours;
+    bool preview, important;
+};
+inline Schedule ParseSchedule(const Json& config) {
+    const auto& channel=config.At(L"channel").String(12);
+    const auto& interval=config.At(L"hours").String(3);
+    const bool preview=channel==L"preview", important=channel==L"important";
+    if (!preview && !important && channel!=L"stable") throw automation::Invalid("invalid-update-channel");
+    if (interval!=L"0" && interval!=L"6" && interval!=L"12" && interval!=L"24" && interval!=L"72" && interval!=L"168")
+        throw automation::Invalid("invalid-update-hours");
+    return {preview ? L"Last.Preview" : important ? L"Last.Important" : L"Last.Stable",
+        static_cast<unsigned>(std::stoul(interval)),preview,important};
+}
+inline bool Due(ULONGLONG now,ULONGLONG last,ULONGLONG retry,unsigned hours) {
+    if (retry>now && retry-now<=86400) return false;
+    return !hours || !last || now<last || now-last>=3600ULL*hours;
+}
+inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
+    return !recommended.empty() && (important || recommended!=delivered);
+}
+inline std::wstring Directory(const std::wstring& root) { return root+L"\\LauncherUpdate"; }
+inline std::wstring Image(const std::wstring& root) { return Directory(root)+L"\\"+CheckerFile; }
+// Returned bytes are valid only while the containing PE image remains mapped.
+inline std::string_view ResourceBytes(HMODULE module,WORD id,DWORD limit) noexcept {
+    const auto res=FindResourceW(module,MAKEINTRESOURCEW(id),RT_RCDATA);
+    const auto size=res?SizeofResource(module,res):0;
+    if (!size || size>limit) return {};
+    const auto data=LoadResource(module,res);
+    const auto bytes=data?static_cast<const char*>(LockResource(data)):nullptr;
+    return bytes?std::string_view(bytes,size):std::string_view{};
+}
+inline bool Pinned(const std::wstring& root,automation::Handle& lock) {
+    const auto hash=ResourceBytes(nullptr,105,32);
+    if (hash.size()!=32) return false;
+    const auto image=Image(root);
+    automation::CheckPathUnderRoot(image,root);
+    lock.Reset(CreateFileW(image.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    return lock && GetFileInformationByHandle(lock.value,&info) && !info.nFileSizeHigh && info.nNumberOfLinks==1 &&
+        !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE)) &&
+        info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash.data());
+}
+// The launcher never opens TOML or .env. A changed desktop image is the only automatic trigger.
+inline void BeforeLaunch(const std::wstring& root,PCWSTR chat) noexcept try {
+    const auto previous=ReadTime(L"Desktop");
+    if (!previous || root.empty()) return;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(chat,GetFileExInfoStandard,&data)) return;
+    const auto stamp=(static_cast<ULONGLONG>(data.ftLastWriteTime.dwHighDateTime)<<32)|data.ftLastWriteTime.dwLowDateTime;
+    if (!stamp || stamp==previous) return;
+    // A fresh deployment may have been followed by a desktop update before its first run.
+    const auto retry=ReadTime(L"RepairRetry"),now=Now();
+    if (retry>now && retry-now<=300) return;
+    TOKEN_ELEVATION elevation{}; DWORD n=0;
+    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) ||
+        n!=sizeof(elevation) || elevation.TokenIsElevated) return;
+    automation::Handle pin;
+    if (!Pinned(root,pin)) return;
+    const auto image=Image(root);
+    auto cmd=automation::Quote(image)+L" --repair "+std::to_wstring(stamp);
+    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+        Directory(root).c_str(),&si,&pi)) return;
+    automation::Handle process(pi.hProcess),thread(pi.hThread);
+    WaitForSingleObject(process.value,1500);
+} catch (...) { /* Repair failure never blocks a normal launch. */ }
+}

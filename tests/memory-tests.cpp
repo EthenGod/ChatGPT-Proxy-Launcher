@@ -46,6 +46,62 @@ static DWORD WINAPI TestFormat(DWORD, LPCVOID, DWORD, DWORD, LPWSTR output, DWOR
 static_assert(!std::is_copy_constructible_v<memory_test_native::TaskPtr<wchar_t>>);
 static_assert(!std::is_copy_constructible_v<memory_test_native::LocalPtr<wchar_t>>);
 
+static int JsonStorage() {
+    using automation::Json;
+    using automation::ParseJson;
+    using automation::WriteJson;
+    static_assert(std::is_nothrow_move_constructible_v<Json> && std::is_nothrow_move_assignable_v<Json>);
+    {
+        memory_fault::Scope fault(0);
+        auto empty = Json::Object();
+        empty.object.erase(L"absent");
+        REQUIRE(empty.object.empty() && empty.object.begin() == empty.object.end() && !empty.Has(L"absent"));
+        REQUIRE(Json(true).Bool() && Json(L"short").String() == L"short" && Json::Array().array.empty());
+        REQUIRE(memory_fault::calls == 0);
+    }
+    auto source = ParseJson(R"({"nested":{"field":true},"array":[1,2]})");
+    auto copy = source;
+    copy[L"nested"][L"field"] = Json(false);
+    copy[L"array"].array.clear();
+    REQUIRE(source.At(L"nested").At(L"field").Bool() && source.At(L"array").array.size() == 2);
+    auto target = std::move(copy);
+    copy[L"reused"] = Json(true);
+    const auto previous = WriteJson(target);
+    bool failed = false;
+    try { memory_fault::Scope fault(0); target = source; }
+    catch (const std::bad_alloc&) { failed = true; }
+    REQUIRE(failed && WriteJson(target) == previous && !target.Has(L"reused"));
+    REQUIRE(WriteJson(source) == "{\"array\":[1,2],\"nested\":{\"field\":true}}\n");
+    const auto invalid = [](const std::string& s) {
+        try { ParseJson(s); } catch (const automation::Invalid&) { return true; }
+        return false;
+    };
+    REQUIRE(invalid(R"({"x":true,"\u0078":false})"));
+    for (size_t length = 0; length <= 33; ++length) {
+        const std::wstring pad(length, L'a');
+        const auto value = pad + L"\"\\\n中😀" + pad + L"\t" + std::wstring(64, L'字');
+        REQUIRE(ParseJson(WriteJson(Json(value))).String() == value);
+        const auto prefix = "\"" + std::string(length, 'x');
+        REQUIRE(invalid(prefix) && invalid(prefix + "\\") && invalid(prefix + "\\u0000\""));
+        REQUIRE(invalid(prefix + "\\ud800\"") && invalid(prefix + "\\udc00\""));
+        for (int c = 0; c < 32; ++c)
+            REQUIRE(invalid(prefix + static_cast<char>(c) + "more than a block\""));
+    }
+    auto numbers = Json::Array();
+    for (int i = 0; i < 128; ++i) numbers.array.push_back(Json::Number(i));
+    const auto wire = WriteJson(numbers);
+    {
+        memory_fault::Scope count;
+        const auto decoded = ParseJson(wire);
+        const auto duplicate = decoded;
+        REQUIRE(WriteJson(duplicate) == wire);
+        REQUIRE(memory_fault::calls < 80 && memory_fault::bytes < 80000);
+        printf("PASS JSON storage, failure recovery and string boundaries: 128 numbers, %zu allocations, %zu requested bytes\n",
+            memory_fault::calls, memory_fault::bytes);
+    }
+    return 0;
+}
+
 static int TextAllocations() {
     setup::Options options;
     options.extra = L"\"\" \"中文 参数\"";
@@ -87,6 +143,7 @@ static int TextAllocations() {
 }
 
 int main() {
+    REQUIRE(JsonStorage() == 0);
     REQUIRE(TextAllocations() == 0);
     unsigned failedPaths = 0, succeededPaths = 0, failedErrors = 0;
     for (int fail = 0; fail < 40; ++fail) {

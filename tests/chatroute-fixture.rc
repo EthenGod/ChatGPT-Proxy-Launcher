@@ -3,3 +3,5 @@
 108 RCDATA "extensions\\chatroute\\companion.ui.json"
 109 RCDATA "src\\VerifiedPrograms.json"
 110 RCDATA "src\\VerifiedSources.json"
+111 RCDATA "src\\VerifiedSettings.json"
+112 RCDATA "tests\\settings-rules.json"

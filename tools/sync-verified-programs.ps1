@@ -6,14 +6,16 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Commit,
     [Parameter(ParameterSetName='Sync')][switch]$Check,
     [switch]$GitHubSources,
+    [switch]$Settings,
     [Parameter(ParameterSetName='Review', Mandatory)][string]$ReviewFile
 )
 $ErrorActionPreference = 'Stop'
 $repo = 'EthenGod/ChatGPT-Launcher-Verified-Programs'
 $Commit = $Commit.ToLowerInvariant()
-$fileName = if ($GitHubSources) { 'github-sources.json' } else { 'catalog.json' }
-$pinName = if ($GitHubSources) { 'SourceSnapshotSha256' } else { 'SnapshotSha256' }
-$localName = if ($GitHubSources) { 'VerifiedSources.json' } else { 'VerifiedPrograms.json' }
+if ($Settings -and $GitHubSources) { throw 'Choose one catalog' }
+$fileName = if ($Settings) { 'settings-rules.json' } elseif ($GitHubSources) { 'github-sources.json' } else { 'catalog.json' }
+$pinName = if ($Settings) { 'SettingsSnapshotSha256' } elseif ($GitHubSources) { 'SourceSnapshotSha256' } else { 'SnapshotSha256' }
+$localName = if ($Settings) { 'VerifiedSettings.json' } elseif ($GitHubSources) { 'VerifiedSources.json' } else { 'VerifiedPrograms.json' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 function Get-CatalogDigest([byte[]]$Bytes) {
     $hash = [Security.Cryptography.SHA256]::Create()
@@ -59,10 +61,33 @@ if (!$ReviewFile) {
     }
 }
 $doc = $json | ConvertFrom-Json
-$field = if ($GitHubSources) { 'sources' } else { 'programs' }
+$field = if ($Settings) { 'rules' } elseif ($GitHubSources) { 'sources' } else { 'programs' }
 if ($doc.schemaVersion -ne 1 -or $doc.$field -isnot [array] -or $doc.$field.Count -gt 128) { throw 'Invalid catalog' }
+if ($Settings -and ($doc -isnot [pscustomobject] -or ($doc.schemaVersion -isnot [int] -and $doc.schemaVersion -isnot [long]) -or
+    ($doc.PSObject.Properties.Name | Where-Object { $_ -cnotin 'schemaVersion','rules' }))) { throw 'Invalid settings catalog' }
 $seen = @{}
 foreach ($item in $doc.$field) {
+    if ($Settings) {
+        $key = "$($item.scope)/$($item.id)@$($item.version)"
+        if ($item -isnot [pscustomobject] -or $seen.ContainsKey($key) -or
+            ($item.PSObject.Properties.Name | Where-Object { $_ -cnotin 'scope','id','version','policySha256','keys' }) -or
+            $item.scope -isnot [string] -or $item.scope -cnotin 'fixed','github' -or
+            $item.id -isnot [string] -or $item.id -cnotmatch '\A(?=.{3,128}\z)(?=[^.]*\.)[a-z][a-z0-9]*([.-][a-z0-9]+)+\z' -or
+            $item.version -isnot [string] -or $item.version -cnotmatch '\A(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}\z' -or
+            $item.policySha256 -isnot [string] -or $item.policySha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+            $item.keys -isnot [array] -or !$item.keys.Count -or $item.keys.Count -gt 32) {
+            throw 'Invalid settings rule'
+        }
+        $null = [version]$item.version
+        $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $item.keys) {
+            if ($name -isnot [string] -or $name -cnotmatch '\A[a-z][A-Za-z0-9_]{0,47}\z' -or
+                $name -imatch '\A(requestElevation|priority|entry|arguments|hostPath|workingDirectory|runtime|command|executable|dependsOn|constructor|prototype)\z' -or
+                !$allowed.Add($name)) { throw 'Invalid settings key' }
+        }
+        $seen[$key] = $true
+        continue
+    }
     if ($GitHubSources) {
         if ($item.type -cne 'github' -or !$item.id -or $seen.ContainsKey($item.id) -or
             $item.launchPolicySha256 -cnotmatch '^[0-9a-f]{64}$' -or $item.release.method -cnotin 'assets','manifest') {

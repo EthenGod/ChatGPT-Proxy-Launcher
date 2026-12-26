@@ -102,7 +102,8 @@ struct PackageFile {
     }
 };
 
-inline void Configure(const Paths& paths, const Json& request, bool isolated, uint32_t& commit) {
+inline void Configure(const Paths& paths, const Json& request, bool isolated, uint32_t& commit,
+                      const std::string* upgrading = nullptr) {
     if (!Available(isolated)) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
     request.Fields({L"remove", L"port", L"rtc", L"quic"});
     const bool remove = request.At(L"remove").Bool();
@@ -128,7 +129,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
         bool saved = false;
         try {
             chain::RegistryCommand(remove ? L"companion-remove" : L"companion-register", paths,
-                manifest, remove ? Id : L"", Json::Object(), false, saved, warnings, expected);
+                manifest, remove ? Id : L"", Json::Object(), upgrading != nullptr, saved, warnings, expected);
         } catch (...) {
             // Creating dependency warnings may fail after the record changed.
             if (!saved) throw;
@@ -147,16 +148,20 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
         updateRegistry(L"", &bytes);
         return;
     }
-    if (GetFileAttributesW(registration.c_str()) != INVALID_FILE_ATTRIBUTES) throw IoError(ERROR_ALREADY_EXISTS);
-    const auto lookup = GetLastError();
-    if (lookup != ERROR_FILE_NOT_FOUND && lookup != ERROR_PATH_NOT_FOUND) throw IoError(lookup);
+    if (!upgrading) {
+        if (GetFileAttributesW(registration.c_str()) != INVALID_FILE_ATTRIBUTES) throw IoError(ERROR_ALREADY_EXISTS);
+        const auto lookup = GetLastError();
+        if (lookup != ERROR_FILE_NOT_FOUND && lookup != ERROR_PATH_NOT_FOUND) throw IoError(lookup);
+    }
     chain::ReadPolicy(paths.defaultDirectory);
     auto manifest = automation::ParseJson(Asset(107, isolated));
     if (manifest.At(L"id").String() != Id) throw IoError(ERROR_INVALID_DATA);
     auto& config = manifest[L"config"];
-    config[L"socksPort"] = Json::Number(port);
-    config[L"rtcSocksPort"] = Json::Number(rtc ? port : 0);
-    config[L"quicSocksPort"] = Json::Number(quic ? port : 0);
+    auto& settings = manifest[L"settings"].array;
+    if (settings.size() != 3) throw IoError(ERROR_INVALID_DATA);
+    settings[0][L"default"] = Json::Number(port);
+    settings[1][L"default"] = Json(rtc);
+    settings[2][L"default"] = Json(quic);
     config[L"requestElevation"] = Json(true);
     auto display = Asset(108, isolated);
     const auto folder = Join(root, PackageKey(exe + display, port, rtc, quic));
@@ -172,7 +177,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     automation::CheckPathUnderRoot(sdk, paths.defaultDirectory);
     const auto files = {&program, &dll, &license, &entry, &presentation};
     for (auto* file : files) file->Publish();
-    updateRegistry(entry.path, nullptr);
+    updateRegistry(entry.path, upgrading);
     for (auto* file : files) file->created = false;
 }
 } // namespace setup::chatroute

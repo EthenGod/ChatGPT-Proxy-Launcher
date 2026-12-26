@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionRunner.h"
 #include "CompanionProtocol.h"
+#include "UpdateSchedule.h"
 #include "AppVersion.h"
 #include "NativeMemory.h"
 #include "ProcessEnvironment.h"
@@ -8,6 +9,7 @@
 #include <bcrypt.h>
 #include <sddl.h>
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace chain {
@@ -86,7 +88,12 @@ Json Item(const std::wstring& id, const wchar_t* status, const std::wstring& cod
     auto j = Json::Object(); j[L"id"] = Json(id); j[L"status"] = Json(status); j[L"code"] = Json(code);
     j[L"attempts"] = Json::Number(attempts); j[L"elapsedMs"] = Json::Number(static_cast<long long>(elapsed)); return j;
 }
-struct AttemptResult { std::wstring status = L"failed", code; bool retryable = false, empty = false; };
+// The update worker has a five-second watchdog. Leave room for process startup.
+constexpr ULONGLONG CheckerReserveMs = 5500;
+struct AttemptResult {
+    std::wstring status = L"failed", code;
+    bool retryable = false, empty = false, deferred = false;
+};
 bool Transient(DWORD code) { return code == ERROR_NOT_ENOUGH_MEMORY || code == ERROR_OUTOFMEMORY || code == ERROR_NO_SYSTEM_RESOURCES || code == ERROR_RETRY; }
 bool DirectoryExists(const std::wstring& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
@@ -98,10 +105,43 @@ bool DirectoryExists(const std::wstring& path) {
     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) throw Invalid("invalid-startup-directory");
     return true;
 }
-AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& info, const std::wstring& runId, unsigned attempt, ULONGLONG globalDeadline, std::map<companions::Kind, std::wstring>& hosts) {
+// A leaf checker has no readiness consumers. Keep only its handles and context
+// alive while we dispatch the rest, then collect it against the original deadline.
+struct PendingChecker {
+    AttemptFiles files;
+    Handle process;
+    ULONGLONG began=0, deadline=0;
+    size_t index=0;
+    Json Collect() const {
+        const auto now=GetTickCount64();
+        const auto status=WaitForSingleObject(process.value,deadline>now?static_cast<DWORD>(deadline-now):0);
+        DWORD code=0;
+        const auto elapsed=GetTickCount64()-began;
+        if (status==WAIT_TIMEOUT) return Item(updates::CheckerId,L"timeout-running",L"ready-timeout",1,elapsed);
+        if (status!=WAIT_OBJECT_0 || !GetExitCodeProcess(process.value,&code))
+            return Item(updates::CheckerId,L"tracking-unknown",L"exit-query-failed",1,elapsed);
+        return Item(updates::CheckerId,code?L"failed":L"completed",code?L"exit-code-"+std::to_wstring(code):L"",1,elapsed);
+    }
+};
+// Borrow the effective configuration while encoding. Return it even on an
+// allocation failure, so a subsequent attempt always sees the same input.
+std::string EncodeContext(Json& context, Json& config) {
+    auto& slot = context[L"input"][L"config"];
+    struct Restore {
+        Json& source;
+        Json& destination;
+        ~Restore() { destination.Swap(source); }
+    } restore{slot, config};
+    slot.Swap(config);
+    return automation::WriteJson(context);
+}
+AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, const std::wstring& runId, unsigned attempt, ULONGLONG globalDeadline, std::map<companions::Kind, std::wstring>& hosts, bool checker, PendingChecker* pending) {
     const auto began = GetTickCount64();
     const auto deadline = std::min(globalDeadline, began + e.timeout);
-    const auto token = Random(), attemptId = Random(); AttemptFiles files; files.Create(token);
+    const auto token = Random(), attemptId = Random();
+    AttemptFiles local;
+    auto& files=pending?pending->files:local;
+    files.Create(token);
     // Context and serialization buffers are no longer needed while waiting for the child.
     {
         auto context = Json::Object();
@@ -130,17 +170,19 @@ AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& inf
         auto& arguments = input[L"arguments"].array;
         arguments.reserve(e.arguments.size());
         for (const auto& a : e.arguments) arguments.emplace_back(a);
-        input[L"config"] = e.config;
         context[L"input"] = std::move(input);
         if (e.signal) context[L"replyPath"] = Json(files.reply);
         auto chat = Json::Object();
         chat[L"processCreated"] = Json(true);
         chat[L"readiness"] = Json(L"unknown");
         context[L"chatgpt"] = std::move(chat);
-        const auto bytes = automation::WriteJson(context);
+        const auto bytes = EncodeContext(context, e.config);
         if (bytes.size() > rules::JsonBytes) throw Invalid("context-too-large");
-        Handle file(CreateFileW(files.context.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (!file) throw automation::IoError(GetLastError()); automation::WriteBytes(file.value, bytes);
+        // The child only needs a complete, closed file for this attempt. Its
+        // context is discarded afterwards and does not need to survive power loss.
+        Handle file(CreateFileW(files.context.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+        if (!file) throw automation::IoError(GetLastError());
+        automation::WriteTemporaryBytes(file.value, bytes);
     }
     Watch watch;
     if (e.signal) { watch.value = FindFirstChangeNotificationW(files.folder.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE); if (watch.value == INVALID_HANDLE_VALUE) throw Invalid("reply-watch-unavailable"); }
@@ -166,7 +208,8 @@ AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& inf
         else for (const auto& arg : e.arguments) { if (!tail.empty()) tail += L' '; tail += automation::Quote(arg); }
         std::wstring command = automation::Quote(program) + (tail.empty() ? L"" : L" " + tail);
         if (command.size() + 1 > 32767) throw Invalid("command-too-long");
-        automation::CheckPlainPath(e.target); automation::CheckPlainPath(e.directory);
+        automation::CheckEntryPaths(e.target, e.directory);
+        if (!e.host.empty()) automation::CheckPlainPath(e.host);
         AttributeList attributes; STARTUPINFOEXW sx{}; sx.StartupInfo.cb = sizeof(STARTUPINFOW);
         DWORD flags = CREATE_UNICODE_ENVIRONMENT;
         if (e.safe) {
@@ -175,12 +218,22 @@ AttemptResult Attempt(const Entry& e, const RunOptions& options, const Json& inf
         }
         if (e.hidden) { flags |= CREATE_NO_WINDOW; sx.StartupInfo.dwFlags = STARTF_USESHOWWINDOW; sx.StartupInfo.wShowWindow = SW_HIDE; }
         auto env = Environment(variables); PROCESS_INFORMATION pi{};
-        if (GetTickCount64() >= deadline) return {L"skipped-budget", L"budget-exhausted", false, true};
+        const auto now = GetTickCount64();
+        // Pin verification, deployment discovery or slow temporary storage may
+        // consume the remaining time after the initial schedule check.
+        if (checker && now + CheckerReserveMs >= deadline) return {L"completed", L"", false, true, true};
+        if (now >= deadline) return {L"skipped-budget", L"budget-exhausted", false, true};
         if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
             const DWORD error = GetLastError(); return {L"failed", L"create-process-" + std::to_wstring(error), Transient(error), true};
         }
-        process.Reset(pi.hProcess);
         Handle thread(pi.hThread);
+        if (pending) {
+            pending->process.Reset(pi.hProcess);
+            pending->began=began;
+            pending->deadline=deadline;
+            return {L"pending",L"",false,false};
+        }
+        process.Reset(pi.hProcess);
     }
     bool acknowledged = false, failed = false, retryable = false;
     std::wstring code, success = L"ready"; ULONGLONG observedAt = 0;
@@ -332,7 +385,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         try { policy = ReadPolicy(options.root); }
         catch (...) { policyError = L"invalid-policy"; }
         if (options.feedback<0) options.feedback=policy.notify ? 1 : 0;
-        const auto deadline = GetTickCount64() + policy.budget;
+        const auto endOfChain = GetTickCount64() + policy.budget;
         auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
         if (policyError.empty()) {
@@ -340,28 +393,38 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             catch (const Invalid& ex) { policyError = automation::FromUtf8(ex.what()); }
             catch (...) { policyError = L"registry-read-failed"; }
         }
-        legacyResults = &items; activeRecords = policyError.empty() ? &records : nullptr;
-        try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, deadline, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
-        legacyResults = nullptr; activeRecords = nullptr;
+        const auto reserve = !records.empty() && companions::HasEntries(legacy) ? std::min<DWORD>(1000, policy.budget / 10) : 0;
+        PendingChecker pending;
+        const auto deadline = endOfChain - reserve;
         if (!policyError.empty()) items.array.push_back(Item(L"registry", L"failed", policyError));
-        else if (!records.empty()) {
-            RunOptions execution = options;
-            if (execution.launcher.empty()) {
-                wchar_t path[512];
-                const DWORD length=GetModuleFileNameW(nullptr,path,_countof(path));
-                if (!length) throw Invalid("launcher-path-unavailable");
-                if (length<_countof(path)) execution.launcher.assign(path,length);
-                else {
-                    execution.launcher.resize(32768);
-                    const DWORD n=GetModuleFileNameW(nullptr,execution.launcher.data(),static_cast<DWORD>(execution.launcher.size()));
-                    if (!n || n>=execution.launcher.size()) throw Invalid("launcher-path-unavailable");
-                    execution.launcher.resize(n);
+        else if (!records.empty()) try {
+            RunOptions execution;
+            Json deployment;
+            std::wstring runId;
+            std::map<companions::Kind, std::wstring> hosts;
+            std::array<bool, rules::Entries> success{};
+            // Disabled and not-due entries need neither COM discovery nor a run token.
+            const auto prepare = [&] {
+                if (!runId.empty()) return;
+                execution = options;
+                if (execution.launcher.empty()) {
+                    wchar_t path[512];
+                    const DWORD length=GetModuleFileNameW(nullptr,path,_countof(path));
+                    if (!length) throw Invalid("launcher-path-unavailable");
+                    if (length<_countof(path)) execution.launcher.assign(path,length);
+                    else {
+                        execution.launcher.resize(32768);
+                        const DWORD n=GetModuleFileNameW(nullptr,execution.launcher.data(),static_cast<DWORD>(execution.launcher.size()));
+                        if (!n || n>=execution.launcher.size()) throw Invalid("launcher-path-unavailable");
+                        execution.launcher.resize(n);
+                    }
                 }
-            }
-            const auto deployment = DeploymentInfo(options.root);
-            const auto runId = Random(); std::map<std::wstring, bool> success; std::map<companions::Kind, std::wstring> hosts;
+                deployment = DeploymentInfo(options.root);
+                runId = Random();
+            };
+            items.array.reserve(records.size());
             for (const auto i : order) {
-                const auto& r = records[i]; const auto& e = r.entry;
+                auto& r = records[i]; auto& e = r.entry;
                 Json result;
                 if (!r.error.empty()) result = Item(r.id, L"failed", r.error);
                 else if (!e.enabled) result = Item(r.id, L"disabled");
@@ -369,27 +432,56 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     bool dependencies = true;
                     for (const auto& d : e.dependencies) {
                         const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
-                        if (dep == records.end() || !success[d.id] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
+                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
                     }
+                    const bool builtIn=e.id==updates::CheckerId &&
+                        automation::SamePath(e.target,updates::Image(options.root));
+                    bool defer=false, trusted=false;
+                    Handle pin;
+                    if (dependencies && builtIn) try {
+                        const auto schedule=updates::ParseSchedule(e.config);
+                        if (e.target==updates::Image(options.root) && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
+                            e.arguments.size()==1 && e.arguments.front()==L"--check" && e.attempts==1 && e.hidden && !e.safe &&
+                            e.exitCodes.size()==1 && e.exitCodes.front()==0) {
+                            defer=GetTickCount64()+CheckerReserveMs>=deadline || !updates::Due(updates::Now(),
+                                updates::ReadTime(schedule.last),updates::ReadTime(L"Retry"),schedule.hours);
+                            if (!defer) trusted=updates::Pinned(options.root,pin);
+                        }
+                    } catch (...) { trusted=false; }
                     if (!dependencies) result = Item(r.id, L"skipped-dependency", L"dependency-unavailable");
-                    else if (GetTickCount64() >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
+                    else if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) result=Item(r.id,L"completed");
+                    else if (builtIn && !trusted) result=Item(r.id,L"failed",L"invalid-manifest");
+                    else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
                     else {
+                        prepare();
+                        const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
+                            return std::any_of(other.entry.dependencies.begin(),other.entry.dependencies.end(),
+                                [&](const Dependency& dep){ return dep.id==e.id; });
+                        });
+                        if (overlap) pending.index=items.array.size();
                         const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
                             ++tries;
-                            try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts); }
+                            try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts, trusted, overlap ? &pending : nullptr); }
                             catch (const Invalid& ex) { outcome = {std::string(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
-                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay >= deadline) break;
+                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
                             Sleep(e.delay);
                         }
-                        result = Item(r.id, outcome.status.c_str(), outcome.code, tries, GetTickCount64() - began);
+                        result = Item(r.id, outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
                 }
-                success[r.id] = rules::DependencyReady(result.At(L"status").String());
+                success[i] = rules::DependencyReady(result.At(L"status").String());
                 items.array.push_back(std::move(result));
             }
         }
+        catch (const Invalid& ex) { interrupted(automation::FromUtf8(ex.what()).c_str()); }
+        catch (...) { interrupted(L"chain-read-failed"); }
+        legacyResults = &items; activeRecords = &records;
+        try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, endOfChain, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
+        legacyResults = nullptr; activeRecords = nullptr;
+        if (pending.process && pending.index<items.array.size() && items.array[pending.index].At(L"status").text==L"pending")
+            items.array[pending.index]=pending.Collect();
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
             report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial");
         }

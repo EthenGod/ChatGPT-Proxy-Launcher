@@ -245,10 +245,20 @@ namespace ChatGPTSetup {
     function Start-SetupGraphical([string]$Path, [string]$Folder, [string]$Installer) {
         $mode = Get-SetupUiMode $Path $Installer
         if ($mode -eq 'cancel') { return }
-        if ($mode -eq 'compatibility') {
-            return Start-Process -FilePath $Path -WorkingDirectory $Folder -ArgumentList '--compatibility' -PassThru
+        $before = @($env:CGL_SETUP_ORIGIN,$env:CGL_SETUP_BRANCH,$env:CGL_SETUP_CHANNEL)
+        try {
+            $env:CGL_SETUP_ORIGIN = 'PowerShell'
+            $env:CGL_SETUP_BRANCH = [string]$Branch
+            $env:CGL_SETUP_CHANNEL = [string]$Channel
+            if ($mode -eq 'compatibility') {
+                return Start-Process -FilePath $Path -WorkingDirectory $Folder -ArgumentList '--compatibility' -PassThru
+            }
+            return Start-Process -FilePath $Path -WorkingDirectory $Folder -PassThru
+        } finally {
+            $env:CGL_SETUP_ORIGIN = $before[0]
+            $env:CGL_SETUP_BRANCH = $before[1]
+            $env:CGL_SETUP_CHANNEL = $before[2]
         }
-        return Start-Process -FilePath $Path -WorkingDirectory $Folder -PassThru
     }
     function Read-SetupKey {
         # Redirected input and non-console hosts may not support keyboard input.

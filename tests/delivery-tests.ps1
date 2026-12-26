@@ -100,7 +100,11 @@ function Read-Imports([string]$Path) {
         $entry+=20
     }
 }
-foreach($exe in @($setup,$launcher,$notice)) {
+$update=Join-Path $projectRoot 'work/update/ChatGPTLauncherUpdate.exe'
+$policy=Join-Path $projectRoot 'tools/release-level.json'
+& (Join-Path $projectRoot 'work/update-tests.exe') --resources $setup $launcher $update (Hash $policy) (Hash $update)
+Require ($LASTEXITCODE -eq 0) 'Wrong update helper, digest or release policy resource'
+foreach($exe in @($setup,$launcher,$notice,$update)) {
     $imports=@(Read-Imports $exe)
     # UCRT/API-set imports are Windows 10+ system components. Reject redistributable
     # VC++ libraries and a separate WebView loader, not the OS-provided UCRT.
@@ -148,6 +152,11 @@ if($PackageDirectory) {
         Require ($build.displaySha256 -ceq (Hash (Join-Path $projectRoot 'extensions/chatroute/companion.ui.json'))) 'Wrong display'
         Require ($build.tag -ceq "v$setupVersion" -and $build.sourceCommit -cmatch '^[a-f0-9]{40}$') 'Wrong release'
     }
+    $files += 'launcher.update.json'
+    $update = Get-Content -LiteralPath (Join-Path $PackageDirectory 'launcher.update.json') -Raw | ConvertFrom-Json
+    Require ($update.tag -ceq ('v' + [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion)) 'Incorrect update version'
+    Require ($update.schemaVersion -eq 1 -and $update.sourceCommit -cmatch '^[0-9a-f]{40}$') 'Invalid update manifest'
+    if ($env:CHATGPT_CHATROUTE_PACKAGE) { Require ($update.sourceCommit -ceq $build.sourceCommit) 'Different source commits' }
     Require ($checksums.Count -eq $files.Count) 'Unexpected checksum count'
     foreach($name in $files) {
         Require ($checksums -ccontains ((Hash (Join-Path $PackageDirectory $name))+'  '+$name)) "Package checksum mismatch: $name"

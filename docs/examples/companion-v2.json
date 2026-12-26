@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "priority": "normal",
+  "id": "org.example.assistant-addon",
+  "name": "示例扩展",
+  "version": "1.2.0",
+  "requires": ["ready-file-v1"],
+  "entry": {
+    "runtime": "exe",
+    "path": "Addon.exe",
+    "workingDirectory": ".",
+    "arguments": ["--profile", "default"],
+    "window": "normal"
+  },
+  "dependsOn": [],
+  "readiness": {
+    "mode": "signal",
+    "timeoutMs": 15000
+  },
+  "retry": {
+    "maxAttempts": 1,
+    "delayMs": 1000,
+    "safe": false
+  },
+  "settings": [
+    {"key":"logs","group":"日志","type":"switch","label":"保存日志","default":false,"apply":"next"},
+    {"key":"output","group":"日志","type":"file","label":"日志文件","default":"","apply":"next","when":{"key":"logs","equals":true}},
+    {"key":"profile","type":"select","label":"工作模式","choices":[{"value":"default","label":"默认"},{"value":"quiet","label":"安静"}],"default":"default","argument":1,"apply":"restart"}
+  ],
+  "config": {}
+}

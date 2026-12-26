@@ -11,6 +11,7 @@
 #include "Localization.h"
 #include "ProcessEnvironment.h"
 #include "PackagedChat.h"
+#include "UpdateSchedule.h"
 
 // Local tool, not an OpenAI product. No proxy settings are compiled in.
 using packaged::Family;
@@ -278,6 +279,12 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
     }
     if (!CommandCapacity(chat, forwarded))
         return error(ERROR_FILENAME_EXCED_RANGE);
+#ifndef CHATGPT_NO_USER_REPAIR
+    try {
+        if (invocation.options.root.empty()) invocation.options.root = chain::RootDirectory();
+        updates::BeforeLaunch(invocation.options.root,chat);
+    } catch (...) { /* The optional repair cannot prevent launching ChatGPT. */ }
+#endif
     RepairTaskbarShortcut(chat);
     packaged::StartResult start{};
     try { start=StartPackagedChat(chat,invocation); }

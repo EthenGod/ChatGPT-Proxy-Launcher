@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupBridge.h"
 #include "SetupChatRoute.h"
+#include "SetupProgramSettings.h"
 #include "SetupCommandLine.h"
 #include "SetupNative.h"
 #include "Localization.h"
@@ -8,6 +9,7 @@
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
+#include "UpdateRuntime.h"
 #include "ProxyDetection.h"
 #include "StartupApps.h"
 #include "CompanionManifest.h"
@@ -93,6 +95,7 @@ struct SourceCheck {
     const std::wstring& expected;
     std::wstring version;
     const github::Release* release = nullptr;
+    bool customSettings = false;
 };
 struct ProgramList {
     Json entries = Json::Array();
@@ -201,6 +204,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
                 key = github::Candidate(catalog,rule->second,entry,record.json,*snapshot,display,labels);
                 if (check && key == check->expected) {
                     check->version = entry.version;
+                    check->customSettings = record.json.At(L"overrides").Has(L"settings");
                     if (check->release && github::MatchesLocal(*check->release,entry,record.json.At(L"overrides"),
                         *snapshot,labels,isolatedRoot)) verification = check->release->url;
                 }
@@ -231,7 +235,7 @@ Json VerifySource(const std::wstring& root, const std::wstring& isolatedRoot, co
         return row;
     };
     read();
-    const auto release = github::Inspect(rule->second, check.version, get);
+    const auto release = github::Inspect(rule->second, check.version, get, check.customSettings);
     check.release = &release;
     auto row = read();
     github::Check(row.At(L"verification").String() == release.url);
@@ -326,10 +330,14 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     return response;
 }
 setup::Options ParseOptions(const Json& value) {
-    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory"});
+    value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory", L"downgradeFrom", L"downgradeTarget"});
     setup::Options result;
     result.startup = value.At(L"startup").Bool(); result.silent = value.At(L"silent").Bool();
     result.desktop = value.At(L"desktop").Bool(); result.proxy = value.At(L"proxy").Bool(); result.codexEnv = value.At(L"codexEnv").Bool();
+    if (value.Has(L"downgradeFrom")) {
+        result.downgradeFrom=value.At(L"downgradeFrom").String(127);
+        result.downgradeTarget=value.At(L"downgradeTarget").String(MAX_PATH);
+    }
     if (value.Has(L"cloudCodex")) result.cloudCodex = value.At(L"cloudCodex").Bool();
     if (value.Has(L"fallback") && !launch::Parse(value.At(L"fallback").String(), result.fallback))
         throw automation::Invalid("invalid-launch-fallback");
@@ -388,6 +396,11 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"schemaVersion"] = Json::Number(1);
         state[L"setupVersion"] = Json(L"" APP_RELEASE_VERSION);
         state[L"deployedVersion"] = Json(loaded.deployedVersion);
+        state[L"pendingUpdate"] = Json(setup::PendingUpdate(paths));
+        if (!loaded.deployedVersion.empty()) {
+            try { state[L"versionOrder"]=Json::Number(updates::Version(loaded.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))); }
+            catch (const automation::Invalid&) { /* Unknown version, do not suggest an update. */ }
+        }
         state[L"deployed"] = Json(loaded.deployed);
         state[L"hasSettings"] = Json(loaded.hasSettings);
         state[L"validArguments"] = Json(loaded.validArguments);
@@ -472,6 +485,7 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             std::wstring detail = result.message;
             PCWSTR message = outcome.message;
             if (result.commit == setup::CommitState::Committed) {
+                if (!isolated && !setup::ProvisionUpdate(paths,&options)) warnings.array.emplace_back(L"ui.update.pending");
                 const bool wroteEnv = options.proxy && options.codexEnv;
                 const bool startup = options.startup && !startupReminderShown;
                 setup::StartupReport report;
@@ -502,6 +516,40 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             try { setup::chatroute::Configure(paths, request, isolated, *commit); }
             catch (...) { setup_bridge_free(output); throw; }
             return ERROR_SUCCESS;
+        } else if (action == SETUP_QUERY_UPDATE) {
+            if (isolated) throw automation::IoError(ERROR_ACCESS_DENIED);
+            response=updates::Query(request);
+            response[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
+            response[L"checkedAt"]=Json::Number(updates::ReadTime(L"Last"));
+            response[L"repairFailed"]=Json(updates::ReadTime(L"RepairFailed")!=0);
+        } else if (action == SETUP_LOCAL_UPDATE) {
+            request.Fields({L"directory",L"from",L"tag",L"retry"});
+            if (request.Has(L"retry")) {
+                request.Fields({L"retry"});
+                if (!request.At(L"retry").Bool() || !setup::PendingUpdate(paths) || !setup::ProvisionUpdate(paths,nullptr,isolated))
+                    throw automation::IoError(ERROR_RETRY);
+                *commit=1;
+            } else if (request.Has(L"tag")) {
+                const auto url=updates::Link(request.At(L"tag").String(128));
+                if (isolated || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                    throw automation::IoError(ERROR_ACCESS_DENIED);
+            } else {
+                const auto& directory=request.At(L"directory").String(MAX_PATH);
+                if (isolated) setup::CheckIsolatedPath(paths,setup::Join(directory,setup::LauncherName));
+                const auto outcome=setup::UpdateInstalled(paths,setup::EmbeddedPayload(GetModuleHandleW(nullptr)),
+                    directory,request.At(L"from").String(127),isolated);
+                *commit=DescribeCommit(outcome.commit).code;
+                Require(outcome);
+                response[L"pendingUpdate"]=Json(!isolated && !setup::ProvisionUpdate(paths,nullptr));
+                response[L"version"]=Json(L"" APP_RELEASE_VERSION);
+            }
+        } else if (action == SETUP_PROGRAM_SETTINGS) {
+            response = setup::programs::ProgramSettings(paths,request,isolated,*commit);
+        } else if (action == SETUP_SETTING_FILE) {
+            request.Fields({});
+            std::wstring path;
+            if (!isolated) Require(setup::ui::ChoosePath(reinterpret_cast<HWND>(owner), true, L"", path, true));
+            response[L"path"] = Json(path);
         } else if (action == SETUP_SET_PROGRAM_ENABLED) {
             Deliver(response, *output);
             try { setup::programs::SetEnabled(paths, request, isolated); }
@@ -652,11 +700,13 @@ extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t
         return ERROR_INVALID_PARAMETER;
     *commit = 0;
     try {
+        automation::UserLock owner;
+        if (auto error=owner.Acquire(reinterpret_cast<const wchar_t*>(path),250)) return error;
         std::vector<BYTE> base;
         if (rebased) base.assign(rebased, rebased + rebasedLength);
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
             std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
-            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr);
+            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr, true);
         *commit = DescribeCommit(result.commit).code;
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }

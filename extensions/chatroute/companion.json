@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "priority": "high",
   "id": "io.github.ethengod.chatroute",
   "name": "ChatRoute",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "requires": ["ready-file-v1"],
   "entry": {
     "runtime": "exe",
@@ -14,5 +15,10 @@
   "dependsOn": [],
   "readiness": { "mode": "signal", "timeoutMs": 30000 },
   "retry": { "maxAttempts": 1, "safe": false },
-  "config": { "socksPort": 1080, "rtcSocksPort": 0, "quicSocksPort": 0, "requestElevation": false }
+  "settings": [
+    {"key":"socksPort","label":"SOCKS5","type":"number","min":1,"max":65535,"default":1080,"apply":"restart"},
+    {"key":"rtc","label":"WebRTC","type":"switch","default":false,"apply":"restart"},
+    {"key":"quic","label":"QUIC","type":"switch","default":false,"apply":"restart"}
+  ],
+  "config": { "requestElevation": false }
 }

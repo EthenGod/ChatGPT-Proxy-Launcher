@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "id": "org.example.utility",
+      "scope": "fixed",
+      "version": "1.0.0",
+      "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "keys": [
+        "enabled",
+        "mode"
+      ]
+    }
+  ]
+}

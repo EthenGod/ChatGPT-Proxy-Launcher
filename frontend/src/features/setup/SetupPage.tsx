@@ -19,13 +19,15 @@ import { ArgumentPreview } from './ArgumentPreview'
 import { SetupSkeleton, useDelayedLoading } from './SetupSkeleton'
 import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
+import { SetupUpdates } from './SetupUpdates'
 import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
-type DialogState = 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
+type DialogState = 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
-type Operation = 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
+type Operation = 'update' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
+  downgrade: { title: 'ui.update.back' },
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
   'route-remove': { title: 'ui.chatroute.remove', description: 'ui.chatroute.unregister' },
   discard: { title: 'setup.dialog.close', description: 'setup.dialog.discard' },
@@ -88,15 +90,15 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   // A focus refresh can finish while the user is reading a verified program's details.
   const checkInspectedProgram = useCallback((entries: ListedProgram[]) => {
     setInspectedProgram(previous => {
-      if (!previous?.verification && !previous?.candidate) return previous
+      if (!previous || (!previous.revision?.startsWith('reg:') && !previous.verification && !previous.candidate)) return previous
       const row = entries.find(entry => entry.id === previous.id)
-      if (previous.candidate) {
-        if (!row || row.candidate !== previous.candidate || row.status !== previous.status) return null
-        return { ...previous, verification: row.verification, sourceProof: row.sourceProof }
-      }
-      return row && row.verification === previous.verification && row.revision === previous.revision &&
-        row.path === previous.path && row.status === previous.status && row.display?.version === previous.display?.version
-        ? previous : null
+      if (!row || row.revision !== previous.revision || row.status !== previous.status) return null
+      // Saving can move a managed package to a new directory. Accept the freshly
+      // checked row only for the exact revision returned by that save.
+      if (previous.candidate && row.candidate !== previous.candidate) return null
+      if (previous.verification && !previous.candidate && (row.verification !== previous.verification ||
+        row.path !== previous.path || row.display?.version !== previous.display?.version)) return null
+      return row
     })
   }, [])
   const [result, setResult] = useState<SaveResult | null>(null)
@@ -408,19 +410,46 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     } catch (cause) { if (alive.current && revision === detectRevision.current && !activeOperation.current) reportFailure('ui.detect.failed', cause) }
     finally { if (alive.current && revision === detectRevision.current) setDetectionPhase(found ? 'found' : 'idle') }
   }
-  async function save() {
+  async function retryUpdate() {
+    if (!service.retryUpdate || locked || !snapshot?.pendingUpdate || !beginOperation('update')) return
+    try {
+      await service.retryUpdate()
+      if (!alive.current) return
+      setSnapshot(current => current && { ...current, pendingUpdate: false })
+      setProgramRevision(value => value + 1)
+      notify('ui.update.added')
+    } catch (cause) { reportFailure('ui.update.pending', cause) }
+    finally { finishOperation() }
+  }
+  async function updateInstalled() {
+    if (!service.updateInstalled || locked || !snapshot || !beginOperation('update')) return
+    try {
+      const updated = await service.updateInstalled(snapshot.options.directory, snapshot.deployedVersion)
+      if (!alive.current) return
+      setSnapshot(current => current && { ...current, deployed: true, deployedVersion: updated.version, versionOrder: 0, pendingUpdate: updated.pendingUpdate })
+      setProgramRevision(value => value + 1)
+      notify('ui.update.local', { version: updated.version })
+    } catch (cause) {
+      reportFailure(nativeIssue(cause).nativeError === 1237 ? 'ui.update.changed' : 'ui.update.localfailed', cause)
+    } finally { finishOperation() }
+  }
+  async function save(confirmed = false) {
     if (!options || !snapshot || !validation?.valid || locked || (snapshot.deployed && !dirty && result?.commit === 'saved')) return
+    if (snapshot.versionOrder === 1 && !confirmed) { openDialog('downgrade'); return }
     if (!beginOperation('save')) return
+    if (confirmed) setDialogOpen(false)
     focusAfterSave.current = true; ++detectRevision.current; setDetectionPhase('idle'); setNotice(null); setResult(null)
     noticeManager.close('activity')
     const submitted = { ...options }
     const revision = loadRevision.current
     const currentPage = () => alive.current && revision === loadRevision.current
     try {
-      const saved = mcpChange ? await service.save(submitted, mcpChange) : await service.save(submitted)
+      const request = confirmed ? { ...submitted, downgradeFrom: snapshot.deployedVersion, downgradeTarget: snapshot.options.directory } : submitted
+      const saved = mcpChange ? await service.save(request, mcpChange) : await service.save(request)
       if (!currentPage()) return
       setResult(saved); setError(null)
       if (saved.commit === 'saved') {
+        setProgramRevision(value => value + 1)
         setMcpDraft(undefined)
         try {
           const state = await service.load()
@@ -435,7 +464,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           const committed = saved.options ?? submitted
           setOptions(committed)
           setSnapshot(current => current && { ...current, mcp: mcpChange ? { ...mcpChange, revision: '' } : current.mcp, options: committed, deployed: true, hasSettings: true,
-            validArguments: true, notice: '', deployedVersion: '' })
+            validArguments: true, notice: '', deployedVersion: '', versionOrder: undefined })
           reportFailure('ui.save.refreshfailed', cause)
         }
         if (saved.tasks.length || saved.warnings?.length) {
@@ -530,6 +559,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           {loadError.message === 'ui.load.failed' && <Button className="button secondary-button" disabled={busy || loading} onClick={() => void load()}>{t('ui.retry')}</Button>}</div>
         : options && snapshot && <>
           <div className="deployment-status"><span className={`status-dot ${snapshot.deployed ? 'is-deployed' : ''}`} /><span ref={observeTextReflow}>{deployment}</span></div>
+          {service.checkUpdate && <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked} retry={() => void retryUpdate()} install={() => void updateInstalled()} />}
           {snapshot.notice && <p ref={observeTextReflow} className="secondary small" role="status">{snapshot.notice}</p>}
           <section className="settings-section" aria-labelledby="startup-title"><h2 ref={observeTextReflow} id="startup-title">{t('setup.section.startup')}</h2><div className="settings-card">
             <Toggle label={t('ui.startup')} checked={options.startup} disabled={locked} onChange={value => update('startup', value)} help={helpButton('setup.hint.startup')} />
@@ -638,9 +668,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         </span>}</div>
       <NoticeToasts manager={noticeManager} t={t} onOpen={item => { setSelectedNotice(item); openDialog('notice'); focusReturn.current = doneButton.current }} />
     </footer>
-    <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
+    <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
       description={text?.description && t(text.description)}
       actions={discard ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('ui.keepediting')}</Button><Button className="button danger-button" disabled={busy} onClick={() => void close()}>{t('ui.discard')}</Button></>
+        : dialog === 'downgrade' ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
+          <Button className="button danger-button" disabled={busy} onClick={() => void save(true)}>{t('ui.update.back')}</Button></>
         : routeOpen ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
           <Button className={removing ? 'button danger-button' : 'button primary-button'} aria-busy={busy}
             disabled={busy || (!removing && !!portErrorKey(routePort))} onClick={() => void configureRoute(removing)}>
@@ -649,6 +681,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         : pickerOpen ? <><Button className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
           <Button className="button primary-button" disabled={busy || !selection} onClick={() => { if (dialog === 'program') void addProgram(); else { update('directory', selection); setDialogOpen(false) } }}>{adding && <LoaderCircle size={16} className="spinner" />}{t(adding ? 'ui.adding' : 'ui.select')}</Button></>
           : <Button className="button primary-button" onClick={() => setDialogOpen(false)}>{t('ui.understood')}</Button>}>
+      {dialog === 'downgrade' && snapshot && <p>{t('ui.update.confirm', { from: snapshot.deployedVersion, to: snapshot.setupVersion })}</p>}
       {dialog === 'route-add' && <div className="chatroute-options">
         <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy}
           error={routePort && portErrorKey(routePort) ? t('ui.invalid.port') : undefined}
@@ -663,6 +696,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       </RadioGroup>}
       {dialog === 'program-details' && (inspectedProgram
         ? <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
+          onSaved={revision => {
+            setInspectedProgram(current => current?.id === inspectedProgram.id && current.revision === inspectedProgram.revision
+              ? { ...current, revision, verification: undefined, candidate: undefined, sourceProof: undefined } : current)
+            setProgramRevision(previous => previous + 1)
+          }}
           onChanged={() => {
             setInspectedProgram(current => current === inspectedProgram ? null : current)
             setProgramRevision(previous => previous + 1)

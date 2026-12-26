@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/StartupIntegration.h"
+#include "../src/SetupCommandLine.h"
 #include "../src/ProxyDetection.h"
 #include "../src/CodexClose.h"
 #include <stdio.h>
@@ -89,6 +90,8 @@ static LSTATUS WINAPI TestThemeWrite(HKEY key, LPCWSTR path, LPCWSTR name, DWORD
     storedLightTheme = *static_cast<const DWORD*>(data); themeReadResult = ERROR_SUCCESS; return ERROR_SUCCESS;
 }
 namespace setup {
+// This window uses test paths and a bare launcher. The bridge fixture covers actual registration.
+static bool TestProvisionUpdate(const Paths&, const Options*) noexcept { return true; }
 ChatGPTCloseResult TryCloseChatGPT() {
     ++codexCloseCalls;
     if (saveGate) { SetEvent(saveEntered); WaitForSingleObject(saveGate, 5000); }
@@ -132,7 +135,9 @@ static BOOL WINAPI TestFallbackMenu(HMENU menu, UINT, int, int, int, HWND, const
 #define ShowWindow TestShowWindow
 #define SetForegroundWindow TestSetForegroundWindow
 #include "../src/SetupUiServices.cpp"
+#define ProvisionUpdate TestProvisionUpdate
 #include "../src/ChatGPTLauncherSetup.cpp"
+#undef ProvisionUpdate
 #undef TrackPopupMenu
 #undef wWinMain
 #undef ShowWindow

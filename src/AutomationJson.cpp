@@ -5,24 +5,52 @@
 #include "AutomationJson.h"
 #include <algorithm>
 #include <limits>
+#include <emmintrin.h>
 
 namespace automation {
 Json Json::Number(long long value) { Json j; j.type = Type::Number; j.text = std::to_wstring(value); return j; }
 Json Json::Object() { Json j; j.type = Type::Object; return j; }
 Json Json::Array() { Json j; j.type = Type::Array; return j; }
-bool Json::Has(const wchar_t* key) const { return type == Type::Object && object.find(key) != object.end(); }
+Json::Members::Members(const Members& other)
+    : entries(other.empty() ? nullptr : std::make_unique<Map>(*other.entries)) {}
+Json::Members::Map& Json::Members::Ensure() {
+    if (!entries) entries = std::make_unique<Map>();
+    return *entries;
+}
+const Json* Json::Members::Find(const wchar_t* key) const {
+    if (!entries) return nullptr;
+    const auto it = entries->find(key);
+    return it == entries->end() ? nullptr : &it->second;
+}
+void Json::Members::erase(const wchar_t* key) {
+    if (!entries) return;
+    const auto it = entries->find(key);
+    if (it != entries->end()) entries->erase(it);
+}
+void Json::Swap(Json& other) noexcept {
+    std::swap(type, other.type);
+    std::swap(boolean, other.boolean);
+    text.swap(other.text);
+    array.swap(other.array);
+    object.entries.swap(other.object.entries);
+}
+bool Json::Insert(std::wstring&& key, Json&& value) {
+    if (type != Type::Object) throw Invalid("expected-object");
+    return object.Ensure().emplace(std::move(key), std::move(value)).second;
+}
+bool Json::Has(const wchar_t* key) const { return type == Type::Object && object.Find(key); }
 const Json& Json::At(const wchar_t* key) const {
     if (type == Type::Object) {
-        const auto found = object.find(key);
-        if (found != object.end()) return found->second;
+        if (const auto value = object.Find(key)) return *value;
     }
     throw Invalid("missing-field");
 }
 Json& Json::operator[](const wchar_t* key) {
     if (type != Type::Object) throw Invalid("expected-object");
-    const auto found = object.lower_bound(key);
-    if (found != object.end() && found->first == key) return found->second;
-    return object.try_emplace(found, key)->second;
+    auto& fields = object.Ensure();
+    const auto found = fields.lower_bound(key);
+    if (found != fields.end() && found->first == key) return found->second;
+    return fields.try_emplace(found, key)->second;
 }
 const std::wstring& Json::String(size_t maximum) const {
     if (type != Type::String || text.size() > maximum || text.find(L'\0') != text.npos) throw Invalid("invalid-string");
@@ -86,6 +114,19 @@ std::string Utf8(const std::wstring& text) {
 }
 namespace {
 bool IsPlainStringChar(wchar_t c) noexcept { return c >= 32 && c != L'"' && c != L'\\'; }
+// x64 includes SSE2. Stop at a quote, backslash or any unsigned code unit
+// below U+0020. Never load a block past the input, even on truncated JSON.
+size_t PlainEnd(std::wstring_view value, size_t i) noexcept {
+    for (; value.size() - i >= 8; i += 8) {
+        const auto block = _mm_loadu_si128(reinterpret_cast<const __m128i*>(value.data() + i));
+        const auto control = _mm_cmpeq_epi16(_mm_subs_epu16(block, _mm_set1_epi16(31)), _mm_setzero_si128());
+        const auto escape = _mm_or_si128(_mm_cmpeq_epi16(block, _mm_set1_epi16('"')),
+            _mm_cmpeq_epi16(block, _mm_set1_epi16('\\')));
+        if (_mm_movemask_epi8(_mm_or_si128(control, escape))) break;
+    }
+    while (i < value.size() && IsPlainStringChar(value[i])) ++i;
+    return i;
+}
 class Reader {
     std::wstring s;
     size_t p = 0;
@@ -106,7 +147,7 @@ class Reader {
     std::wstring String() {
         Expect(L'"');
         const size_t start = p;
-        while (p < s.size() && IsPlainStringChar(s[p])) ++p;
+        p = PlainEnd(s, p);
         // Escapes only shorten text. Decode into the consumed part of our private UTF-16 buffer.
         size_t end = p;
         bool unicodeEscape = false;
@@ -123,8 +164,16 @@ class Reader {
                 default: throw Invalid("invalid-json-escape");
                 }
                 if (!c) throw Invalid("nul-string");
+                s[end++] = c;
+                continue;
             }
             s[end++] = c;
+            if (s.size() - p >= 16 && IsPlainStringChar(s[p])) {
+                const size_t stop = PlainEnd(s, p);
+                std::char_traits<wchar_t>::move(s.data() + end, s.data() + p, stop - p);
+                end += stop - p;
+                p = stop;
+            }
         }
         Expect(L'"');
         auto out = s.substr(start, end - start);
@@ -152,7 +201,7 @@ class Reader {
                 if (object) {
                     auto key = String(); Space(); Expect(L':');
                     auto value = Value(depth + 1);
-                    if (!j.object.emplace(std::move(key), std::move(value)).second) throw Invalid("duplicate-key");
+                    if (!j.Insert(std::move(key), std::move(value))) throw Invalid("duplicate-key");
                 } else j.array.push_back(Value(depth + 1));
                 Space(); const wchar_t sep = Take(); if (sep == end) break;
                 if (sep != L',') throw Invalid("invalid-json-separator");
@@ -180,16 +229,21 @@ public:
 };
 void AppendString(std::wstring& out, const std::wstring& value) {
     constexpr wchar_t hex[] = L"0123456789abcdef";
-    out.reserve(out.size() + value.size() + 2);
+    // Leave room for closing delimiters after a large leaf. A single trailing
+    // brace should not force a second allocation of the whole document.
+    out.reserve(out.size() + value.size() + 2 + (value.size() >= 256 ? contract::OutputDepth + 1 : 0));
     out += L'"';
-    size_t i = 0;
-    while (i < value.size() && IsPlainStringChar(value[i])) ++i;
-    out.append(value, 0, i);
-    for (; i < value.size(); ++i) {
+    const size_t prefix = PlainEnd(value, 0);
+    out.append(value, 0, prefix);
+    for (size_t i = prefix; i < value.size(); ++i) {
         const auto c = value[i];
         if (c == L'"' || c == L'\\') { out += L'\\'; out += c; }
         else if (c < 32) { out += L"\\u00"; out += hex[(c >> 4) & 15]; out += hex[c & 15]; }
-        else out += c;
+        else if (value.size() - i >= 16 && IsPlainStringChar(value[i+1])) {
+            const auto end = PlainEnd(value, i);
+            out.append(value, i, end-i);
+            i = end-1;
+        } else out += c;
     }
     out += L'"';
 }

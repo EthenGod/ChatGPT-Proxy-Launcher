@@ -90,9 +90,11 @@ try {
     }
 } finally { Pop-Location }
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'companion.json') -Encoding utf8 -Raw | ConvertFrom-Json
-$manifest.config.socksPort = $SocksPort
-$manifest.config.rtcSocksPort = $RtcSocksPort
-$manifest.config.quicSocksPort = $QuicSocksPort
+$manifest.settings[0].default = $SocksPort
+$manifest.settings[1].default = $RtcSocksPort -ne 0
+$manifest.settings[2].default = $QuicSocksPort -ne 0
+if ($RtcSocksPort -and $RtcSocksPort -ne $SocksPort) { $manifest.config | Add-Member -NotePropertyName rtcSocksPort -NotePropertyValue $RtcSocksPort }
+if ($QuicSocksPort -and $QuicSocksPort -ne $SocksPort) { $manifest.config | Add-Member -NotePropertyName quicSocksPort -NotePropertyValue $QuicSocksPort }
 $manifest.config.requestElevation = [bool]$RequestElevation
 $path = Join-Path $package 'companion.json'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'companion.ui.json') -Destination $package

@@ -2,6 +2,7 @@
 #pragma once
 #include "AutomationContract.h"
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,9 +18,30 @@ struct Json {
     bool boolean = false;
     std::wstring text;
     std::vector<Json> array;
-    // Transparent lookup accepts field literals without allocating a temporary string.
-    std::map<std::wstring, Json, std::less<>> object;
+    // MSVC allocates a sentinel even for an empty map. Only objects with
+    // members need the tree. Moving a JSON value never allocates.
+    class Members {
+        friend struct Json;
+        using Map = std::map<std::wstring, Json, std::less<>>;
+        std::unique_ptr<Map> entries;
+        Map& Ensure();
+        const Json* Find(const wchar_t* key) const;
+    public:
+        Members() = default;
+        Members(const Members& other);
+        Members(Members&&) noexcept = default;
+        size_t size() const noexcept;
+        bool empty() const noexcept { return size() == 0; }
+        void erase(const wchar_t* key);
+        auto begin() const;
+        auto end() const;
+    } object;
     Json() = default;
+    Json(const Json&) = default;
+    Json(Json&&) noexcept = default;
+    void Swap(Json& other) noexcept;
+    Json& operator=(Json other) noexcept { Swap(other); return *this; }
+    bool Insert(std::wstring&& key, Json&& value);
     explicit Json(bool value) : type(Type::Boolean), boolean(value) {}
     explicit Json(std::wstring value) : type(Type::String), text(std::move(value)) {}
     explicit Json(const wchar_t* value) : type(Type::String), text(value) {}
@@ -34,6 +56,9 @@ struct Json {
     long long Integer(long long minimum, long long maximum) const;
     void Fields(std::initializer_list<const wchar_t*> allowed) const;
 };
+inline auto Json::Members::begin() const { return entries ? entries->cbegin() : Map::const_iterator{}; }
+inline auto Json::Members::end() const { return entries ? entries->cend() : Map::const_iterator{}; }
+inline size_t Json::Members::size() const noexcept { return entries ? entries->size() : 0; }
 std::wstring FromUtf8(std::string_view text);
 std::string Utf8(const std::wstring& text);
 Json ParseJson(std::string_view bytes, size_t maximum = contract::JsonBytes);

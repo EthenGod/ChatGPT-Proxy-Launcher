@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionManifest.h"
+#include "CompanionSettings.h"
 #include <algorithm>
-#include <functional>
+#include <bitset>
 #include <set>
 #include <array>
 
@@ -57,26 +58,26 @@ std::array<unsigned long, 3> Version(const std::wstring& value) {
 std::vector<std::wstring> Arguments(const Json& value) {
     if (value.type != Json::Type::Array || value.array.size() > rules::Arguments) throw Invalid("invalid-arguments");
     std::vector<std::wstring> args;
+    args.reserve(value.array.size());
     for (const auto& arg : value.array) args.push_back(arg.String(rules::ArgumentChars));
     return args;
 }
-std::wstring Relative(const std::wstring& base, const std::wstring& rel, bool directory) {
+std::wstring Relative(const std::wstring& base, const std::wstring& rel) {
     if (rel.empty() || rel.size() > 1024 || rel[0] == L'\\' || rel.find(L':') != rel.npos || rel.find(L'/') != rel.npos) throw Invalid("invalid-relative-path");
     for (size_t pos = 0; pos < rel.size();) {
         const auto next = rel.find(L'\\', pos);
-        if (rel.substr(pos, next == rel.npos ? next : next - pos) == L"..") throw Invalid("path-escapes-package");
+        if (std::wstring_view(rel).substr(pos, next == rel.npos ? next : next - pos) == L"..") throw Invalid("path-escapes-package");
         if (next == rel.npos) break; pos = next + 1;
     }
-    const auto full = automation::FullPath(Join(base, rel));
+    auto full = automation::FullPath(Join(base, rel));
     const auto prefix = base + (base.back() == L'\\' ? L"" : L"\\");
     if (!automation::SamePath(full, base) && (full.size() < prefix.size() || !automation::SamePath(full.substr(0, prefix.size()), prefix))) throw Invalid("path-escapes-package");
-    automation::CheckPlainPath(full);
-    const DWORD a = GetFileAttributesW(full.c_str());
-    if (a == INVALID_FILE_ATTRIBUTES || ((a & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) throw Invalid(directory ? "working-directory-missing" : "entry-missing");
     return full;
 }
 void ApplyOverrides(Entry& e, const Json& overrides) {
-    overrides.Fields({L"enabled", L"arguments", L"config", L"timeoutMs", L"maxAttempts"});
+    overrides.Fields({L"enabled", L"arguments", L"config", L"timeoutMs", L"maxAttempts", L"settings"});
+    if (overrides.Has(L"settings") && (overrides.At(L"settings").type != Json::Type::Object || overrides.At(L"settings").object.size() > 32))
+        throw Invalid("invalid-companion-settings");
     if (overrides.Has(L"enabled")) e.enabled = overrides.At(L"enabled").Bool();
     if (overrides.Has(L"arguments")) e.arguments = Arguments(overrides.At(L"arguments"));
     if (overrides.Has(L"config")) e.config = overrides.At(L"config");
@@ -101,17 +102,36 @@ static std::wstring ManifestPath(const std::wstring& path, ManifestPathFilter ca
     if (canRead && !canRead(full)) throw Invalid("manifest-drive-unavailable");
     return full;
 }
+static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead,
+    Json* disposableConfig);
 Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, Json* snapshot) {
     auto path = ManifestPath(file, canRead);
     auto manifest = automation::ParseJson(automation::ReadBytes(path));
-    auto entry = ParseManifest(std::move(path), manifest, overrides, canRead);
+    // A verification snapshot must retain the original document. For dispatch
+    // alone the parsed configuration can be transferred without a deep copy.
+    auto* config = !snapshot && manifest.Has(L"config") ? &manifest[L"config"] : nullptr;
+    auto entry = ParseEntry(std::move(path), manifest, overrides, canRead, config);
     if (snapshot) *snapshot = std::move(manifest);
     return entry;
 }
 Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
+    return ParseEntry(std::move(absoluteFile), j, overrides, canRead, nullptr);
+}
+static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead,
+    Json* disposableConfig) {
     Entry e; e.manifestPath = std::move(absoluteFile);
-    j.Fields({L"schemaVersion", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
-    if (j.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
+    j.Fields({L"schemaVersion", L"priority", L"settings", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
+    const auto schema = j.At(L"schemaVersion").Integer(0, MAXDWORD);
+    if (schema == rules::PrioritySchema) {
+        e.schema = rules::PrioritySchema;
+        if (!j.Has(L"priority")) throw Invalid("missing-priority");
+        const auto& field = j.At(L"priority");
+        if (field.type != Json::Type::String) throw Invalid("invalid-priority");
+        if (field.text == L"high") e.priority = Priority::High;
+        else if (field.text == L"low") e.priority = Priority::Low;
+        else if (field.text != L"normal") throw Invalid("invalid-priority");
+    } else if (schema != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
+    else if (j.Has(L"priority")) throw Invalid("unexpected-priority");
     e.id = j.At(L"id").String(128); if (!ValidId(e.id)) throw Invalid("invalid-id");
     e.name = j.At(L"name").String(80); if (e.name.empty()) throw Invalid("empty-name");
     e.version = j.At(L"version").String(32); Version(e.version);
@@ -135,8 +155,9 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overri
     else if (runtime == L"batch") e.kind = companions::Kind::Batch;
     else throw Invalid("unknown-runtime");
     const auto base = automation::ParentPath(e.manifestPath);
-    e.target = Relative(base, entry.At(L"path").String(1024), false);
-    e.directory = Relative(base, entry.Has(L"workingDirectory") ? entry.At(L"workingDirectory").String(1024) : L".", true);
+    e.target = Relative(base, entry.At(L"path").String(1024));
+    e.directory = Relative(base, entry.Has(L"workingDirectory") ? entry.At(L"workingDirectory").String(1024) : L".");
+    automation::CheckEntryPaths(e.target, e.directory);
     auto kind = companions::FileKind(e.target.c_str());
     const auto dot = e.target.find_last_of(L'.');
     if (dot == e.target.npos) throw Invalid("runtime-file-mismatch");
@@ -181,8 +202,12 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overri
         if (retry.Has(L"maxAttempts")) e.attempts = static_cast<DWORD>(retry.At(L"maxAttempts").Integer(1, rules::AttemptsMax));
         if (retry.Has(L"delayMs")) e.delay = static_cast<DWORD>(retry.At(L"delayMs").Integer(rules::RetryMinMs, rules::RetryMaxMs));
     }
-    if (j.Has(L"config")) e.config = j.At(L"config");
+    if (!overrides.Has(L"config")) {
+        if (disposableConfig) e.config = std::move(*disposableConfig);
+        else if (j.Has(L"config")) e.config = j.At(L"config");
+    }
     ApplyOverrides(e, overrides);
+    settings::Resolve(e,j,overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
     return e;
 }
@@ -215,18 +240,33 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
     std::sort(records.begin(), records.end(), [](const Record& a, const Record& b) { return a.id < b.id; }); return records;
 }
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order) {
-    order.clear(); std::vector<int> state(records.size());
-    std::function<bool(size_t)> visit = [&](size_t i) {
-        if (state[i] == 1) return false;
-        if (state[i] == 2) return true;
-        state[i] = 1;
-        if (records[i].error.empty() && records[i].entry.enabled) for (const auto& dep : records[i].entry.dependencies) {
-            const auto it = std::find_if(records.begin(), records.end(), [&](const Record& r) { return r.id == dep.id; });
-            if (it != records.end() && !visit(static_cast<size_t>(it - records.begin()))) return false;
+    order.clear();
+    if (records.size() > rules::Entries) return false;
+    if (records.empty()) return true;
+    // One bounded mask per entry. Unavailable dependencies are reported by the runner.
+    using Mask = std::bitset<rules::Entries>;
+    std::array<Mask, rules::Entries> needs{};
+    Mask pending;
+    for (size_t i = 0; i < records.size(); ++i) {
+        pending.set(i);
+        if (!records[i].error.empty() || !records[i].entry.enabled) continue;
+        for (const auto& dependency : records[i].entry.dependencies) {
+            for (size_t j = 0; j < records.size(); ++j)
+                if (records[j].id == dependency.id) { needs[i].set(j); break; }
         }
-        state[i] = 2; order.push_back(i); return true;
-    };
-    for (size_t i = 0; i < records.size(); ++i) if (!visit(i)) return false;
+    }
+    order.reserve(records.size());
+    while (pending.any()) {
+        auto best = records.size();
+        for (size_t i = 0; i < records.size(); ++i) {
+            if (!pending[i] || (needs[i] & pending).any()) continue;
+            if (best == records.size() || records[i].entry.priority < records[best].entry.priority ||
+                (records[i].entry.priority == records[best].entry.priority && records[i].id < records[best].id)) best = i;
+        }
+        if (best == records.size()) { order.clear(); return false; }
+        pending.reset(best);
+        order.push_back(best);
+    }
     return true;
 }
 }

@@ -1,6 +1,6 @@
 # 链式启动适配指南与 AI 提示词
 
-适用于链式启动协议 v1。字段和状态见[协议规范](companion-protocol-v1.md)，查询、注册和移除命令见[自动化用法](automation-usage.md)。
+使用链式启动协议 v1。新增适配请按[优先级规则](companion-protocol-v1.md#启动优先级)声明 v2 清单。字段和状态见[协议规范](companion-protocol-v1.md)，查询、注册和移除命令见[自动化用法](automation-usage.md)。
 
 ## 按顺序选一种接入方式
 
@@ -18,7 +18,7 @@
 | 配置器标记 | 需要满足的条件 |
 | --- | --- |
 | 未适配 | 普通入口，或当前无法确认有效注册和启动清单 |
-| 已适配 | 注册 ID 与有效的 v1 清单一致 |
+| 已适配 | 注册 ID 与有效的 v1 或 v2 清单一致 |
 | 已验证 | 已适配，且当前构建与配置器内置的[公开目录](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs)记录相符 |
 | 发布来源匹配 | 文件与已审核仓库的最新不可变正式版相符。维护者没有逐版审核 |
 
@@ -56,7 +56,8 @@
 
 ## 注册前后怎么验
 
-- **先核对实际版本。** 核验安装来源、已装版本和发现接口返回的协议版本及能力，再读该版本的规范和示例。指南可以来自文档分支。用[短任务清单](examples/companion-task-v1.json)或[就绪回执清单](examples/companion-v1.json)起步。PowerShell 可复用[上下文与回执函数](examples/companion-context.ps1)。
+- **可编辑项。** 遵守[设置规范](companion-protocol-v1.md#可编辑设置)。要在修改后保留标记，按[验证目录](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs)提交设置授权。配置器用独立的 `VerifiedSettings.json` 绑定程序、版本、启动策略摘要和键名。维护者沿用目录同步流程，加 `-Settings`。新规则在审核前不授予权限。
+- **先核对实际版本。** 核验安装来源、已装版本和发现接口返回的协议版本及能力，再读该版本的规范和示例。指南可以来自文档分支。用[新版清单](examples/companion-v2.json)起步。短任务可参考[旧版示例](examples/companion-task-v1.json)的退出码设置。PowerShell 可复用[上下文与回执函数](examples/companion-context.ps1)。
 - **再核对入口。** 入口和工作目录以清单所在目录为基准。保留参数边界、稳定 ID 和用户覆盖项。注册前排查旧快捷方式是否会启动同一目标，尤其是原程序和适配器路径不同的情况。注册后用列表确认状态。
 - **最后用替身验收。** 在隔离目录验证成功、失败或超时、参数边界及重复启动。默认只尝试一次。用 `signal` 时还要核对实际就绪、原子回执、旧令牌被拒。收到 `ready` 或 `already-running` 后，根进程或对应的已有实例在 1 秒观察期内退出应判失败。`--launcher-chain` 会尝试启动真实 ChatGPT，留给获授权的实机验收。
 

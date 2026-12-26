@@ -1,6 +1,6 @@
 # 链式启动规范 v1
 
-链式启动协议 v1 随 v1.1.0 提供。支持[展示信息](#扩展展示信息)的配置器可以读取可选的同目录文件。启动清单和回执格式保持不变。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
+链式启动协议 v1 随 v1.1.0 提供。支持[展示信息](#扩展展示信息)的配置器可以读取可选的同目录文件。新适配请用[带优先级的 v2 清单](#启动优先级)。上下文和回执仍用 v1。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
 
 初次接入先看[开发者指南](developer-guide.md)。结构文件包括[作者清单](schemas/companion-v1.schema.json)、[配置请求](schemas/companion-config-v1.schema.json)、[回执](schemas/companion-reply-v1.schema.json)、[全链策略](schemas/companion-policy-v1.schema.json)。
 
@@ -45,11 +45,12 @@ ChatGPT 进程创建成功也不代表其界面、登录或网络已经就绪。
 
 ### 作者清单
 
-完整样例见 [companion-v1.json](examples/companion-v1.json)，结构见 [Schema](schemas/companion-v1.schema.json)。
+新程序使用 [v2 清单](examples/companion-v2.json)和 [v2 结构](schemas/companion-v2.schema.json)。原有 [v1 清单](examples/companion-v1.json)可继续使用。
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "priority": "normal",
   "id": "org.example.assistant-addon",
   "name": "示例扩展",
   "version": "1.2.0",
@@ -104,6 +105,26 @@ ChatGPT 进程创建成功也不代表其界面、登录或网络已经就绪。
 - 展示文件缺失、超限、格式错误、版本不支持或 ID 不符时，使用原名称和图标。单个字段不合法时忽略该项。未知展示字段不参与启动。
 - 不下载图标，不解析环境变量和子目录，不跟随重解析点。自定义图标不可读时使用入口图标或文件类型图标。展示信息和图标只占用列表返回后剩余的空间。
 - 配置器显示完整网址。点击时重新核对扩展、链接类型和地址。内容变化时取消打开，刷新后再确认。隔离测试只校验参数，不调用浏览器。
+
+### 可编辑设置
+
+v2 作者清单可内嵌 `settings`，最多 32 项。这样字段定义、参数位置和优先级都受启动清单摘要保护。见[示例](examples/companion-v2.json)和[结构](schemas/companion-v2.schema.json)。配置器只读取声明，不执行扩展脚本。
+
+- 每项指定唯一 `key`、单行 `label`、`type`、`default` 和 `apply`。可加 `group` 和 `help`。生效方式为 `immediate`、`next` 或 `restart`。不要在默认值中保存凭据。
+- `key` 以小写英文字母开头。只能用英文字母、数字和下划线，最多 48 个字符。保留名不区分大小写，包括 `requestElevation`、`priority`、`entry`、`arguments`、`hostPath`、`workingDirectory`、`runtime`、`command`、`executable`、`dependsOn`、`constructor` 和 `prototype`。
+- `switch` 用布尔值。`number` 指定有符号 32 位整数上下限 `min`、`max`。`text` 最多 512 个字符。`file` 允许空值或本地路径，不代表授权读写该文件。`select` 和 `multi` 提供最多 32 个不同的 `choices`，每项有 `label` 和 `value`。多选值是无重复字符串数组。
+- `when` 只能引用前面的开关或单选配置项。父项隐藏或不符合 `equals` 时，保留用户值，运行时使用默认值。默认值必须能安全停用对应功能。
+- 用户值保存在 `overrides.settings`。默认按字段名放入上下文的 `input.config`。不得与原 `config` 重名。EXE 可用从 0 开始的 `argument` 指向一个已有参数，默认值必须与该位置一致。每个位置仅可绑定一次。禁止多选值、命令模板、选项前缀或修改可执行路径。
+- 声明设置时禁止同时使用整组参数或配置覆盖。字段越界、未知键和冲突会拒绝登记。启用和使用时复查有效值。只有[审核目录](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs)明确授权的键可以在修改后保留验证标记。线上规则只能进一步收紧范围。
+
+### 正在运行的程序
+
+配置器按注册记录修订号和清单摘要复核，再一次保存整组字段。只读详情不写磁盘。修改冲突时重新打开详情。停用的项目只保存。配置器不为应用设置启动未运行的扩展。
+
+- 可选本机消息管道 `\\.\pipe\ChatGPTLauncher.<用户 SID>.<扩展 ID>`。EXE 使用同一用户的访问控制，拒绝远程客户端。配置器核对同用户、会话、路径和进程创建时间。每条消息为 UTF-8 JSON。
+- 请求含 `id`、`version`、`revision`、`token`、`operation`、`values`。普通保存只发独立的 `immediate` 变更（`apply`）。依赖延后项的设置一起延后。明确选择重启才发送 `restart` 及所有生效值。隐藏项用默认值。
+- 目标须核对本次登记并在 1.5 秒内原样返回 `version`、`revision`、`token` 和 `applied: true`。回复最多 2048 字节。重启时由扩展完成交接，回复包含新进程的 `pid` 和 `created`（Windows FILETIME 整数）。旧进程应在回复后立即正常退出。配置器复核新旧实例和最新登记。失败时保留已保存的值，不显示已生效，不强制结束进程。
+- 内置 ChatRoute 使用专用控制器。配置器核对内嵌文件和清单，先检查代理。控制器请求旧实例退出，确认退出后再启动。启动失败可恢复之前的设置。详见 [ChatRoute](chatroute.md)。
 
 ### 用户覆盖项
 
@@ -228,7 +249,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 除下述短任务模式省略 `replyPath` 外，示例字段均必填。`deploymentState` 为 `managed`、`standalone` 或 `unknown`；不能把当前启动器副本误认为已正式部署。计时使用单调时钟，`deadlineUtc` 仅供扩展参考，修改系统时间不能延长等待。
 
-临时目录位于当前用户临时目录内，使用随机名称和仅允许当前用户、SYSTEM 访问的 ACL。创建时检查路径、所有者和重解析点，不跟随已存在的重定向。上下文最多 64 KiB，先完整写入再创建进程。超长配置在启动前失败。
+临时目录位于当前用户临时目录内，使用随机名称和仅允许当前用户、SYSTEM 访问的 ACL。创建时检查路径、所有者和重解析点，不跟随已存在的重定向。上下文最多 64 KiB。启动器核对写入字节数，关闭临时文件后再创建进程。上下文只供本次尝试使用，不保证断电后保留。超长配置在启动前失败。
 
 ### 回执
 
@@ -269,16 +290,32 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 ## 5. 顺序、总预算与重试
 
+### 启动优先级
+
+先查询已部署启动器的 `discovery.capabilities`。含 `companion-manifest-v2` 才能登记或启用 [v2 清单](schemas/companion-v2.schema.json)。否则返回 `launcher-v2-required`。可复制[示例](examples/companion-v2.json)。注册记录、链式协议、上下文和回执版本仍为 1。
+
+新清单的 `schemaVersion` 为 2，必须声明 `priority`。缺少时报 `missing-priority`，类型或值有误时报 `invalid-priority`。旧 v1 清单按普通档处理，加入此字段会报 `unexpected-priority`。
+
+| 等级 | 用途 |
+| --- | --- |
+| `high` | 其他功能尽早需要的服务，例如 ChatRoute |
+| `normal` | 常用工具 |
+| `low` | 可稍后执行的任务，例如检查更新 |
+
+内置的 [更新检查程序](../src/UpdateProgram.json) 使用低档和退出码。距离下次检查还有时间，或剩余预算不足时，调度器结束本次检查，结果为 `completed`、`attempts=0`。到期后核对安装目录下的 EXE 与启动器内嵌摘要。有程序依赖它时按通常规则等待。没有依赖方时保留上下文和进程句柄，继续派发后续入口，在原截止时间内读取退出码。其他程序不能通过自报 ID 取得该行为。网络异常延后重试，不当作链式启动失败。
+
+等级只决定派发顺序。验证标记、Windows 权限、进程优先级和重试次数不随等级改变。高优先级 A 依赖低优先级 B，普通优先级 C 可直接启动时，顺序为 C → B → A → 普通目录。B 失败时跳过 A。
+
 ### 调度
 
 1. 取得本用户链式启动锁；已被另一轮占用时跳过本轮扩展，不能重复派发。此锁与部署写锁分开。
 2. 读取注册项，验证大小、版本、必需能力、入口和完整依赖图。本次使用单次快照，不在每个状态切换时重新读取全部配置。
-3. 普通目录先派发一次，再按稳定 ID 顺序执行注册图的拓扑排序。
+3. 每轮从依赖已处理的注册项选择最高等级。同级按 ID 升序。最后派发一次普通目录。
 4. 依赖达到 `ready`、`already-running` 或 `completed` 才启动后继。
 5. 失败或超时的后继标记为 `skipped-dependency`，独立分支继续。
 6. 总预算到期后不再启动新项，汇总结果，释放句柄并退出。
 
-普通目录不能作为规范依赖。全部启用项构成的依赖图出现环时，不执行注册图；仍允许旧普通目录启动，并报告 `invalid-graph`。个别清单无效、缺依赖、依赖被停用或最低版本不满足时，跳过受影响分支，其他有效分支继续。
+有普通入口时为它预留总预算的 10%，最多 1 秒。就绪等待和重试共用减去预留后的截止时间。连稳定观察期都不够时跳过信号型任务。普通目录不能作为规范依赖。全部启用项构成的依赖图出现环时，不执行注册图；仍允许旧普通目录启动，并报告 `invalid-graph`。个别清单无效、缺依赖、依赖被停用或最低版本不满足时，跳过受影响分支，其他有效分支继续。
 
 `companion-policy.json` 为 `{ "schemaVersion":1, "budgetMs":60000, "feedback":"notify" }`。预算允许 1000–120000 ms；反馈为 `notify` 或 `quiet`。仅在文件不存在时采用示例默认值。文件损坏或无法读取时，禁用规范注册图并报告 `invalid-policy`。整份配置通过校验后才生效，不使用部分字段。旧目录仍按默认预算运行。此文件最多 4 KiB，拒绝未知字段、重复键或不支持的版本。v1 可由用户按示例编辑，未来图形入口使用同一结构。
 

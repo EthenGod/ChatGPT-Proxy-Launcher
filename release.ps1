@@ -35,11 +35,11 @@ foreach ($name in $sourceNames) {
 Push-Location $projectRoot
 try {
     $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
-    if ($hasRoute -and !$TestPackage) {
+    if (!$TestPackage) {
         $commit = git rev-parse --verify HEAD
         if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
         $changes = git status --porcelain --untracked-files=normal
-        if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging ChatRoute.' }
+        if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging.' }
     }
     & $env:ComSpec /d /c tests\analyze.cmd
     if ($LASTEXITCODE -ne 0) { throw ('Static analysis failed with exit code ' + $LASTEXITCODE + '. No release files updated.') }
@@ -111,6 +111,25 @@ try {
             }
         }
     }
+    . (Join-Path $projectRoot 'tools\release-level.ps1')
+    $policy = Get-Content -LiteralPath (Join-Path $projectRoot 'tools\release-level.json') -Raw | ConvertFrom-Json
+    $previous = $null
+    if (!$TestPackage) {
+        if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Release commit changed.' }
+        $sourceCommit = $commit
+        $stableTags = @(git tag --merged HEAD --sort=-v:refname --list 'v*' | Where-Object {
+            $_ -cmatch '\Av[0-9]+(?:\.[0-9]+){2,3}\z' -and $_ -cne "v$releaseVersion"
+        })
+        if ($LASTEXITCODE -or !$stableTags.Count) { throw 'Fetch the previous release tags first.' }
+        $prior = $stableTags[0]
+        if ([version]$prior.Substring(1) -gt [version]'1.4.2') {
+            $previous = (git show ($prior + ':tools/release-level.json') | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -or $previous.tag -cne $prior) { throw 'Invalid previous release policy.' }
+        }
+    }
+    $update = New-LauncherUpdate "v$releaseVersion" $sourceCommit $policy $previous
+    [IO.File]::WriteAllText((Join-Path $stage 'launcher.update.json'), ($update | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
+    $uploads += 'launcher.update.json'
     $checksums = foreach ($name in $uploads) { (Get-Sha256 (Join-Path $stage $name)) + '  ' + $name }
     [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
     & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes

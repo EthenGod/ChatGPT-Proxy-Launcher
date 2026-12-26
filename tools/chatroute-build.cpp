@@ -30,7 +30,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto display = automation::ParseJson(labels);
         const auto& entry = manifest.At(L"entry").At(L"path");
         if (manifest.At(L"id").String() != route::Id || manifest.At(L"version").String() != route::Version ||
-            chain::CompareVersion(route::Version, L"0.3.0") <= 0 || entry.String() != L"ChatRoute.exe" ||
+            chain::CompareVersion(route::Version, L"0.4.0") <= 0 || entry.String() != L"ChatRoute.exe" ||
             display.At(L"id").String() != route::Id || display.At(L"developer").String() != L"EthenGod" ||
             display.At(L"projectUrl").String() != L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher") return 5;
         auto build = Json::Object();
@@ -46,12 +46,11 @@ int wmain(int argc, wchar_t** argv) {
         build[L"displaySha256"] = Digest(labels);
         build[L"files"] = Json::Object();
         build[L"files"][L"sdk/WinDivert.dll"] = Digest(asset(105));
-        manifest[L"version"] = Json(L"0.4.0");
         const auto policy = Digest(automation::WriteJson(manifest));
         automation::ResultFile output;
         output.Reserve(argv[4]);
         output.Write(build);
-        wprintf(L"ChatRoute launchPolicySha256 (minimum 0.4.0) = %ls\n", policy.String().c_str());
+        wprintf(L"ChatRoute launchPolicySha256 (current baseline) = %ls\n", policy.String().c_str());
         return 0;
     } catch (...) { return 6; }
 }

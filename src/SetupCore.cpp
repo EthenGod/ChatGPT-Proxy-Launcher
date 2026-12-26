@@ -5,6 +5,7 @@
 #include "StartupApps.h"
 #include "DeploymentDiscovery.h"
 #include "AppVersion.h"
+#include "ReleaseVersion.h"
 #include "NativeMemory.h"
 #include "SetupResources.h"
 #include "NoticeBinary.h"
@@ -89,12 +90,13 @@ Result ReadExact(HANDLE handle, const std::wstring& path, BYTE* buffer, DWORD le
     if (count != length) return Fail(ERROR_READ_FAULT, l10n::Format("error.files.incomplete", {{"path", path}}));
     return {};
 }
-Result ReadFileBytes(const std::wstring& path, Snapshot& file, bool requirePlainFile = false) {
+Result ReadFileBytes(const std::wstring& path, Snapshot& file, bool requirePlainFile = false, DWORD limit = MAXDWORD) {
     file = {};
     Handle handle;
     DWORD length = 0;
     Result result = OpenSnapshot(path, handle, length, requirePlainFile);
     if (!result || handle.h == INVALID_HANDLE_VALUE) return result;
+    if (length > limit) return {ERROR_FILE_TOO_LARGE, {}};
     file.data.resize(length);
     result = ReadExact(handle.h, path, file.data.data(), length);
     if (result) file.exists = true;
@@ -458,7 +460,8 @@ std::wstring Join(const std::wstring& directory, const std::wstring& file) {
     return directory + (!directory.empty() && directory.back() == L'\\' ? L"" : L"\\") + file;
 }
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased) {
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+    bool updateReceipt) {
     if (path != Join(Parent(path), L"config.toml") || (rebased && backupId.empty()) || (!backupId.empty()
         && (backupId.size() != 32 || backupId.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)))
         return {ERROR_INVALID_PARAMETER, {}};
@@ -467,10 +470,42 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     std::vector<BYTE> name;
     const auto backup = path + L".launcher-" + backupId + L".bak";
     if (!backupId.empty() && !rebased) PrepareEnvRename(name, backup);
+    // Keep authorization in the same transaction as the user's edit. An offline
+    // repair uses the existing receipt and must never grant itself new fields.
+    Snapshot oldReceipt;
+    std::wstring receipt;
+    std::string_view header;
+    if (updateReceipt) {
+        constexpr std::string_view prefix="# ChatGPT Launcher MCP v1 ";
+        constexpr std::string_view disabled="launcher-disabled";
+        receipt=path+L".launcher-owner";
+        automation::CheckPlainPath(receipt);
+        const auto read=ReadFileBytes(receipt,oldReceipt,true,256);
+        if (!read) return read;
+        const auto prior=Bytes(oldReceipt.data);
+        if (oldReceipt.exists && prior!=disabled && prior.substr(0,prefix.size())!=prefix)
+            return {ERROR_INVALID_DATA,{}};
+        header=Bytes(replacement);
+        if (header.substr(0,3)=="\xef\xbb\xbf") header.remove_prefix(3);
+        header=header.substr(0,header.find_first_of("\r\n"));
+        if (header.substr(0,prefix.size())!=prefix) header=disabled;
+        if (header.size()>230) return {ERROR_INVALID_DATA,{}};
+        if (header==prior || (!oldReceipt.exists && header==disabled)) receipt.clear();
+    }
     EnvChange change;
     EnvChange newBackup;
     auto result = WriteEnv(path, original, replacement, change);
     if (result && !change.original) return {ERROR_INVALID_HANDLE, {}, {}, CommitState::Incomplete};
+    const Payload owner{reinterpret_cast<const BYTE*>(header.data()),header.size()};
+    bool published=false;
+    if (result && !receipt.empty()) {
+        try {
+            result=WriteAtomicBytes(receipt,owner.data,owner.size,oldReceipt.exists,
+                oldReceipt.exists?std::optional<std::string_view>(Bytes(oldReceipt.data)):std::nullopt);
+            published=static_cast<bool>(result);
+        } catch (const std::bad_alloc&) { result.code=ERROR_NOT_ENOUGH_MEMORY; }
+        catch (...) { result.code=ERROR_GEN_FAILURE; }
+    }
     if (result && rebased) {
         // The displaced file still contains the previous managed fields. Publish
         // the clean baseline with current-user access and never replace a backup.
@@ -489,6 +524,13 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     }
     if (!result && !change.backupPath.empty()) {
         auto undo = change.Undo(path, replacement);
+        if (published) {
+            auto restored=Restore(receipt,oldReceipt,true,&owner);
+            if (!restored) {
+                restored.commit=CommitState::Incomplete;
+                return restored;
+            }
+        }
         if (!undo) {
             undo.commit = CommitState::Incomplete;
             return undo;
@@ -496,6 +538,48 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
         result.commit = CommitState::RolledBack;
     }
     if (result) result.commit = CommitState::Committed;
+    return result;
+}
+Result PublishManaged(const std::wstring& path,std::string_view bytes,const std::string* previous) {
+    automation::CheckPlainPath(path);
+    return WriteAtomicBytes(path,reinterpret_cast<const BYTE*>(bytes.data()),bytes.size(),previous!=nullptr,
+        previous?std::optional<std::string_view>(*previous):std::nullopt);
+}
+// Only the pinned management shortcut owns the proxy value. Load() normally
+// prefers startup arguments, which may have been edited independently.
+Result RestoreSavedEnv(const Paths& paths, std::string_view expectedLink) {
+    automation::CheckPlainPath(paths.settingsLink);
+    automation::Handle pin(CreateFileW(paths.settingsLink.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+        OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if (!pin) return {GetLastError(),{}};
+    automation::CheckFileContents(pin.value,expectedLink);
+    Link managed;
+    const auto read=ReadLink(paths.settingsLink,managed);
+    if (!read) return read;
+    Options saved;
+    if (!Owned(managed) || !Same(Join(Parent(managed.target),LauncherName),managed.target) ||
+        !Exists(managed.target) || !ParseArguments(managed.arguments,saved) || !saved.proxy)
+        return {ERROR_INVALID_DATA,{}};
+    return RestoreManagedEnv(paths,saved);
+}
+Result RestoreManagedEnv(const Paths& paths,const Options& options) {
+    if (!options.proxy || !options.codexEnv || paths.codexEnvFile.empty()) return {};
+    automation::CheckPlainPath(paths.codexEnvFile);
+    Snapshot before;
+    Result result=ReadFileBytes(paths.codexEnvFile,before,true);
+    if (!result) return result;
+    if (!before.exists) return Fail(ERROR_FILE_NOT_FOUND,l10n::Text("error.env.concurrent"));
+    std::vector<BYTE> after;
+    result=MergeCodexEnv(before.data,options,after,true);
+    if (!result || after==before.data) return result;
+    EnvChange change;
+    result=WriteEnv(paths.codexEnvFile,before,after,change);
+    if (!result) return result;
+    result=change.DiscardOriginal();
+    if (!result) {
+        auto undo=change.Undo(paths.codexEnvFile,after);
+        if (!undo) return undo;
+    }
     return result;
 }
 Result GetPaths(Paths& paths) {
@@ -711,7 +795,7 @@ Payload EmbeddedPayload(HMODULE module) noexcept {
     if (!read(IDR_LAUNCHER,payload.data,payload.size) || !read(IDR_NOTICE,payload.noticeData,payload.noticeSize)) return {};
     return payload;
 }
-static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight) {
+static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight, bool programsOnly = false) {
     deployedTarget.clear();
     std::wstring directory, arguments;
     Result result = NormalizeDirectory(options.directory, directory);
@@ -734,6 +818,17 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     result = Load(paths, previous);
     if (!result) return result;
     std::wstring target = Join(directory, LauncherName);
+    const bool confirmed=!options.downgradeFrom.empty();
+    if (programsOnly && (!previous.hasSettings || !Same(target,previous.managedTarget)))
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    if (confirmed && (options.downgradeFrom!=previous.deployedVersion ||
+        !Same(options.downgradeTarget,previous.options.directory) || programsOnly))
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    if (previous.deployed && !previous.deployedVersion.empty()) {
+        const auto comparison=updates::Version(previous.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION));
+        if (comparison>0 && !confirmed) return Fail(ERROR_REVISION_MISMATCH,l10n::Text("ui.update.blocked"));
+        if (confirmed && comparison<=0) return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    }
     const Payload helper{payload.noticeData, payload.noticeSize};
     const auto helperPath = Join(directory, notice::Program);
     if (helper.data && (!helper.size || helper.size > notice::MaxProgramBytes || helperPath.size() >= MAX_PATH))
@@ -742,8 +837,8 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     FileMatch existingHelper = FileMatch::Missing;
     Snapshot oldExe, oldSettings, oldStartup, oldDesktop, oldEnv, oldDiscovery, legacyStartup, legacyDesktop;
     const auto discoveryPath = Join(paths.defaultDirectory, automation::contract::DiscoveryFile);
-    const bool touchDesktop = options.desktop || previous.options.desktop;
-    const bool touchEnv = options.proxy && options.codexEnv;
+    const bool touchDesktop = !programsOnly && (options.desktop || previous.options.desktop);
+    const bool touchEnv = !programsOnly && options.proxy && options.codexEnv;
     auto readLegacy = [&](const std::wstring& path, Snapshot& snapshot) -> Result {
         if (path.empty() || previous.managedTarget.empty()) return {};
         Snapshot candidate;
@@ -760,8 +855,10 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         if (helper.data) automation::CheckPlainPath(helperPath);
         if (touchDesktop && !paths.desktopLink.empty()) automation::CheckPlainPath(paths.desktopLink);
         if (touchEnv && !paths.codexEnvFile.empty()) automation::CheckPlainPath(paths.codexEnvFile);
-        result = readLegacy(paths.legacyStartupLink, legacyStartup); if (!result) return result;
-        result = readLegacy(paths.legacyDesktopLink, legacyDesktop); if (!result) return result;
+        if (!programsOnly) {
+            result = readLegacy(paths.legacyStartupLink, legacyStartup); if (!result) return result;
+            result = readLegacy(paths.legacyDesktopLink, legacyDesktop); if (!result) return result;
+        }
     } catch (const automation::Invalid&) { return Fail(ERROR_BAD_PATHNAME, l10n::Text("error.directory.invalid")); }
     catch (const automation::IoError& e) { return Fail(e.code, l10n::Text("error.directory.check")); }
     result = ReadFileBytes(discoveryPath, oldDiscovery); if (!result) return result;
@@ -802,9 +899,11 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
                 return Conflict(l10n::Text("error.desktop.conflict"), Parent(paths.desktopLink));
         }
     }
+    if (managedTarget && existingExe==FileMatch::Different && (confirmed || programsOnly) &&
+        automation::ReadAppVersion(target,true)!=previous.deployedVersion) return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
     if (existingExe == FileMatch::Different && !managedTarget)
         return Conflict(l10n::Text("error.deployment.conflict"), directory);
-    if (oldStartup.exists) {
+    if (!programsOnly && oldStartup.exists) {
         Link existing;
         result = ReadLink(paths.startupLink, existing); if (!result) return result;
         if (!Owned(existing) || !Same(existing.target, previous.managedTarget))
@@ -824,7 +923,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     const auto legacyDesktopDirectory = legacyDesktop.exists ? Parent(paths.legacyDesktopLink) : std::wstring{};
     result = EnsureDirectory(directory); if (!result) return result;
     result = EnsureDirectory(Parent(paths.settingsLink)); if (!result) return result;
-    if (options.startup) { result = EnsureDirectory(Parent(paths.startupLink)); if (!result) return result; }
+    if (options.startup && !programsOnly) { result = EnsureDirectory(Parent(paths.startupLink)); if (!result) return result; }
     if (options.desktop) { result = EnsureDirectory(desktopDirectory); if (!result) return result; }
     if (touchEnv) { result = EnsureDirectory(Parent(paths.codexEnvFile)); if (!result) return result; }
     bool exeChanged = false, helperChanged = false, settingsChanged = false, startupChanged = false, desktopChanged = false, discoveryChanged = false;
@@ -918,31 +1017,35 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
             if (!notice::MatchesInstalled(target,helper.data,helper.size))
                 return rollback(Fail(ERROR_CRC,l10n::Text("error.deployment.verify")));
         }
-        result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
-        settingsChanged = true;
-        if (options.startup) {
-            result = WriteLink(paths.startupLink, value, oldStartup.exists); if (!result) return rollback(std::move(result));
-            startupChanged = true;
-        } else if (oldStartup.exists) {
-            result = removeShortcut(paths.startupLink, oldStartup, startupChanged, "error.startup.disable");
+        if (!programsOnly) {
+            result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
+            settingsChanged = true;
+            if (options.startup) {
+                result = WriteLink(paths.startupLink, value, oldStartup.exists); if (!result) return rollback(std::move(result));
+                startupChanged = true;
+            } else if (oldStartup.exists) {
+                result = removeShortcut(paths.startupLink, oldStartup, startupChanged, "error.startup.disable");
+                if (!result) return rollback(std::move(result));
+            }
+            if (options.desktop) {
+                result = WriteLink(paths.desktopLink, value, oldDesktop.exists); if (!result) return rollback(std::move(result));
+                desktopChanged = true;
+            } else if (previous.options.desktop && oldDesktop.exists) {
+                result = removeShortcut(paths.desktopLink, oldDesktop, desktopChanged, "error.desktop.remove");
+                if (!result) return rollback(std::move(result));
+            }
+            result = removeShortcut(paths.legacyStartupLink, legacyStartup, legacyStartupRemoved, "error.startup.disable");
+            if (!result) return rollback(std::move(result));
+            result = removeShortcut(paths.legacyDesktopLink, legacyDesktop, legacyDesktopRemoved, "error.desktop.remove");
             if (!result) return rollback(std::move(result));
         }
-        if (options.desktop) {
-            result = WriteLink(paths.desktopLink, value, oldDesktop.exists); if (!result) return rollback(std::move(result));
-            desktopChanged = true;
-        } else if (previous.options.desktop && oldDesktop.exists) {
-            result = removeShortcut(paths.desktopLink, oldDesktop, desktopChanged, "error.desktop.remove");
-            if (!result) return rollback(std::move(result));
-        }
-        result = removeShortcut(paths.legacyStartupLink, legacyStartup, legacyStartupRemoved, "error.startup.disable");
-        if (!result) return rollback(std::move(result));
-        result = removeShortcut(paths.legacyDesktopLink, legacyDesktop, legacyDesktopRemoved, "error.desktop.remove");
-        if (!result) return rollback(std::move(result));
         Loaded verify;
         result = Load(paths, verify);
         if (!result) return rollback(std::move(result));
-        if (!verify.deployed || verify.options.startup != options.startup || verify.options.desktop != options.desktop
-            || verify.options.fallback != options.fallback || !Same(verify.managedTarget, target))
+        if (!verify.deployed || !Same(verify.managedTarget,target) || (programsOnly
+            ? verify.deployedVersion!=L"" APP_RELEASE_VERSION
+            : verify.options.startup!=options.startup || verify.options.desktop!=options.desktop ||
+              verify.options.fallback!=options.fallback))
             return rollback(Fail(ERROR_INVALID_DATA, l10n::Text("error.settings.verify")));
         Snapshot check;
         if (touchEnv && (!oldEnv.exists || oldEnv.data != envBytes)) {
@@ -980,6 +1083,24 @@ Result Apply(const Paths& paths, const Options& options, Payload payload, std::w
     const DWORD error = lock.AcquireForSetup(paths, isolated);
     if (error) return Fail(error, l10n::Text("error.busy"));
     return ApplyFiles(paths, options, payload, deployedTarget, false);
+}
+Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
+    const std::wstring& from, bool isolated) {
+    automation::UserLock lock;
+    if (const auto error=lock.AcquireForSetup(paths,isolated)) return Fail(error,l10n::Text("error.busy"));
+    Loaded current;
+    auto read=Load(paths,current);
+    if (!read) return read;
+    if (!current.hasSettings || !Same(directory,current.options.directory) || current.deployedVersion!=from ||
+        (current.deployed && from.empty()) || !current.validArguments)
+        return Fail(ERROR_RETRY,l10n::Text("ui.update.changed"));
+    const auto deployment=automation::ReadDeploymentInfo(paths.defaultDirectory,paths.settingsLink);
+    const auto& state=deployment.At(L"state").String();
+    if ((current.deployed ? (state!=L"managed" && state!=L"legacy") : state!=L"missing") ||
+        !Same(deployment.At(L"launcherPath").String(),current.managedTarget))
+        return Fail(ERROR_INVALID_DATA,l10n::Text("ui.update.changed"));
+    std::wstring target;
+    return ApplyFiles(paths,current.options,payload,target,false,true);
 }
 Result Preflight(const Paths& paths, const Options& options, Payload payload) {
     std::wstring unused;

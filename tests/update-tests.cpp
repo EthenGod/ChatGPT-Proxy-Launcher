@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "../src/UpdateRuntime.h"
+#include <cstdio>
+
+#define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
+namespace {
+// Read resources by ID. A matching byte sequence elsewhere in an EXE does not count.
+struct Image {
+    HMODULE module;
+    explicit Image(PCWSTR path):module(LoadLibraryExW(path,nullptr,
+        LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)) {}
+    ~Image() { if (module) FreeLibrary(module); }
+    Image(const Image&)=delete;
+    Image& operator=(const Image&)=delete;
+    std::string_view Asset(WORD id) const {
+        return module?updates::ResourceBytes(module,id,8*1024*1024):std::string_view{};
+    }
+};
+int Resources(PCWSTR setupPath,PCWSTR launcherPath,PCWSTR helperPath,PCWSTR policyHash,PCWSTR helperHash) {
+    const Image configurator(setupPath),launcher(launcherPath),helper(helperPath);
+    const auto policy=configurator.Asset(116);
+    TEST(!policy.empty() && policy.size()<=2048 && policy==helper.Asset(116));
+    TEST(setup::programs::Sha256(policy)==policyHash);
+    const auto pin=launcher.Asset(105),embedded=configurator.Asset(113);
+    TEST(pin.size()==32 && !embedded.empty() && embedded.size()<=8*1024*1024);
+    TEST(setup::programs::Sha256(embedded)==helperHash);
+    BYTE hash[32]; DWORD size=sizeof(hash);
+    TEST(CryptStringToBinaryW(helperHash,0,CRYPT_STRING_HEXRAW,hash,&size,nullptr,nullptr) &&
+        size==sizeof(hash) && !memcmp(hash,pin.data(),size));
+    puts("PASS same-build update helper, launcher digest and embedded release policies");
+    return 0;
+}
+}
+
+int wmain(int argc,wchar_t** argv) {
+    if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
+    TEST(argc==1);
+    using namespace updates;
+    using automation::ParseJson;
+    using automation::WriteJson;
+    const auto rejected=[](auto check) {
+        try { check(); } catch (const automation::Invalid&) { return true; }
+        return false;
+    };
+    auto config=ParseJson(R"({"channel":"important","hours":"24"})");
+    const auto critical=ParseSchedule(config);
+    TEST(critical.important && !critical.preview && critical.hours==24);
+    config[L"channel"]=Json(L"stable");
+    const auto formal=ParseSchedule(config);
+    TEST(!formal.important && !formal.preview && wcscmp(formal.last,critical.last));
+    config[L"channel"]=Json(L"preview");
+    config[L"hours"]=Json(L"0");
+    const auto preview=ParseSchedule(config);
+    TEST(preview.preview && !preview.important && !preview.hours && wcscmp(formal.last,preview.last));
+    config[L"hours"]=Json(L"06");
+    TEST(rejected([&]{ParseSchedule(config);}));
+    config[L"hours"]=Json(L"168");
+    config[L"channel"]=Json(L"unknown");
+    TEST(rejected([&]{ParseSchedule(config);}));
+    TEST(Due(123,0,0,24) && Due(123,122,0,0) && !Due(123,120,124,0));
+    TEST(!Due(86409,10,0,24) && Due(86410,10,0,24) && Due(100,200,0,24));
+    TEST(Notify(true,L"v2",L"v2") && !Notify(false,L"v2",L"v2") && Notify(false,L"v3",L"v2") && !Notify(true,L"",L""));
+    const auto cache=ParseJson(R"({"scope":"preview","tag":"v1.5.1","important":false,"checked":1000})");
+    TEST(Reuse(cache,1599,L"preview") && !Reuse(cache,1600,L"preview") && !Reuse(cache,1000,L"stable") &&
+        !Reuse(cache,900,L"preview"));
+    TEST(Version(L"1.5.0-beta.10").Compare(Version(L"1.5.0-beta.2"))>0);
+    TEST(Version(L"1.5.0").Compare(Version(L"1.5.0-beta.12"))>0);
+    TEST(Version(L"1.5.0.11").Compare(Version(L"1.5.0.2"))>0);
+    TEST(Version(L"1.5.0.0").Compare(Version(L"1.5.0"))==0);
+    for (auto s : {L"v1",L"v2.0",L"v1.2.3.4.5",L"v1.2.3-",L"v65536.0.1",L"v1.2.3';x",L"v1.2.3.rc",L"v2.0.0-rc..1"})
+        TEST(rejected([&]{Script(s,L"");}));
+    TEST(rejected([]{Script(L"v1.5.0",L"bad';id");}));
+    TEST(Script(L"v1.5.0-beta.1",L"test/beta").find(L"-Channel Preview -Branch 'test/beta' -Tag 'v1.5.0-beta.1'")!=std::wstring::npos);
+    std::map<std::wstring,Json> routes;
+    const std::wstring tip(40,L'a');
+    routes[Base]=ParseJson(R"({"full_name":"EthenGod/ChatGPT-Proxy-Launcher","id":1416917976,"owner":{"id":168217836},"archived":false,"disabled":false,"private":false})");
+    auto release=[&](const std::wstring& tag,bool preview,int id,const wchar_t* level,const wchar_t* fix) {
+        auto doc=ParseJson(R"({"draft":false,"immutable":true,"published_at":"2026-10-01T01:02:03Z","assets":[{"name":"ChatGPTLauncherSetup.exe","state":"uploaded","size":1024},{"name":"launcher.update.json","state":"uploaded"}]})");
+        doc[L"tag_name"]=Json(tag); doc[L"prerelease"]=Json(preview); doc[L"id"]=Json::Number(id);
+        const auto key=std::to_wstring(id);
+        doc[L"url"]=Json(L"https://api.github.com"+Base+L"/releases/"+key);
+        auto& asset=doc[L"assets"].array[1];
+        asset[L"id"]=Json::Number(id);
+        auto& body=routes[Base+L"/releases/assets/"+key]=Json::Object();
+        body[L"tag"]=Json(tag); body[L"schemaVersion"]=Json::Number(1); body[L"level"]=Json(level);
+        body[L"latestImportant"]=Json(fix); body[L"sourceCommit"]=Json(tip);
+        asset[L"digest"]=Json(L"sha256:"+setup::programs::Sha256(WriteJson(body)));
+        asset[L"size"]=Json::Number(WriteJson(body).size());
+        auto& ref=routes[Base+L"/git/ref/tags/"+tag]=Json::Object();
+        ref[L"ref"]=Json(L"refs/tags/"+tag);
+        ref[L"object"]=Json::Object();
+        ref[L"object"][L"type"]=Json(L"commit"); ref[L"object"][L"sha"]=Json(tip);
+        return doc;
+    };
+    auto get=[&](const std::wstring& s,api::Format) {
+        Require(routes.count(s)>0); return WriteJson(routes.at(s));
+    };
+    const auto alias=release(L"v1.5.1.0",false,3,L"normal",L"v1.5.1");
+    TEST(rejected([&]{Inspect(alias,get);}));
+    TEST(MatchesPreview(L"1.5.3.0-rc.1",L"1.5.3") && !MatchesPreview(L"1.5.4-rc.1",L"1.5.3"));
+    TEST(!MatchesPreview(L"1.5.3-rc..1",L"1.5.3") && !MatchesPreview(L"1.5.3--rc",L"1.5.3"));
+    const std::wstring installed=L"1.5.3-beta.1";
+    const auto policy=R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.2"})";
+    const auto included=PreviewFix(installed,policy);
+    TEST(included==L"v1.5.2" && PreviewFix(L"1.5.3-beta.2",policy).empty());
+    TEST(PreviewFix(installed,"{}").empty() && PreviewFix(installed,"invalid").empty());
+    TEST(PreviewFix(installed,R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.3"})").empty());
+    TEST(PreviewFix(installed,R"({"tag":"v1.5.3-beta.1","level":"preview","latestImportant":"v1.5.2-rc.1"})").empty());
+    const auto stable=release(L"v1.5.3",false,1,L"normal",L"v1.5.2");
+    const auto beta=release(L"v1.6.0-beta.10",true,2,L"preview",L"");
+    auto& latest=routes[Base+L"/releases/latest"]=stable;
+    auto& page=routes[Base+L"/releases?per_page=8&page=1"]=Json::Array();
+    auto draft=beta; draft[L"draft"]=Json(true);
+    page.array={draft,stable,beta};
+    TEST(Check(get,installed,false,true).important);
+    TEST(Check(get,installed,false,true,{},included).tag.empty());
+    TEST(Check(get,installed,true,false,{},included).tag==L"v1.6.0-beta.10");
+    const auto previewAsset=Base+L"/releases/assets/2";
+    auto offline=routes.extract(previewAsset);
+    const auto recommendation=Check(get,L"1.5.0",true,false);
+    TEST(recommendation.tag==L"v1.5.3" && recommendation.important);
+    TEST(rejected([&]{Check(get,L"1.5.2",true,false);}));
+    TEST(Check(get,L"1.6.0",true,false).tag.empty());
+    routes.insert(std::move(offline));
+    TEST(Check(get,L"1.5.2",false,true).tag.empty());
+    TEST(Check(get,L"1.5.2",false,false).tag==L"v1.5.3");
+    TEST(Check(get,L"1.6.0-beta.2",true,false).tag==L"v1.6.0-beta.10");
+    TEST(Check(get,L"1.6.0",true,false).tag.empty());
+    auto& branch=routes[Base+L"/branches/refactor%2Fui"]=Json::Object();
+    branch[L"name"]=Json(L"refactor/ui"); branch[L"commit"]=Json::Object(); branch[L"commit"][L"sha"]=Json(tip);
+    routes[Base+L"/compare/v1.6.0-beta.10..."+tip+L"?per_page=1"]=ParseJson(R"({"status":"diverged"})");
+    routes[Base+L"/compare/v1.5.3..."+tip+L"?per_page=1"]=ParseJson(R"({"status":"ahead"})");
+    TEST(Check(get,L"1.5.2",true,false,L"refactor/ui").tag==L"v1.5.3");
+    auto check=[&] { return Check(get,L"1.4.2",false,false); };
+    latest[L"immutable"]=Json(false);
+    TEST(rejected(check));
+    latest=stable; latest[L"draft"]=Json(true);
+    TEST(rejected(check));
+    latest=stable; latest[L"assets"].array.pop_back();
+    TEST(rejected(check));
+    latest[L"tag_name"]=Json(L"v1.4.2");
+    TEST(Check(get,L"1.4.1",false,false).tag==L"v1.4.2");
+    latest=stable;
+    routes[Base+L"/git/ref/tags/v1.5.3"][L"object"][L"sha"]=Json(std::wstring(40,L'f'));
+    TEST(rejected(check));
+    latest=release(L"v1.5.4",false,3,L"important",L"v1.5.2");
+    TEST(rejected(check));
+    latest=release(L"v1.5.4",false,3,L"important",L"v1.5.4");
+    TEST(check().important);
+    routes[Base+L"/releases/assets/3"][L"level"]=Json(L"normal");
+    TEST(rejected(check));
+    routes.erase(Base+L"/releases/latest");
+    TEST(rejected(check));
+    puts("PASS offline updates: stable, preview, missed fixes, branch containment, malformed tags, stale refs, digest and missing releases");
+}

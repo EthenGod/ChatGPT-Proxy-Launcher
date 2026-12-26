@@ -163,7 +163,7 @@ export class MockSetupService implements PreviewSetupService {
     const entries = structuredClone(rows).sort((a, b) => ordinal(a.name.toUpperCase(), b.name.toUpperCase()) || ordinal(a.id, b.id))
     for (const row of entries) {
       if (row.status === 'invalid') continue
-      row.revision = row.id.includes('\\') ? (row.status === 'disabled' ? 'off:0:0:0' : 'on:0:0:0') : 'reg:' + '0'.repeat(64)
+      row.revision ??= row.id.includes('\\') ? (row.status === 'disabled' ? 'off:0:0:0' : 'on:0:0:0') : 'reg:' + '0'.repeat(64)
     }
     return { entries, incomplete }
   }

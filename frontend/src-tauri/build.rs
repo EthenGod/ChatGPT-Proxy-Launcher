@@ -13,7 +13,9 @@ fn main() {
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let catalog_path = root.join("src/VerifiedPrograms.json");
     let source_path = root.join("src/VerifiedSources.json");
+    let settings_path = root.join("src/VerifiedSettings.json");
     for (path, field) in [
+        (&settings_path, "SettingsSnapshotSha256"),
         (&catalog_path, "SnapshotSha256"),
         (&source_path, "SourceSnapshotSha256"),
     ] {
@@ -158,6 +160,20 @@ fn main() {
     };
     resource(109, catalog_path);
     resource(110, source_path);
+    resource(111, settings_path);
+    let helper_dir = if launcher_dir == "outputs" {
+        "work"
+    } else {
+        launcher_dir
+    };
+    resource(
+        113,
+        root.join(helper_dir)
+            .join("update/ChatGPTLauncherUpdate.exe"),
+    );
+    resource(114, root.join("src/UpdateProgram.json"));
+    resource(115, root.join("src/UpdateDisplay.json"));
+    resource(116, root.join("tools/release-level.json"));
     // A developer's package path must never put a live worker in an isolated UI.
     let package =
         env::var_os("CHATGPT_CHATROUTE_PACKAGE").filter(|_| !cfg!(feature = "test-harness"));
@@ -211,6 +227,10 @@ fn main() {
                 "verify_program_source",
                 "open_program_link",
                 "set_program_enabled",
+                "query_update",
+                "local_update",
+                "program_settings",
+                "choose_setting_file",
                 "configure_chatroute",
                 "open_setup_location",
                 "set_setup_preferences",

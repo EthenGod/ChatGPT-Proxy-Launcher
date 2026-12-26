@@ -12,6 +12,7 @@
 - `features/setup/SetupSkeleton.tsx` 提供加载骨架。`useSetupValidation.ts` 管理原生校验结果，`ArgumentPreview.tsx` 显示可选择的参数预览。模拟参数由 `platform/mock.ts` 生成。设置页共用样式在 `styles/setup.css`，主窗口权限在 `frontend/src-tauri/capabilities/main-window.json`。
 - `features/setup/SetupStatus.tsx` 显示底部的操作结果、退出提醒、输入问题入口和偏好警告。
 - `features/setup/CompanionPrograms.tsx` 显示附加程序。只读命令 `list_setup_programs` 合并普通启动目录和注册扩展。清单由现有 C++ 协议解析器校验。`src/CompanionDisplay.h` 只在配置器读取[展示文件](docs/companion-protocol-v1.md#扩展展示信息)并校验链接。`src/SetupProgramIcons.*` 读取本地图标资源和 Windows 文件类型图标。
+- `features/setup/ProgramSettings.tsx` 和 `src/SetupProgramSettings.h` 管理注册程序设置、即时应用和重启。ChatRoute 控制器交接见 `extensions/chatroute/Restart.h`。
 - `src/SetupProgramToggle.h` 处理单项启停。注册扩展只改 `overrides.enabled`。普通入口在 `StartupApps` 和 `.cgl-disabled` 之间移动。
 - 链式启动的[管理员权限申请](docs/companion-elevation.md)由 `tools/check-companion-elevation.cpp` 离线预审，测试见 `tests/companion-elevation-tests.ps1`。`src/CompanionRunner.cpp` 在派发两类入口前检查启动器权限。
 - `src/VerifiedPrograms.h` 在配置器本地核对[附加程序等级](docs/companion-adaptation.md#适配等级)。`tools/sync-verified-programs.ps1` 按审核过的公开目录提交更新 `src/VerifiedPrograms.json`。`src/FileSha256.h` 由附加程序与通知程序共用。目录同步离线测试见 `tests/verified-catalog-tests.ps1`。
@@ -28,14 +29,15 @@
 - `src/SetupArguments.cpp` 只处理启动参数的生成、解析和校验；`src/CodexEnv.cpp` 只合并 `.env` 字节。文件读写、所有权检查与回滚统一留在 `src/SetupCore.cpp`。
 - 根目录运行 `cmd /c build.cmd` 生成 `outputs/` 中配套的配置器、启动器和通知程序。完整构建需要 C++ 工具、Windows SDK、Node.js、Rust MSVC 和 `frontend` 的锁定依赖。静态分析及测试还会用到 Clippy 和 rustfmt。`build.cmd native` 生成 `work/ui-native/` 中的旧 GUI，`build.cmd launcher` 构建正式启动器和通知程序。两个原生入口只需 C++ 工具和 Windows SDK。三个入口共用构建锁，持锁后调用 `tools/build-native.cmd`。内层脚本回调 `build.cmd` 会等待自己持有的锁。并发回归入口为 `tests/build-lock-tests.ps1`。
 - `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。
-- `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言，`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
+- `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言，并排除通知与下载专用文本。保留共用的 `download.cancel`。`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 检查用户文档同步，也检查开发者文档的本地链接、章节锚点及 PowerShell/JSON 示例语法；新增文档同步 `tools/release-sources.ps1` 源码清单。
 - `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。线程和内存审查见 `docs/memory-thread-review.md`。
 - 测试：根目录运行 `cmd /c tests\test-build.cmd`；包含 C++、C ABI、前端、Rust、后台对照及交付检查，只启动隔离测试子进程，不启动 ChatGPT。`tests/delivery-tests.ps1` 检查源码清单、正式 feature、EXE 配对、静态运行库及可选的本地 ZIP；GUI 生命周期另用 `tests/ui-prototype-tests.ps1 -Functional`。
 - 静态分析：根目录运行 `cmd /c tests\analyze.cmd`。性能方案与复测方法见 `docs/performance-review.md`；`work\proxy-tests.exe --benchmark` 只解析合成配置，不读取本机代理。
+- `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。`release.cmd` 另生成 `launcher.update.json`。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个基础附件。内嵌 ChatRoute 时再加 `chatroute.build.json`。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个基础附件。另附 `launcher.update.json`。内嵌 ChatRoute 时再加 `chatroute.build.json`。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。
@@ -46,9 +48,11 @@
 - `extensions/chatroute/Endpoints.h` 匹配双栈连接及所属进程。用 `build.ps1 -TestPackets` 离线检查数据包。可选[出口探针](docs/chatroute.md#单独检查代理出口)不参与构建。
 - `extensions/chatroute/TargetFiles.*` 核验商店版 Skydive 更新和文件摘要。`Targets.h` 绑定运行进程、包名与路径。只有显式运行 `packet-tests.exe --check-installed-skydive` 才会在测试中读取本机商店包。
 - `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
+- [更新与启动修复](docs/developer-guide.md#启动检查与修复)由 `src/UpdateCheck.h`、`src/SetupUpdate.h`、`src/UpdateSchedule.h` 和 `src/LauncherUpdate.cpp` 负责。完整构建通过 `tools/build-update.cmd` 静态链接 `frontend/repair`。更新配置器界面见 `SetupUpdates.tsx`，离线样本见 `tests/update-tests.cpp`。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。
+- `src/CompanionSettings.h` 校验 v2 清单的可编辑字段和条件，按键合并配置或替换固定位置的参数。设置授权快照为 `src/VerifiedSettings.json`。
 - `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和失败通知策略。
 - `src/NoticeClient.h` 仅在失败时校验同目录的通知程序。`src/LauncherNotice.cpp` 处理 Windows 通知和点击激活。`src/NoticeWindow.cpp`、`src/NoticeWindow.xaml` 显示详情。`tools/build-notice.cmd` 在启动器之前构建。`tests/notice-tests.cpp` 隔离校验通知和点击回调。
 - `tools/verify-launcher.ps1` 对照可信配置器的内嵌资源，离线核对启动器和通知程序。隔离负例见 `tests/delivery-tests.ps1`。

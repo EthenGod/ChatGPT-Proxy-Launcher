@@ -5,10 +5,13 @@
 IDI_CHATGPT ICON "../assets/ChatGPT.ico"
 #ifdef NOTICE_NATIVE
 104 RCDATA "../work/ui-native/notice/sha256.bin"
+105 RCDATA "../work/ui-native/update/sha256.bin"
 #elif defined(NOTICE_TEST)
 104 RCDATA "../work/ui-test-native/notice/sha256.bin"
+105 RCDATA "../work/ui-test-native/update/sha256.bin"
 #else
 104 RCDATA "../work/notice/sha256.bin"
+105 RCDATA "../work/update/sha256.bin"
 #endif
 1 VERSIONINFO
  FILEVERSION APP_VERSION_NUMBER

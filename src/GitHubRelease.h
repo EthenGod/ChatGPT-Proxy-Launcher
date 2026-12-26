@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "GitHubSources.h"
+#include <set>
 
 namespace setup::programs::github {
 enum class Format { Metadata, Catalog, Manifest };
@@ -15,6 +16,8 @@ inline std::wstring Hash(const Json& doc) {
     return hash;
 }
 struct Release {
+    Json source;
+    SettingsGrants grants;
     Json build = Json::Object();
     Json history = Json::Object();
     std::map<std::wstring, DWORD> sizes;
@@ -96,7 +99,7 @@ inline void ValidateBuild(Json& build, const Json& rule, const Json& identity, c
     for (auto field : {L"schemaVersion",L"repositoryId",L"tag",L"sourceCommit"}) build.object.erase(field);
 }
 template<class Get>
-Release Inspect(const Json& rule, const std::wstring& version, Get& get) {
+Release Inspect(const Json& rule, const std::wstring& version, Get& get, bool customSettings = false) {
     Check(chain::CompareVersion(version, rule.At(L"minimumVersion").String()) >= 0);
     const auto& name = rule.At(L"repository").String();
     const auto base = L"/repos/" + name;
@@ -148,6 +151,10 @@ Release Inspect(const Json& rule, const std::wstring& version, Get& get) {
     const auto found = active.find(rule.At(L"id").String());
     const auto ruleHash = Hash(rule);
     Check(found != active.end() && Hash(found->second) == ruleHash);
+    if (customSettings) {
+        result.source = rule;
+        result.grants = Grants(Document(get(dirBase + L"/contents/settings-rules.json?ref=main", Format::Catalog)));
+    }
     auto again = latest();
     Check(again.At(L"tag").String() == tag);
     // Re-read the mutable reference. Its immutable target and nested objects need resolving only once.
@@ -183,7 +190,10 @@ inline bool MatchesLocal(const Release& release, const chain::Entry& entry, cons
     DWORD got = 0;
     if (!ReadFile(definition.value,raw.data(),size,&got,nullptr) || got != size ||
         automation::WriteJson(automation::ParseJson(raw)) != automation::WriteJson(manifest)) return false;
+    const bool custom = overrides.Has(L"settings");
+    if (custom && (release.source.type != Json::Type::Object ||
+        !AllowedSettings(overrides, release.source, true, release.grants))) return false;
     return MatchesBuild(release.build,entry,overrides,manifest,display,isolatedRoot,
-        release.sizes.empty() ? nullptr : &release.sizes,raw);
+        release.sizes.empty() ? nullptr : &release.sizes,raw,custom ? &release.source : nullptr);
 }
 } // namespace setup::programs::github

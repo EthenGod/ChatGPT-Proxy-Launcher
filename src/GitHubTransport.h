@@ -22,13 +22,14 @@ struct Internet {
 };
 class Transport {
     inline static std::atomic<ULONGLONG> limitedUntil{};
-    ULONGLONG deadline = GetTickCount64() + 12000;
+    ULONGLONG deadline;
+    const std::atomic<bool>* cancelled;
     Internet session{WinHttpOpen(L"ChatGPT-Launcher-Verification/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     Internet api{WinHttpConnect(session.value,L"api.github.com",443,0)};
     void Bound(HINTERNET handle) const {
         const auto now = GetTickCount64();
-        Check(now < deadline);
+        Check(now < deadline && (!cancelled || !cancelled->load()));
         const int timeout = static_cast<int>((std::min)(deadline-now, 2500ULL));
         Check(WinHttpSetTimeouts(handle,timeout,timeout,timeout,timeout) != FALSE);
     }
@@ -56,20 +57,40 @@ class Transport {
             Internet assets(WinHttpConnect(session.value,L"release-assets.githubusercontent.com",443,0));
             return Read(assets.value, target, format, true);
         }
-        if (status == 403 || status == 429) limitedUntil.store(GetTickCount64() + 60000);
+        if (status == 403 || status == 429) {
+            DWORD seconds=0, bytes=sizeof(seconds);
+            if (!WinHttpQueryHeaders(h,WINHTTP_QUERY_RETRY_AFTER|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&seconds,&bytes,nullptr))
+                seconds=60;
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            const auto epoch=(((static_cast<ULONGLONG>(now.dwHighDateTime)<<32)|now.dwLowDateTime)/10000000)-11644473600ULL;
+            DWORD reset=0;
+            bytes=sizeof(reset);
+            if (WinHttpQueryHeaders(h,WINHTTP_QUERY_CUSTOM|WINHTTP_QUERY_FLAG_NUMBER,L"X-RateLimit-Reset",&reset,&bytes,nullptr)
+                && reset>epoch) seconds=(std::max)(seconds,static_cast<DWORD>(reset-epoch));
+            const auto until=GetTickCount64()+1000ULL*std::clamp<DWORD>(seconds,60,86400);
+            auto previous=limitedUntil.load();
+            while (previous<until && !limitedUntil.compare_exchange_weak(previous,until)) {}
+        }
         Check(status == 200);
         const auto limit = format == Format::Metadata ? MaxMetadata : MaxDocument;
         std::string body;
         char buffer[4096];
         for (;;) {
             DWORD count{};
-            Check(GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
+            Check((!cancelled || !cancelled->load()) && GetTickCount64() < deadline && WinHttpReadData(h,buffer,sizeof(buffer),&count) && GetTickCount64() < deadline);
             if (!count) return body;
             Check(count <= limit - body.size());
             body.append(buffer,count);
         }
     }
 public:
+    explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr)
+        : deadline(GetTickCount64()+budget),cancelled(stop) {}
+    static ULONGLONG RetryMs() {
+        const auto limit=limitedUntil.load(), now=GetTickCount64();
+        return limit>now ? limit-now : 0;
+    }
     std::string operator()(const std::wstring& path, Format format) const {
         Check(path.substr(0,7) == L"/repos/" && GetTickCount64() >= limitedUntil.load());
         return Read(api.value,path,format,false);

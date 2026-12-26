@@ -1,0 +1,14 @@
+{
+  "schemaVersion":1,
+  "id":"io.github.ethengod.launcher-update",
+  "displayName":"Launcher Update",
+  "description":"Checks for launcher updates, sends a Windows notification when needed, then exits.",
+  "developer":"EthenGod",
+  "icon":"builtin:app",
+  "projectUrl":"https://github.com/EthenGod/ChatGPT-Proxy-Launcher",
+  "issuesUrl":"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues",
+  "translations":{
+    "zh-CN":{"displayName":"启动器更新检查","description":"按设置检查新版本，需要时发出 Windows 通知，完成后退出。"},
+    "ja-JP":{"displayName":"ランチャーの更新確認","description":"更新を確認し、必要な場合に Windows 通知を送信して終了します。"}
+  }
+}

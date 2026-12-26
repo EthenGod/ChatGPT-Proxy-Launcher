@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "LaunchFallback.h"
 
@@ -24,6 +25,8 @@ struct Options {
     launch::Fallback fallback = launch::DefaultFallback;
     std::wstring protocol = L"http", host = L"127.0.0.1", port;
     std::wstring bypass, extra, directory;
+    // One save only. Never serialized to a shortcut or a remembered preference.
+    std::wstring downgradeFrom{}, downgradeTarget{};
 };
 struct Paths {
     std::wstring defaultDirectory, startupLink, settingsLink, desktopLink, codexEnvFile;
@@ -70,10 +73,16 @@ Result ParseArguments(const std::wstring& arguments, Options& options);
 
 // Deployment owns file validation, commit and rollback (SetupCore.cpp).
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased);
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+    bool updateReceipt = false);
 Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,
     std::wstring& deployedTarget, bool isolated = false);
+Result RestoreManagedEnv(const Paths& paths,const Options& options);
+Result PublishManaged(const std::wstring& path,std::string_view bytes,const std::string* previous);
+Result RestoreSavedEnv(const Paths& paths, std::string_view expectedLink);
+Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
+    const std::wstring& from, bool isolated);
 Result Preflight(const Paths& paths, const Options& options, Payload payload);
 } // namespace setup

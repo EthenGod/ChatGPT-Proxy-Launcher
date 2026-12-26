@@ -7,7 +7,10 @@
 namespace chain {
 using automation::Json;
 struct Dependency { std::wstring id, minimumVersion; };
+enum class Priority { High, Normal, Low };
 struct Entry {
+    int schema = automation::contract::ManifestSchema;
+    Priority priority = Priority::Normal;
     std::wstring id, name, version, manifestPath, target, directory, host;
     companions::Kind kind = companions::Kind::Unknown;
     std::vector<std::wstring> arguments;

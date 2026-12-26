@@ -16,6 +16,13 @@ int wmain(int argc, wchar_t** argv) {
     try {
         auto read = [&](PCWSTR path) { return automation::ParseJson(automation::ReadBytes(chain::Join(argv[1], path))); };
         const auto manifest = read(L"docs\\schemas\\companion-v1.schema.json");
+        const auto prioritySchema = read(L"docs\\schemas\\companion-v2.schema.json");
+        const auto& v2 = prioritySchema.At(L"properties");
+        REQUIRE(Number(v2.At(L"schemaVersion"), L"const")==rules::PrioritySchema);
+        const auto& levels = v2.At(L"priority").At(L"enum").array;
+        REQUIRE(levels.size() == 3 && levels[0].String()==L"high" && levels[1].String()==L"normal" && levels[2].String()==L"low");
+        const auto sample = read(L"docs\\examples\\companion-v2.json");
+        REQUIRE(Number(sample,L"schemaVersion")==rules::PrioritySchema && sample.At(L"priority").String()==L"normal");
         const auto& fields = manifest.At(L"properties");
         REQUIRE(Number(fields.At(L"schemaVersion"), L"const") == rules::ManifestSchema);
         REQUIRE(Number(fields.At(L"requires"), L"maxItems") == rules::Capabilities);
