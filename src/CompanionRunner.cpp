@@ -332,7 +332,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         try { policy = ReadPolicy(options.root); }
         catch (...) { policyError = L"invalid-policy"; }
         if (options.feedback<0) options.feedback=policy.notify ? 1 : 0;
-        const auto deadline = GetTickCount64() + policy.budget;
+        const auto endOfChain = GetTickCount64() + policy.budget;
         auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
         if (policyError.empty()) {
@@ -340,11 +340,10 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             catch (const Invalid& ex) { policyError = automation::FromUtf8(ex.what()); }
             catch (...) { policyError = L"registry-read-failed"; }
         }
-        legacyResults = &items; activeRecords = policyError.empty() ? &records : nullptr;
-        try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, deadline, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
-        legacyResults = nullptr; activeRecords = nullptr;
+        const auto reserve = !records.empty() && companions::HasEntries(legacy) ? std::min<DWORD>(1000, policy.budget / 10) : 0;
+        const auto deadline = endOfChain - reserve;
         if (!policyError.empty()) items.array.push_back(Item(L"registry", L"failed", policyError));
-        else if (!records.empty()) {
+        else if (!records.empty()) try {
             RunOptions execution = options;
             if (execution.launcher.empty()) {
                 wchar_t path[512];
@@ -372,7 +371,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         if (dep == records.end() || !success[d.id] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
                     }
                     if (!dependencies) result = Item(r.id, L"skipped-dependency", L"dependency-unavailable");
-                    else if (GetTickCount64() >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
+                    else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
                     else {
                         const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
@@ -380,7 +379,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                             try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts); }
                             catch (const Invalid& ex) { outcome = {std::string(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
-                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay >= deadline) break;
+                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
                             Sleep(e.delay);
                         }
                         result = Item(r.id, outcome.status.c_str(), outcome.code, tries, GetTickCount64() - began);
@@ -390,6 +389,11 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                 items.array.push_back(std::move(result));
             }
         }
+        catch (const Invalid& ex) { interrupted(automation::FromUtf8(ex.what()).c_str()); }
+        catch (...) { interrupted(L"chain-read-failed"); }
+        legacyResults = &items; activeRecords = &records;
+        try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, endOfChain, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
+        legacyResults = nullptr; activeRecords = nullptr;
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
             report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial");
         }

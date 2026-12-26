@@ -6,7 +6,7 @@
 // Wire names and limits live here. Product versions stay in AppVersion.h.
 // A breaking change increments only the affected schema/protocol version.
 namespace automation::contract {
-inline constexpr int SetupApi = 1, ManifestSchema = 1, RegistrySchema = 1;
+inline constexpr int SetupApi = 1, ManifestSchema = 1, PrioritySchema = 2, RegistrySchema = 1;
 inline constexpr int DiscoverySchema = 1, ContextSchema = 1, ReplySchema = 1, PolicySchema = 1, ChainProtocol = 1;
 inline constexpr size_t JsonBytes = 64 * 1024, ReplyBytes = 4096, PolicyBytes = 4096;
 inline constexpr unsigned JsonDepth = 16, OutputDepth = 20;
@@ -21,10 +21,12 @@ inline constexpr wchar_t DiscoveryFile[] = L"discovery.json", PolicyFile[] = L"c
 inline constexpr wchar_t RegistryFolder[] = L"CompanionRegistry", SettingsLink[] = L"Launcher settings.lnk";
 inline constexpr wchar_t Guard[] = L"CHATGPT_PROXY_LAUNCHER_COMPANION";
 inline constexpr wchar_t ReadyCapability[] = L"ready-file-v1", RetryCapability[] = L"tracked-retry-v1";
+inline constexpr wchar_t PriorityCapability[] = L"companion-manifest-v2";
 struct Capability { const wchar_t* name; bool launcher; bool manifest; };
 inline constexpr Capability CapabilityTable[] = {
     {L"headless-deploy-v1", false, false},
     {L"companion-registry-v1", false, true},
+    {PriorityCapability, true, false},
     {ReadyCapability, true, true},
     {RetryCapability, true, true},
     {L"chain-run-result-v1", true, true}

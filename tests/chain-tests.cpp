@@ -164,6 +164,7 @@ static int Fixture(int argc, wchar_t** argv) {
         if (!CreateProcessW(argv[0], command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 90;
         Handle child(pi.hProcess), thread(pi.hThread); captured[L"childPid"] = Json::Number(pi.dwProcessId); captured[L"childCreated"] = Json(Stamp(child.value));
     }
+    if (config.Has(L"after") && GetFileAttributesW(config.At(L"after").String().c_str()) == INVALID_FILE_ATTRIBUTES) return 93;
     Write(config.At(L"capture").String() + L"-" + std::to_wstring(attempt) + L".json", captured);
     if (mode == L"task" || mode == L"task-child") return 0;
     if (mode == L"idle30") { Sleep(31000); return 0; }
@@ -189,7 +190,11 @@ static int Fixture(int argc, wchar_t** argv) {
     if (reply.At(L"status").String() == L"failed" || mode == L"crash" || mode == L"already-running") return mode == L"crash" ? 4 : 0;
     Sleep(1300); return 0;
 }
-static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int) { ++legacyCalls; return ERROR_SUCCESS; }
+static std::wstring legacyAfter;
+static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int) {
+    ++legacyCalls;
+    return legacyAfter.empty() || GetFileAttributesW(legacyAfter.c_str()) != INVALID_FILE_ATTRIBUTES ? ERROR_SUCCESS : ERROR_NOT_READY;
+}
 static setup::StartupReport Disable() { throw Invalid("unexpected-system-action"); }
 struct Case {
     std::wstring root, package, manifest;
@@ -385,7 +390,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             elevationTest = ElevationTest::Normal;
             const auto allowed = guarded.Run();
-            REQUIRE(allowed.At(L"entries").array.size()==2 && Last(allowed).At(L"status").String()==L"completed");
+            REQUIRE(allowed.At(L"entries").array.size()==2 && allowed.At(L"entries").array.front().At(L"status").String()==L"completed" && Last(allowed).At(L"status").String()==L"started-unverified");
             REQUIRE(legacyCalls==1 && elevationChecks == checksBefore + 4);
             legacyCalls=0;
             puts("PASS chain privilege boundary: legacy and registered entries skipped before dispatch, normal launch preserved");
@@ -526,10 +531,56 @@ int wmain(int argc, wchar_t** argv) {
         batch.document[L"entry"][L"arguments"] = Json::Array(); batch.document[L"entry"][L"arguments"].array.emplace_back(L"& echo forbidden > " + automation::Quote(injected));
         batch.Save(); batch.Register(); r = batch.Run();
         REQUIRE(Last(r).At(L"status").String() == L"completed" && GetFileAttributesW(injected.c_str()) == INVALID_FILE_ATTRIBUTES);
+        {
+            Case mixed(base, L"priority", self, L"task");
+            const auto first = mixed.document;
+            auto add = [&](PCWSTR id, PCWSTR priority, PCWSTR after, bool depends = false) {
+                mixed.manifest = Join(mixed.package, std::wstring(id) + L".json");
+                mixed.document = first;
+                mixed.document[L"id"] = Json(id);
+                mixed.document[L"config"][L"capture"] = Json(Join(mixed.root, id));
+                if (after) mixed.document[L"config"][L"after"] = Json(Join(mixed.root, std::wstring(after) + L"-1.json"));
+                if (depends) mixed.document[L"dependsOn"] = automation::ParseJson(R"([{"id":"org.example.b"}])");
+                mixed.Save(); mixed.Register();
+                // Upgrade the author's file in place, without re-registering the v1 record.
+                if (priority) {
+                    mixed.document[L"schemaVersion"] = Json::Number(2);
+                    mixed.document[L"priority"] = Json(priority);
+                    mixed.Save();
+                }
+            };
+            add(L"org.example.b", L"low", L"org.example.c");
+            add(L"org.example.c", nullptr, L"org.example.z");
+            add(L"org.example.z", L"high", nullptr);
+            add(L"org.example.a", L"high", L"org.example.b", true);
+            REQUIRE(mixed.Call(L"companion-register").At(L"code").String() == L"launcher-v2-required");
+            REQUIRE(CopyFileW(self,Join(mixed.package,L"Other.exe").c_str(),TRUE));
+            REQUIRE(setup::AddCompanionProgram(mixed.paths,Join(mixed.package,L"Other.exe")));
+            legacyAfter = Join(mixed.root,L"org.example.a-1.json");
+            const auto launched = mixed.Run();
+            legacyAfter.clear();
+            REQUIRE(launched.At(L"exitCode").Integer(0,255) == 0 && legacyCalls == 1);
+            legacyCalls = 0;
+            const auto& list = launched.At(L"entries").array;
+            REQUIRE(list.size()==5 && list[0].At(L"id").String()==L"org.example.z" && list[1].At(L"id").String()==L"org.example.c"
+                && list[2].At(L"id").String()==L"org.example.b" && list[3].At(L"id").String()==L"org.example.a");
+            mixed.document.object.erase(L"priority"); mixed.Save();
+            REQUIRE(mixed.Call(L"companion-register").At(L"code").String()==L"missing-priority");
+            mixed.document[L"priority"]=Json(L"HIGH"); mixed.Save();
+            REQUIRE(mixed.Call(L"companion-register").At(L"code").String()==L"invalid-priority");
+            mixed.document[L"schemaVersion"]=Json::Number(1); mixed.Save();
+            REQUIRE(mixed.Call(L"companion-register").At(L"code").String()==L"unexpected-priority");
+            puts("PASS mixed manifests: actual child order high, normal, low, dependent high, shortcut");
+        }
         Case budget(base, L"budget", self, L"timeout"); budget.document[L"id"] = Json(L"org.example.a"); budget.Save(); budget.Register();
         budget.manifest = Join(budget.package, L"second.json"); budget.document[L"id"] = Json(L"org.example.b"); budget.Save(); budget.Register();
         Write(Join(budget.paths.defaultDirectory, L"companion-policy.json"), automation::ParseJson("{\"schemaVersion\":1,\"budgetMs\":1000,\"feedback\":\"quiet\"}"));
         r = budget.Run(); REQUIRE(r.At(L"entries").array.size() == 2 && Last(r).At(L"status").String() == L"skipped-budget");
+        REQUIRE(CopyFileW(self, Join(budget.package, L"Other.exe").c_str(), TRUE));
+        REQUIRE(setup::AddCompanionProgram(budget.paths, Join(budget.package, L"Other.exe")));
+        r = budget.Run();
+        REQUIRE(legacyCalls==1 && Last(r).At(L"status").String()==L"started-unverified" && r.At(L"entries").array.front().At(L"attempts").Integer(0,3)==0);
+        legacyCalls=0;
         Case graph(base, L"graph", self, L"task"); graph.document[L"id"] = Json(L"org.example.a"); graph.Save(); graph.Register();
         const auto aFile = graph.manifest; auto aDoc = graph.document;
         graph.manifest = Join(graph.package, L"b.json"); graph.document[L"id"] = Json(L"org.example.b"); graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"capture-b"));
@@ -548,7 +599,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(foreignRemoval.At(L"exitCode").Integer(0, 255) == 30 && !foreignRemoval.At(L"committed").Bool());
         REQUIRE(automation::ReadBytes(Join(Join(graph.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.b.json")) == automation::WriteJson(Json::Object()));
         Case duplicate(base, L"legacy-duplicate", self, L"task"); duplicate.Register(); REQUIRE(setup::AddCompanionProgram(duplicate.paths, Join(duplicate.package, L"Addon.exe")));
-        r = duplicate.Run(); REQUIRE(legacyCalls == 0 && r.At(L"entries").array[0].At(L"code").String() == L"legacy-entry-conflict" && Last(r).At(L"status").String() == L"completed");
+        r = duplicate.Run(); REQUIRE(legacyCalls == 0 && Last(r).At(L"code").String() == L"legacy-entry-conflict" && r.At(L"entries").array[0].At(L"status").String() == L"completed");
         REQUIRE(duplicate.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
         {
             automation::UserLock lock; REQUIRE(lock.Acquire(Join(duplicate.paths.defaultDirectory, L"chain-start")) == 0);

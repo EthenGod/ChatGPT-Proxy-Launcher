@@ -1,6 +1,6 @@
 # 链式启动规范 v1
 
-链式启动协议 v1 随 v1.1.0 提供。支持[展示信息](#扩展展示信息)的配置器可以读取可选的同目录文件。启动清单和回执格式保持不变。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
+链式启动协议 v1 随 v1.1.0 提供。支持[展示信息](#扩展展示信息)的配置器可以读取可选的同目录文件。新适配请用[带优先级的 v2 清单](#启动优先级)。上下文和回执仍用 v1。后台接口见[部署设计](automation-design.md)，可复制命令见[自动化用法](automation-usage.md)。
 
 初次接入先看[开发者指南](developer-guide.md)。结构文件包括[作者清单](schemas/companion-v1.schema.json)、[配置请求](schemas/companion-config-v1.schema.json)、[回执](schemas/companion-reply-v1.schema.json)、[全链策略](schemas/companion-policy-v1.schema.json)。
 
@@ -45,11 +45,12 @@ ChatGPT 进程创建成功也不代表其界面、登录或网络已经就绪。
 
 ### 作者清单
 
-完整样例见 [companion-v1.json](examples/companion-v1.json)，结构见 [Schema](schemas/companion-v1.schema.json)。
+新程序使用 [v2 清单](examples/companion-v2.json)和 [v2 结构](schemas/companion-v2.schema.json)。原有 [v1 清单](examples/companion-v1.json)可继续使用。
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "priority": "normal",
   "id": "org.example.assistant-addon",
   "name": "示例扩展",
   "version": "1.2.0",
@@ -269,16 +270,30 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 ## 5. 顺序、总预算与重试
 
+### 启动优先级
+
+先查询已部署启动器的 `discovery.capabilities`。含 `companion-manifest-v2` 才能登记或启用 [v2 清单](schemas/companion-v2.schema.json)。否则返回 `launcher-v2-required`。可复制[示例](examples/companion-v2.json)。注册记录、链式协议、上下文和回执版本仍为 1。
+
+新清单的 `schemaVersion` 为 2，必须声明 `priority`。缺少时报 `missing-priority`，类型或值有误时报 `invalid-priority`。旧 v1 清单按普通档处理，加入此字段会报 `unexpected-priority`。
+
+| 等级 | 用途 |
+| --- | --- |
+| `high` | 其他功能尽早需要的服务，例如 ChatRoute |
+| `normal` | 常用工具 |
+| `low` | 可稍后执行的任务，例如检查更新 |
+
+等级只决定派发顺序。验证标记、Windows 权限、进程优先级和重试次数不随等级改变。高优先级 A 依赖低优先级 B，普通优先级 C 可直接启动时，顺序为 C → B → A → 普通目录。B 失败时跳过 A。
+
 ### 调度
 
 1. 取得本用户链式启动锁；已被另一轮占用时跳过本轮扩展，不能重复派发。此锁与部署写锁分开。
 2. 读取注册项，验证大小、版本、必需能力、入口和完整依赖图。本次使用单次快照，不在每个状态切换时重新读取全部配置。
-3. 普通目录先派发一次，再按稳定 ID 顺序执行注册图的拓扑排序。
+3. 每轮从依赖已处理的注册项选择最高等级。同级按 ID 升序。最后派发一次普通目录。
 4. 依赖达到 `ready`、`already-running` 或 `completed` 才启动后继。
 5. 失败或超时的后继标记为 `skipped-dependency`，独立分支继续。
 6. 总预算到期后不再启动新项，汇总结果，释放句柄并退出。
 
-普通目录不能作为规范依赖。全部启用项构成的依赖图出现环时，不执行注册图；仍允许旧普通目录启动，并报告 `invalid-graph`。个别清单无效、缺依赖、依赖被停用或最低版本不满足时，跳过受影响分支，其他有效分支继续。
+有普通入口时为它预留总预算的 10%，最多 1 秒。就绪等待和重试共用减去预留后的截止时间。连稳定观察期都不够时跳过信号型任务。普通目录不能作为规范依赖。全部启用项构成的依赖图出现环时，不执行注册图；仍允许旧普通目录启动，并报告 `invalid-graph`。个别清单无效、缺依赖、依赖被停用或最低版本不满足时，跳过受影响分支，其他有效分支继续。
 
 `companion-policy.json` 为 `{ "schemaVersion":1, "budgetMs":60000, "feedback":"notify" }`。预算允许 1000–120000 ms；反馈为 `notify` 或 `quiet`。仅在文件不存在时采用示例默认值。文件损坏或无法读取时，禁用规范注册图并报告 `invalid-policy`。整份配置通过校验后才生效，不使用部分字段。旧目录仍按默认预算运行。此文件最多 4 KiB，拒绝未知字段、重复键或不支持的版本。v1 可由用户按示例编辑，未来图形入口使用同一结构。
 

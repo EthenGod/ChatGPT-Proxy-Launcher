@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionManifest.h"
+#include "DeploymentDiscovery.h"
 #include <shlobj.h>
 #include <algorithm>
 
@@ -126,6 +127,13 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         }
         if (candidate.id != id) throw Invalid("manifest-id-changed");
         if (!exists && records.size() >= rules::Entries) throw Invalid("entry-limit");
+        if (candidate.enabled && candidate.schema == rules::PrioritySchema) {
+            const auto deployed = automation::ReadDeploymentInfo(paths.defaultDirectory, paths.settingsLink);
+            if (!deployed.Has(L"discovery")) throw Invalid("launcher-v2-required");
+            const auto& capabilities = deployed.At(L"discovery").At(L"capabilities").array;
+            if (std::none_of(capabilities.begin(), capabilities.end(), [](const Json& c) { return c.String() == rules::PriorityCapability; }))
+                throw Invalid("launcher-v2-required");
+        }
         if (candidate.enabled) CheckLegacy(paths, candidate);
         Record proposed; proposed.id = id; proposed.path = path; proposed.entry = candidate; proposed.json = Json::Object();
         proposed.json[L"schemaVersion"] = Json::Number(rules::RegistrySchema); proposed.json[L"managedBy"] = Json(rules::ManagedBy);

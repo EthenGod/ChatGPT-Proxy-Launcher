@@ -135,6 +135,18 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
     if (GetLastError()!=ERROR_NO_MORE_FILES) unreadable();
 }
 }
+bool HasEntries(const std::wstring& folder) {
+    if (!LocalPath(folder.c_str())) return false;
+    const auto attrs = GetFileAttributesW(folder.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    WIN32_FIND_DATAW file{};
+    Search search{FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &file, FindExSearchNameMatch, nullptr, 0)};
+    if (search.h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (!(file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && FileKind(file.cFileName) != Kind::Unknown) return true;
+    } while (FindNextFileW(search.h, &file));
+    return false;
+}
 void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observe observe, ULONGLONG deadline, Allow allow) {
     Dispatch(folder, chat, start, observe, deadline, allow);
 }

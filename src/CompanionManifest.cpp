@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionManifest.h"
 #include <algorithm>
-#include <functional>
+#include <bitset>
 #include <set>
 #include <array>
 
@@ -110,8 +110,18 @@ Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPath
 }
 Entry ParseManifest(std::wstring absoluteFile, const Json& j, const Json& overrides, ManifestPathFilter canRead) {
     Entry e; e.manifestPath = std::move(absoluteFile);
-    j.Fields({L"schemaVersion", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
-    if (j.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
+    j.Fields({L"schemaVersion", L"priority", L"id", L"name", L"version", L"requires", L"entry", L"dependsOn", L"readiness", L"retry", L"config"});
+    const auto schema = j.At(L"schemaVersion").Integer(0, MAXDWORD);
+    if (schema == rules::PrioritySchema) {
+        e.schema = rules::PrioritySchema;
+        if (!j.Has(L"priority")) throw Invalid("missing-priority");
+        const auto& field = j.At(L"priority");
+        if (field.type != Json::Type::String) throw Invalid("invalid-priority");
+        if (field.text == L"high") e.priority = Priority::High;
+        else if (field.text == L"low") e.priority = Priority::Low;
+        else if (field.text != L"normal") throw Invalid("invalid-priority");
+    } else if (schema != rules::ManifestSchema) throw Invalid("unsupported-schema-version");
+    else if (j.Has(L"priority")) throw Invalid("unexpected-priority");
     e.id = j.At(L"id").String(128); if (!ValidId(e.id)) throw Invalid("invalid-id");
     e.name = j.At(L"name").String(80); if (e.name.empty()) throw Invalid("empty-name");
     e.version = j.At(L"version").String(32); Version(e.version);
@@ -215,18 +225,33 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
     std::sort(records.begin(), records.end(), [](const Record& a, const Record& b) { return a.id < b.id; }); return records;
 }
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order) {
-    order.clear(); std::vector<int> state(records.size());
-    std::function<bool(size_t)> visit = [&](size_t i) {
-        if (state[i] == 1) return false;
-        if (state[i] == 2) return true;
-        state[i] = 1;
-        if (records[i].error.empty() && records[i].entry.enabled) for (const auto& dep : records[i].entry.dependencies) {
-            const auto it = std::find_if(records.begin(), records.end(), [&](const Record& r) { return r.id == dep.id; });
-            if (it != records.end() && !visit(static_cast<size_t>(it - records.begin()))) return false;
+    order.clear();
+    if (records.size() > rules::Entries) return false;
+    if (records.empty()) return true;
+    // One bounded mask per entry. Unavailable dependencies are reported by the runner.
+    using Mask = std::bitset<rules::Entries>;
+    std::array<Mask, rules::Entries> needs{};
+    Mask pending;
+    for (size_t i = 0; i < records.size(); ++i) {
+        pending.set(i);
+        if (!records[i].error.empty() || !records[i].entry.enabled) continue;
+        for (const auto& dependency : records[i].entry.dependencies) {
+            for (size_t j = 0; j < records.size(); ++j)
+                if (records[j].id == dependency.id) { needs[i].set(j); break; }
         }
-        state[i] = 2; order.push_back(i); return true;
-    };
-    for (size_t i = 0; i < records.size(); ++i) if (!visit(i)) return false;
+    }
+    order.reserve(records.size());
+    while (pending.any()) {
+        auto best = records.size();
+        for (size_t i = 0; i < records.size(); ++i) {
+            if (!pending[i] || (needs[i] & pending).any()) continue;
+            if (best == records.size() || records[i].entry.priority < records[best].entry.priority ||
+                (records[i].entry.priority == records[best].entry.priority && records[i].id < records[best].id)) best = i;
+        }
+        if (best == records.size()) { order.clear(); return false; }
+        pending.reset(best);
+        order.push_back(best);
+    }
     return true;
 }
 }

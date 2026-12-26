@@ -86,6 +86,7 @@ inline std::wstring FindHost(Kind kind) {
 using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show);
 using Observe = void (*)(PCWSTR entry, DWORD error);
 using Allow = bool (*)(PCWSTR target);
+bool HasEntries(const std::wstring& folder);
 void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start, Observe observe, ULONGLONG deadline, Allow allow = nullptr);
 void Run(PCWSTR chatExecutable, Start start) noexcept;
 }

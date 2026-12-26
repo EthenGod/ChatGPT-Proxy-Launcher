@@ -80,6 +80,19 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(GetFileAttributesW(onboarding.startupLink.c_str()) == INVALID_FILE_ATTRIBUTES
             && GetFileAttributesW(onboarding.desktopLink.c_str()) == INVALID_FILE_ATTRIBUTES
             && GetFileAttributesW(onboarding.codexEnvFile.c_str()) == INVALID_FILE_ATTRIBUTES && startupCalls == 0);
+        {
+            auto v2 = ParseJson(ReadBytes(Join(ParentPath(argv[1]), L"docs\\examples\\companion-v2.json")));
+            REQUIRE(CopyFileW(argv[2], Join(root, L"Addon.exe").c_str(), TRUE));
+            auto registration = Command(L"companion-register", Json::Object());
+            registration.manifestPath = Join(root,L"addon.json");
+            Write(registration.manifestPath, WriteJson(v2));
+            REQUIRE(RunAutomation(registration, onboarding, payload, Disable).At(L"committed").Bool());
+            auto oldDiscovery = discovered;
+            oldDiscovery[L"capabilities"] = Json::Array();
+            Write(Join(onboarding.defaultDirectory, contract::DiscoveryFile), WriteJson(oldDiscovery), true);
+            registration.resultPath = Command(L"info",Json::Object()).resultPath;
+            REQUIRE(RunAutomation(registration, onboarding, payload, Disable).At(L"code").String()==L"launcher-v2-required");
+        }
         puts("PASS documented onboarding: not-deployed, read-only plan, minimal deploy, managed discovery and no startup/env changes");
         auto request = ParseJson("{\"schemaVersion\":1,\"settings\":{\"extraArguments\":[\"\",\"中文 a\",\"quote\\\"end\",\"& % !\"]}}");
         auto plan = Command(L"plan", request); auto result = RunAutomation(plan, p, payload, Disable);
