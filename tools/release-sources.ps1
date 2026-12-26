@@ -14,6 +14,7 @@ $files = @(
     'README.en.md'
     'README.ja.md'
     'README.md'
+    '.github/workflows/notify-release-index.yml'
     'release.cmd'
     'release.ps1'
     'setup.ps1'

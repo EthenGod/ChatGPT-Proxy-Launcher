@@ -334,6 +334,8 @@
     "ui.verify.issuer": "可信名单",
     "ui.programs.signedindex": "已核对官方目录签名。",
     "ui.verify.mirror": "官方签名目录（镜像）",
+    "ui.verify.origin": "允许连接 GitHub 核对最新状态",
+    "ui.verify.pending": "关闭后不连接 GitHub，镜像不能单独确认程序仍受信任。",
     "ui.verify.base": "镜像目录 HTTPS 地址",
     "ui.verify.official": "官方目录（GitHub）",
     "ui.verify.external": "其他签名目录",

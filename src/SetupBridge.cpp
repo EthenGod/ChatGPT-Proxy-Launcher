@@ -446,10 +446,11 @@ Json VerificationPreferences(const Json& request,bool isolated) {
                 const feed::Ticket ticket{settings,std::make_shared<std::atomic<bool>>(false),L"test"};
                 SourceTransport get(ticket);
                 official::Cache probe;
-                testingGitHub=settings.mode==L"github";
+                testingGitHub=settings.mode==L"github" || settings.later;
                 response[L"invalidated"]=Json(true);
                 officialCache.Clear();
-                const auto sample=official::Load(probe,directories,ticket,get,true);
+                auto sample=official::Load(probe,directories,ticket,get,true);
+                probe.Finish(sample,ticket,get);
                 response[L"issuedAt"]=Json::Number(sample.state.stamp.issued);
                 response[L"expiresAt"]=Json::Number(sample.state.stamp.expires);
                 if (sample.bundle.programs.empty()) response[L"status"]=Json(L"withdrawn");
@@ -511,6 +512,7 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
             verified=official::Load(officialCache,directories,ticket,get,fresh);
             auto& state=verified->state;
             const auto saveSigned=[&](const auto& program,const Json& history) {
+                officialCache.Confirm(*verified,ticket,rules.at(program),history,get);
                 directories.Current(ticket,{},[&] {
                     official::Observe(root,state,false);
                     feed::CheckVeto(program,rules.at(program));
@@ -534,10 +536,11 @@ Json VerifyDirectory(const setup::Paths& paths,const feed::Ticket& ticket,github
             directories.Current(ticket,{},revoke);
             for (auto& row:rows.array) proofs.array.push_back(std::move(row));
         }
+        if (verified) officialCache.Finish(*verified,ticket,get);
         directories.Current(ticket,{},[&] {
             if (verified) {
                 official::Observe(root,verified->state,false);
-                const auto left=(verified->state.stamp.expires-feed::Now()-1)*1000LL;
+                const auto left=verified->Remaining();
                 github::Check(left>0);
                 for (auto& row:proofs.array) if (row.Has(L"signedIndex"))
                     row[L"remainingMs"]=Json::Number((std::min)(left,row.At(L"remainingMs").Integer(1,github::DisplayMs)));

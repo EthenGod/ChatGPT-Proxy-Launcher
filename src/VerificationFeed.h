@@ -67,6 +67,7 @@ inline Settings Parse(const Json& j, const github::Rules& rules) {
     s.mode=j.At(L"mode").String(12);
     s.seconds=static_cast<DWORD>(j.At(L"seconds").Integer(3,30));
     if (s.mode==L"mirror") {
+        s.later=j.At(L"later").Bool();
         s.url=j.At(L"url").String(480);
         Endpoint(s.url+L"/status.json");
         Endpoint(s.url+L"/records.json");

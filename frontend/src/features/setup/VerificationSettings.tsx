@@ -63,6 +63,10 @@ export function VerificationSettings({ service, locked, t, onChanged }: Props) {
     </div>
     {mirror && <TextField label={t('ui.verify.base')} autoComplete="off" spellCheck={false} maxLength={480}
       dir="ltr" disabled={busy} value={options.url} onChange={e => change({ url: e.target.value.trim() })} />}
+    {mirror && <>
+      <Toggle label={t('ui.verify.origin')} checked={options.later} disabled={busy} onChange={later => change({ later })} />
+      {!options.later && <p className="program-advice">{t('ui.verify.pending')}</p>}
+    </>}
     {external && <>
       <div className="setting-row"><span>{t('ui.verify.program')}</span>
         <ChoiceMenu label={t('ui.verify.program')} disabled={busy || !ids.length} value={options.id}
@@ -89,7 +93,7 @@ export function VerificationSettings({ service, locked, t, onChanged }: Props) {
     <div className="program-settings-actions">
       <Button className="text-button" disabled={busy} onClick={() => change({ ...defaults, id: ids[0] ?? '' })}>{t('setup.action.reset')}</Button>
       <Button className="control-button" disabled={busy} onClick={() => void perform('clear')}>{t('ui.verify.clear')}</Button>
-      <Button className="control-button" disabled={busy || !valid} onClick={() => void perform('test')}>{t('ui.verify.test')}</Button>
+      <Button className="control-button" disabled={busy || !valid || (mirror && !options.later)} onClick={() => void perform('test')}>{t('ui.verify.test')}</Button>
       <Button className="control-button" disabled={busy || !valid || (external && !trusted)} onClick={() => void perform('save')}>{t('ui.verify.save')}</Button>
     </div>
     {(pending === 'test' || result) && <div role="status" className="program-advice">

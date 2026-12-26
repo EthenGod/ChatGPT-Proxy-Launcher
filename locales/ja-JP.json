@@ -334,6 +334,8 @@
     "ui.verify.issuer": "信頼するリスト",
     "ui.programs.signedindex": "公式リストの署名を確認しました。",
     "ui.verify.mirror": "公式署名リスト（ミラー）",
+    "ui.verify.origin": "GitHub に接続して最新の状態を確認する",
+    "ui.verify.pending": "オフの場合は GitHub に接続しません。ミラーだけでは現在の信頼状態を確認できません。",
     "ui.verify.base": "ミラーのディレクトリ URL（HTTPS）",
     "ui.verify.official": "公式リスト（GitHub）",
     "ui.verify.external": "別の署名付きリスト",

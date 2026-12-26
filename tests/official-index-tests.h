@@ -93,10 +93,10 @@ static int CheckBundle(const std::wstring& root,const std::wstring& isolated,con
     asset[L"digest"]=Json(L"sha256:"+std::wstring(64,L'a'));
     doc[L"release"][L"assets"].array.push_back(asset);
     const auto now=feed::Now();
-    auto header=Claim(L"launcher-status-v1");
+    auto header=Claim(L"launcher-status-v2");
     header[L"rootSha256"]=Json(pin.hash);
-    header[L"sequence"]=Json::Number(4); header[L"issuedAt"]=Json::Number(now-2);
-    header[L"expiresAt"]=Json::Number(now+600); header[L"denied"]=Json::Array();
+    header[L"sequence"]=Json::Number(4); header[L"issuedAt"]=Json::Number(now-180*86400LL);
+    header[L"denied"]=Json::Array();
     auto pack=Json::Object();
     pack[L"records"]=Json::Array();
     pack[L"records"].array.push_back(signing.Sign(doc));
@@ -105,7 +105,11 @@ static int CheckBundle(const std::wstring& root,const std::wstring& isolated,con
     const auto head=WriteJson(renewal.Sign(header));
     const auto status=official::ReadStatus(pin,head,now);
     const auto mark=official::NextMark(pin,status,Json{},now);
-    REQUIRE(rejected([&]{official::ReadStatus(pin,head,now+600);}));
+    REQUIRE(official::ReadStatus(pin,head,now+600).stamp.digest==status.stamp.digest);
+    auto legacy=header;
+    legacy[L"purpose"]=Json(L"launcher-status-v1"); legacy[L"expiresAt"]=Json::Number(now+30);
+    REQUIRE(rejected([&]{official::ReadStatus(pin,WriteJson(renewal.Sign(legacy)),now);}));
+    REQUIRE(rejected([&]{official::NextMark(pin,status,mark,now+600);}));
     REQUIRE(rejected([&]{official::ReadStatus(pin,WriteJson(signing.Sign(header)),now);}));
     REQUIRE(rejected([&]{official::NextMark(pin,status,mark,now-1);}));
     REQUIRE(rejected([&]{official::ReadBundle(pin,status,body+" ",rules,catalog,now);}));
@@ -152,33 +156,98 @@ static int CheckBundle(const std::wstring& root,const std::wstring& isolated,con
     feed::Ticket ticket{feed::Settings{},std::make_shared<std::atomic<bool>>(false),L"1"};
     Json high;
     const auto advance=[&](const auto& trust,const auto& s,bool){ high=official::NextMark(trust,s,high,feed::Now()); };
-    int calls=0;
-    const auto fetch=[&](bool records){ ++calls; Sleep(10); return records?body:head; };
+    std::atomic<int> calls=0,mirrors=0;
+    const std::wstring commit(40,L'1');
+    auto reference=automation::ParseJson(R"({"ref":"refs/heads/main","object":{"type":"commit"}})");
+    reference[L"object"][L"sha"]=Json(commit);
+    auto publicRelease=doc.At(L"release");
+    auto catalogRepo=automation::ParseJson(R"({"id":1506028113,"owner":{"id":168217836},"default_branch":"main",
+        "private":false,"disabled":false,"archived":false})");
+    catalogRepo[L"full_name"]=Json(official::CatalogName);
+    auto owner=catalogRepo;
+    owner[L"id"]=rule.At(L"repositoryId"); owner[L"owner"][L"id"]=rule.At(L"ownerId");
+    owner[L"full_name"]=rule.At(L"repository");
+    auto tag=reference;
+    tag[L"ref"]=Json(L"refs/tags/suite-v5");
+    tag[L"object"][L"sha"]=build.At(L"sourceCommit");
+    const auto base=L"/repos/"+rule.At(L"repository").String();
+    std::string signedHead=head,mirrorBody=body;
+    auto withdrawals=automation::ParseJson(R"({"schemaVersion":1,"denied":[]})");
+    bool limited=false;
+    const auto fetch=[&](const std::wstring& path,github::Format format)->std::string {
+        ++calls; Sleep(10);
+        if (limited) throw automation::Invalid("limited");
+        if (format==github::Format::Metadata) {
+            if (path==official::CatalogBase) return WriteJson(catalogRepo);
+            if (path==official::CatalogBase+L"/git/ref/heads/main") return WriteJson(reference);
+            if (path==base) return WriteJson(owner);
+            if (path==base+L"/releases/7") return WriteJson(publicRelease);
+            if (path==base+L"/git/ref/tags/suite-v5") return WriteJson(tag);
+        } else if (format==github::Format::Catalog) {
+            if (path==official::At(commit,L"release-root.json")) return WriteJson(source);
+            if (path==official::At(commit,L"release-index/status.json")) return signedHead;
+            if (path==official::At(commit,L"release-withdrawals.json")) return WriteJson(withdrawals);
+            if (path==official::At(commit,L"release-index/records.json")) return body;
+        }
+        throw std::runtime_error("unbound index request");
+    };
+    const auto mirror=[&]{++mirrors; return mirrorBody;};
+    const auto load=[&](bool fresh){return cache.Read(pin,ticket,rules,catalog,fetch,mirror,advance,fresh);};
     github::SourceChecks checks;
     checks.try_emplace(id,candidate);
     const auto never=[](const auto&,github::Format)->std::string { throw automation::Invalid("unexpected-network"); };
     for (int pass=0;pass<3;++pass) {
         calls=0;
         const auto start=std::chrono::steady_clock::now();
-        const auto verified=cache.Read(pin,ticket,rules,catalog,fetch,advance,pass==2);
-        const auto rows=VerifySources(root,isolated,catalog,rules,{},checks,never,[](const auto&,const auto&){},
+        auto verified=load(pass==2);
+        const auto confirm=[&](const auto&,const Json& history){cache.Confirm(verified,ticket,rule,history,fetch);};
+        const auto rows=VerifySources(root,isolated,catalog,rules,{},checks,never,confirm,
             nullptr,true,{},nullptr,nullptr,&verified);
+        cache.Confirm(verified,ticket,rule,verified.bundle.Find(id,version)->history,fetch);
+        cache.Finish(verified,ticket,fetch);
         REQUIRE(rows.array.size()==1 && rows.array[0].At(L"signedIndex").Bool() &&
-            rows.array[0].At(L"verificationKind").String()==L"source" && calls==(pass==0?2:pass==1?0:1));
-        printf("OFFICIAL %d calls=%d %.2f ms\n",pass,calls,
+            rows.array[0].At(L"verificationKind").String()==L"source" && calls==(pass==0?10:pass==1?0:6));
+        printf("OFFICIAL event %d calls=%d %.2f ms\n",pass,calls.load(),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }
-    REQUIRE(rejected([&]{cache.Read(pin,ticket,rules,catalog,[](bool){return std::string("{}");},advance,true);}));
-    calls=0;
-    cache.Read(pin,ticket,rules,catalog,fetch,advance,false);
-    REQUIRE(calls==1); // Fetch a new status. Only its exact bundle can be reused.
+    limited=true;
+    REQUIRE(rejected([&]{load(true);}) && rejected([&]{load(false);}));
+    limited=false;
+    catalogRepo[L"owner"][L"id"]=Json::Number(5);
+    REQUIRE(rejected([&]{load(true);}));
+    catalogRepo[L"owner"][L"id"]=Json::Number(168217836);
+    auto a=load(true);
+    publicRelease[L"prerelease"]=Json(true);
+    REQUIRE(rejected([&]{cache.Confirm(a,ticket,rule,a.bundle.Find(id,version)->history,fetch);}));
+    publicRelease[L"prerelease"]=Json(false);
+    reference[L"object"][L"sha"]=Json(std::wstring(40,L'2'));
+    REQUIRE(rejected([&]{cache.Finish(a,ticket,fetch);}));
+    reference[L"object"][L"sha"]=Json(commit);
     cache.Clear();
-    REQUIRE(rejected([&]{cache.Read(pin,ticket,rules,catalog,[&](bool b){ cache.Clear();return b?body:head; },advance,false);}));
+    ticket.settings.mode=L"mirror";
+    calls=0;
+    REQUIRE(rejected([&]{load(false);}) && calls==0 && mirrors==0);
+    ticket.settings.later=true;
+    mirrorBody="{}";
+    REQUIRE(rejected([&]{load(false);}) && mirrors==1);
+    mirrorBody=body;
+    auto stale=load(false);
+    withdrawals[L"denied"]=deny.At(L"denied");
+    REQUIRE(rejected([&]{load(true);}));
+    deny[L"sequence"]=Json::Number(5);
+    signedHead=WriteJson(renewal.Sign(deny));
+    auto withdrawn=load(true);
+    REQUIRE(!withdrawn.bundle.Find(id,version));
+    cache.Finish(withdrawn,ticket,fetch);
+    REQUIRE(rejected([&]{cache.Finish(stale,ticket,fetch);}));
+    cache.Clear();
+    signedHead=head;
+    withdrawals[L"denied"]=Json::Array();
+    REQUIRE(rejected([&]{load(false);}));
     *ticket.cancelled=true;
     calls=0;
-    REQUIRE(rejected([&]{cache.Read(pin,ticket,rules,catalog,fetch,advance,true);}));
-    REQUIRE(calls==0);
-    puts("PASS signed official index: role, scope, sidecar conflict, fixed collision, same build, withdrawal, race and expiry");
+    REQUIRE(rejected([&]{load(true);}) && calls==0);
+    puts("PASS event index: stable across months, authoritative head, offline, opt-out, mirror replay, fork and withdrawal");
     return 0;
 }
 }

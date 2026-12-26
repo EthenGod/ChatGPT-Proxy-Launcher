@@ -122,9 +122,9 @@ inline github::Names Denials(const Json& values) {
 }
 inline Status ReadStatus(const Root& root,const std::string& bytes,long long now) {
     const auto envelope=github::Document(bytes,12000);
-    const auto doc=Open(envelope,root.statusKeys,L"launcher-status-v1");
+    const auto doc=Open(envelope,root.statusKeys,L"launcher-status-v2");
     doc.Fields({L"purpose",L"catalog",L"catalogId",L"catalogOwnerId",L"rootSha256",L"sequence",
-                L"issuedAt",L"expiresAt",L"bundleSha256",L"denied"});
+                L"issuedAt",L"bundleSha256",L"denied"});
     Status result;
     result.denied=Denials(doc.At(L"denied"));
     result.signer=envelope.At(L"keyId").String();
@@ -135,8 +135,10 @@ inline Status ReadStatus(const Root& root,const std::string& bytes,long long now
     s.digest=Sha256(automation::Utf8(result.signer+L":"+envelope.At(L"document").String(24000)));
     Check(Hex(s.digest,64));
     s.sequence=Id(doc.At(L"sequence"));
-    s.issued=Id(doc.At(L"issuedAt")); s.expires=Id(doc.At(L"expiresAt"));
-    if (s.issued>now || s.expires<=now || s.expires-s.issued>900) throw automation::Invalid("stale-index");
+    s.issued=Id(doc.At(L"issuedAt"));
+    // The event may be years old. Only the authenticated observation has a short lifetime.
+    if (s.issued>now) throw automation::Invalid("stale-index");
+    s.expires=now+github::DisplayMs/1000;
     return result;
 }
 inline Json NextMark(const Root& root,const Status& status,const Json& prior,long long now) {

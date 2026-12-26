@@ -1251,7 +1251,7 @@ describe('settings prototype behavior', () => {
       expect(service.verifySources).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
   })
-  it('allows only the reviewed official mirror and sends no third-party key or background request', async () => {
+  it('requires explicit GitHub access for current official mirror status and never sends third-party keys', async () => {
     const service = new MockSetupService('normal', 0)
     const settings = vi.spyOn(service, 'verificationSettings').mockResolvedValue({ status: 'ok', programs: [], officialIndex: true })
     const { user } = mount(service, true)
@@ -1265,6 +1265,12 @@ describe('settings prototype behavior', () => {
     await user.click(save)
     await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
       mode: 'mirror', catalog: '', key: '', later: false, url: 'https://example.org/verified',
+    })))
+    expect(screen.getByText(/镜像不能单独/)).toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: /核对最新状态/ }))
+    await user.click(save)
+    await waitFor(() => expect(settings).toHaveBeenCalledWith('save', expect.objectContaining({
+      mode: 'mirror', later: true,
     })))
   })
   it('keeps catalogue trust separate from the mirror and requires key confirmation', async () => {
