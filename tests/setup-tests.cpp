@@ -902,6 +902,47 @@ static int IntegrationTests(PCWSTR rootArg, PCWSTR launcherArg, PCWSTR setupArg)
     const std::string appendedEnv = unrelatedEnv + "all_proxy=http://127.0.0.1:7897\nALL_PROXY=http://127.0.0.1:7897\n"
         "HTTP_PROXY=http://127.0.0.1:7897\nHTTPS_PROXY=http://127.0.0.1:7897\n";
     REQUIRE(std::string(envAfter.data.begin(), envAfter.data.end()) == appendedEnv);
+    {
+        const auto saved=automation::ReadBytes(paths.settingsLink);
+        Link alternate;
+        REQUIRE(ReadLink(paths.startupLink,alternate));
+        auto other=options;
+        other.port=L"65001";
+        REQUIRE(BuildArguments(other,alternate.arguments));
+        REQUIRE(WriteLink(paths.startupLink,alternate));
+        REQUIRE(Load(paths,state) && state.options.port==other.port);
+        REQUIRE(WriteAtomic(paths.codexEnvFile,{unrelatedEnv.begin(),unrelatedEnv.end()}));
+        bool refused=false;
+        try { RestoreSavedEnv(paths,"stale-link"); }
+        catch (const automation::IoError& e) { refused=e.code==ERROR_RETRY; }
+        REQUIRE(refused && automation::ReadBytes(paths.codexEnvFile)==unrelatedEnv);
+        REQUIRE(RestoreSavedEnv(paths,saved));
+        REQUIRE(automation::ReadBytes(paths.codexEnvFile)==appendedEnv);
+        REQUIRE(Apply(paths,options,payload,target));
+        puts("PASS repair uses the pinned saved proxy, ignores edited startup arguments and rejects stale links");
+    }
+    {
+        const auto file=Join(root,L"config.toml");
+        const auto owner=file+L".launcher-owner";
+        const std::string marker="# ChatGPT Launcher MCP v1 "+std::string(32,'1')+" "+std::string(64,'2')+" "+std::string(64,'3');
+        const auto managed=marker+"\n# fixture\n";
+        const std::vector<BYTE> enabled(managed.begin(),managed.end()),plain{'#','\n'};
+        REQUIRE(WriteAtomic(file,enabled,false) && WriteAtomic(owner,{marker.begin(),marker.end()},false));
+        automation::Handle lockOwner(CreateFileW(owner.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+        REQUIRE(lockOwner);
+        const auto refused=ReplaceCodexConfig(file,enabled,plain,L"",nullptr,true);
+        REQUIRE(!refused && refused.commit==CommitState::RolledBack);
+        REQUIRE(automation::ReadBytes(file)==managed && automation::ReadBytes(owner)==marker);
+        lockOwner.Reset();
+        REQUIRE(ReplaceCodexConfig(file,enabled,plain,L"",nullptr,true));
+        REQUIRE(automation::ReadBytes(owner)=="launcher-disabled");
+        const std::wstring key(32,L'0');
+        REQUIRE(WriteAtomic(file+L".launcher-"+key+L".bak",plain,false));
+        const auto conflict=ReplaceCodexConfig(file,plain,enabled,key,nullptr,true);
+        REQUIRE(!conflict && conflict.commit==CommitState::RolledBack);
+        REQUIRE(automation::ReadBytes(owner)=="launcher-disabled" && automation::ReadBytes(file)==Bytes(plain));
+        puts("PASS locked receipt and failed backup restore both the MCP document and its authorization");
+    }
     // An existing file with only one proxy key is updated in place; the other three
     // requested keys are appended without disturbing unrelated values or comments.
     const std::string partialEnv = "# keep\nOTHER=fixture-value\nHTTP_PROXY=http://old:1 # proxy comment\n";

@@ -706,9 +706,8 @@ extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t
         if (rebased) base.assign(rebased, rebased + rebasedLength);
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
             std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
-            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr);
+            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr, true);
         *commit = DescribeCommit(result.commit).code;
-        if (result) setup::RememberMcp(reinterpret_cast<const wchar_t*>(path),after,afterLength);
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }
     catch (...) { *commit = 3; return ERROR_GEN_FAILURE; }

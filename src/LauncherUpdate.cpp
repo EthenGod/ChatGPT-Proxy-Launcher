@@ -64,14 +64,13 @@ int Repair(ULONGLONG stamp) {
     if (!setup::GetPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
     const auto previous=ReadTime(L"Desktop");
     if (!previous || previous==stamp) return 0;
-    bool ok=false;
+    bool ok=true;
     try {
-        setup::Loaded old;
-        ok=setup::Load(paths,old) && old.hasSettings && old.validArguments && old.deployed;
-        if (ok && ReadTime(L"Environment")) {
+        if (ReadTime(L"Environment")) {
             const auto env=Read(L"Managed");
-            ok=env.At(L"hash").String()==setup::programs::Sha256(automation::ReadBytes(paths.settingsLink)) &&
-                setup::RestoreManagedEnv(paths,old.options);
+            const auto link=automation::ReadBytes(paths.settingsLink);
+            const auto& digest=env.At(L"hash").String(64);
+            ok=digest.size()==64 && digest==setup::programs::Sha256(link) && setup::RestoreSavedEnv(paths,link);
         }
     } catch (...) {ok=false;}
     try {ok=GetTickCount64()-start<1100 && RepairTools(paths) && ok;} catch (...) {ok=false;}

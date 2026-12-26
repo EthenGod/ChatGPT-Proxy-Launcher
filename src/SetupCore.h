@@ -73,14 +73,15 @@ Result ParseArguments(const std::wstring& arguments, Options& options);
 
 // Deployment owns file validation, commit and rollback (SetupCore.cpp).
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased);
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+    bool updateReceipt = false);
 Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,
     std::wstring& deployedTarget, bool isolated = false);
 Result RestoreManagedEnv(const Paths& paths,const Options& options);
 Result PublishManaged(const std::wstring& path,std::string_view bytes,const std::string* previous);
-void RememberMcp(const std::wstring& path,const BYTE* bytes,size_t length) noexcept;
+Result RestoreSavedEnv(const Paths& paths, std::string_view expectedLink);
 Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& directory,
     const std::wstring& from, bool isolated);
 Result Preflight(const Paths& paths, const Options& options, Payload payload);

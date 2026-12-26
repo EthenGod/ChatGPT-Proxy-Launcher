@@ -90,12 +90,13 @@ Result ReadExact(HANDLE handle, const std::wstring& path, BYTE* buffer, DWORD le
     if (count != length) return Fail(ERROR_READ_FAULT, l10n::Format("error.files.incomplete", {{"path", path}}));
     return {};
 }
-Result ReadFileBytes(const std::wstring& path, Snapshot& file, bool requirePlainFile = false) {
+Result ReadFileBytes(const std::wstring& path, Snapshot& file, bool requirePlainFile = false, DWORD limit = MAXDWORD) {
     file = {};
     Handle handle;
     DWORD length = 0;
     Result result = OpenSnapshot(path, handle, length, requirePlainFile);
     if (!result || handle.h == INVALID_HANDLE_VALUE) return result;
+    if (length > limit) return {ERROR_FILE_TOO_LARGE, {}};
     file.data.resize(length);
     result = ReadExact(handle.h, path, file.data.data(), length);
     if (result) file.exists = true;
@@ -459,7 +460,8 @@ std::wstring Join(const std::wstring& directory, const std::wstring& file) {
     return directory + (!directory.empty() && directory.back() == L'\\' ? L"" : L"\\") + file;
 }
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased) {
+    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+    bool updateReceipt) {
     if (path != Join(Parent(path), L"config.toml") || (rebased && backupId.empty()) || (!backupId.empty()
         && (backupId.size() != 32 || backupId.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)))
         return {ERROR_INVALID_PARAMETER, {}};
@@ -468,10 +470,42 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     std::vector<BYTE> name;
     const auto backup = path + L".launcher-" + backupId + L".bak";
     if (!backupId.empty() && !rebased) PrepareEnvRename(name, backup);
+    // Keep authorization in the same transaction as the user's edit. An offline
+    // repair uses the existing receipt and must never grant itself new fields.
+    Snapshot oldReceipt;
+    std::wstring receipt;
+    std::string_view header;
+    if (updateReceipt) {
+        constexpr std::string_view prefix="# ChatGPT Launcher MCP v1 ";
+        constexpr std::string_view disabled="launcher-disabled";
+        receipt=path+L".launcher-owner";
+        automation::CheckPlainPath(receipt);
+        const auto read=ReadFileBytes(receipt,oldReceipt,true,256);
+        if (!read) return read;
+        const auto prior=Bytes(oldReceipt.data);
+        if (oldReceipt.exists && prior!=disabled && prior.substr(0,prefix.size())!=prefix)
+            return {ERROR_INVALID_DATA,{}};
+        header=Bytes(replacement);
+        if (header.substr(0,3)=="\xef\xbb\xbf") header.remove_prefix(3);
+        header=header.substr(0,header.find_first_of("\r\n"));
+        if (header.substr(0,prefix.size())!=prefix) header=disabled;
+        if (header.size()>230) return {ERROR_INVALID_DATA,{}};
+        if (header==prior || (!oldReceipt.exists && header==disabled)) receipt.clear();
+    }
     EnvChange change;
     EnvChange newBackup;
     auto result = WriteEnv(path, original, replacement, change);
     if (result && !change.original) return {ERROR_INVALID_HANDLE, {}, {}, CommitState::Incomplete};
+    const Payload owner{reinterpret_cast<const BYTE*>(header.data()),header.size()};
+    bool published=false;
+    if (result && !receipt.empty()) {
+        try {
+            result=WriteAtomicBytes(receipt,owner.data,owner.size,oldReceipt.exists,
+                oldReceipt.exists?std::optional<std::string_view>(Bytes(oldReceipt.data)):std::nullopt);
+            published=static_cast<bool>(result);
+        } catch (const std::bad_alloc&) { result.code=ERROR_NOT_ENOUGH_MEMORY; }
+        catch (...) { result.code=ERROR_GEN_FAILURE; }
+    }
     if (result && rebased) {
         // The displaced file still contains the previous managed fields. Publish
         // the clean baseline with current-user access and never replace a backup.
@@ -490,6 +524,13 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     }
     if (!result && !change.backupPath.empty()) {
         auto undo = change.Undo(path, replacement);
+        if (published) {
+            auto restored=Restore(receipt,oldReceipt,true,&owner);
+            if (!restored) {
+                restored.commit=CommitState::Incomplete;
+                return restored;
+            }
+        }
         if (!undo) {
             undo.commit = CommitState::Incomplete;
             return undo;
@@ -504,26 +545,23 @@ Result PublishManaged(const std::wstring& path,std::string_view bytes,const std:
     return WriteAtomicBytes(path,reinterpret_cast<const BYTE*>(bytes.data()),bytes.size(),previous!=nullptr,
         previous?std::optional<std::string_view>(*previous):std::nullopt);
 }
-// Record only the ownership header beside the configuration it covers. An
-// explicit restore invalidates this receipt without touching the old backups.
-void RememberMcp(const std::wstring& path,const BYTE* bytes,size_t length) noexcept try {
-    if (!bytes && length) return;
-    const auto receipt=path+L".launcher-owner";
-    automation::CheckPlainPath(receipt);
-    Snapshot old;
-    if (!ReadFileBytes(receipt,old,true)) return;
-    constexpr std::string_view prefix="# ChatGPT Launcher MCP v1 ";
-    constexpr std::string_view disabled="launcher-disabled";
-    const auto before=Bytes(old.data);
-    if (old.exists && before!=disabled && before.substr(0,prefix.size())!=prefix) return;
-    std::string_view value(bytes?reinterpret_cast<const char*>(bytes):"",length);
-    if (value.substr(0,3)=="\xef\xbb\xbf") value.remove_prefix(3);
-    value=value.substr(0,value.find_first_of("\r\n"));
-    if (value.size()>230 || value.substr(0,prefix.size())!=prefix) value=disabled;
-    if (value==before || (!old.exists && value==disabled)) return;
-    WriteAtomicBytes(receipt,reinterpret_cast<const BYTE*>(value.data()),value.size(),old.exists,
-        old.exists?std::optional<std::string_view>(before):std::nullopt);
-} catch (...) {}
+// Only the pinned management shortcut owns the proxy value. Load() normally
+// prefers startup arguments, which may have been edited independently.
+Result RestoreSavedEnv(const Paths& paths, std::string_view expectedLink) {
+    automation::CheckPlainPath(paths.settingsLink);
+    automation::Handle pin(CreateFileW(paths.settingsLink.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+        OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if (!pin) return {GetLastError(),{}};
+    automation::CheckFileContents(pin.value,expectedLink);
+    Link managed;
+    const auto read=ReadLink(paths.settingsLink,managed);
+    if (!read) return read;
+    Options saved;
+    if (!Owned(managed) || !Same(Join(Parent(managed.target),LauncherName),managed.target) ||
+        !Exists(managed.target) || !ParseArguments(managed.arguments,saved) || !saved.proxy)
+        return {ERROR_INVALID_DATA,{}};
+    return RestoreManagedEnv(paths,saved);
+}
 Result RestoreManagedEnv(const Paths& paths,const Options& options) {
     if (!options.proxy || !options.codexEnv || paths.codexEnvFile.empty()) return {};
     automation::CheckPlainPath(paths.codexEnvFile);
