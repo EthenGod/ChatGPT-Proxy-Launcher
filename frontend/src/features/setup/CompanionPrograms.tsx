@@ -163,11 +163,13 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const focusSwitch = useRef<string | null>(null)
   // The native verifier admits one background request. Keep only the newest refresh waiting behind it.
   const checks = useRef<{ busy: boolean; next?: () => void }>({ busy: false })
+  // Keep the previous deadlines running while a replacement list is still being read.
+  const expiry = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(expiry.current), [])
   useEffect(() => {
     if (!active) return
     let current = true
     setPending(true)
-    let expiry: number | undefined
     const queue = checks.current
     async function checkSources(result: ProgramList) {
       if (!service.verifySources || !current) return
@@ -179,21 +181,26 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       const matches = await service.verifySources(candidates, fresh).catch(() => [])
       if (!current || !matches.length) return
       const byId = new Map(matches.map(match => [match.id, match]))
-      const entries = result.entries.map(row => {
-        const proof = byId.get(row.id)
-        return proof && proof.candidate === row.candidate ? { ...row, ...proof } : row
-      })
-      setList({ ...result, entries })
-      onRefresh(entries)
-      // A focus refresh cannot extend the original evidence lifetime. Never poll.
-      expiry = window.setTimeout(() => {
-        if (!current) return
-        setList(result)
-        onRefresh(result.entries)
-      }, Math.min(...matches.map(match => match.remainingMs)))
+      const received = performance.now()
+      // Mixed batches have different deadlines. Expire only the due rows, with one timer and no polling.
+      const publish = () => {
+        const elapsed = performance.now() - received
+        let next = Infinity
+        const entries = result.entries.map(row => {
+          const proof = byId.get(row.id)
+          if (!proof || proof.candidate !== row.candidate || proof.remainingMs <= elapsed) return row
+          next = Math.min(next, proof.remainingMs - elapsed)
+          return { ...row, ...proof }
+        })
+        setList({ ...result, entries })
+        onRefresh(entries)
+        if (Number.isFinite(next)) expiry.current = window.setTimeout(publish, Math.ceil(next))
+      }
+      publish()
     }
     void service.listPrograms().then(result => {
       if (!current) return
+      window.clearTimeout(expiry.current)
       if (results.current) previousLayout.current = captureListChange(results.current, result.entries, lastRevision.current !== revision)
       lastRevision.current = revision
       setList(result)
@@ -212,13 +219,13 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       else run()
     }).catch(cause => {
       if (!current) return
+      window.clearTimeout(expiry.current)
       setIssue(nativeIssue(cause))
       onRefresh([])
     }).finally(() => { if (current) setPending(false) })
     return () => {
       current = false
       queue.next = undefined
-      window.clearTimeout(expiry)
     }
   }, [service, active, revision, request, onRefresh])
   useEffect(() => {

@@ -1218,6 +1218,39 @@ describe('settings prototype behavior', () => {
     await dialog.findByText('程序信息已变更。请核对列表后重试。')
     expect(dialog.queryByRole('button', { name: '保存并重启此程序' })).toBeNull()
   })
+  it('expires mixed proofs independently while the next local list is pending', async () => {
+    let ready!: () => void
+    const checking = new Promise<void>(resolve => { ready = resolve })
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      verifySources: vi.fn(async (items: { id: string; candidate: string }[]) => {
+        await checking
+        return items.map(item => ({ ...item, verificationKind: 'source' as const,
+          verification: 'https://github.com/example/demo/releases/tag/v1.0.0',
+          sourceProof: 'a'.repeat(64), remainingMs: item.id === 'example.fast' ? 100 : 500 }))
+      }),
+    })
+    for (const name of ['fast', 'slow']) service.programs.push({ id: 'example.' + name, name, status: 'adapted',
+      path: name + '.exe', arguments: '', candidate: (name === 'fast' ? 'b' : 'c').repeat(64) })
+    mount(service, true)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledOnce())
+    const fast = screen.getByText('fast').closest('li')!
+    const slow = screen.getByText('slow').closest('li')!
+    const blocked = vi.spyOn(service, 'listPrograms').mockReturnValue(new Promise<ProgramList>(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await act(async () => { ready(); await checking })
+      expect(fast).toHaveTextContent('发布来源匹配')
+      expect(slow).toHaveTextContent('发布来源匹配')
+      fireEvent.focus(window)
+      expect(blocked).toHaveBeenCalledOnce()
+      await act(async () => { await vi.advanceTimersByTimeAsync(101) })
+      expect(fast).toHaveTextContent('已适配')
+      expect(slow).toHaveTextContent('发布来源匹配')
+      await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+      expect(slow).toHaveTextContent('已适配')
+      expect(service.verifySources).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
   it('requests new proof on explicit refresh even within the reuse period', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
       verifySources: vi.fn().mockResolvedValue([]),
