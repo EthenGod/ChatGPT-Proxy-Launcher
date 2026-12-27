@@ -299,7 +299,8 @@ std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
     return command;
 }
 // The directory watch is armed before creation. Only look after a change or
-// one final time on root exit. An unreadable handoff is not a missing reply.
+// at root exit. Before retrying an apparently silent exit, check again
+// after the Job drains. An unreadable handoff is not a missing reply.
 std::optional<ReadyReply> ReadReply(const std::wstring& path, const ReplyIdentity& identity, bool exited) {
     try {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -308,6 +309,8 @@ std::optional<ReadyReply> ReadReply(const std::wstring& path, const ReplyIdentit
             return {};
         }
         return ParseReadyReply(automation::ReadBytes(path, rules::ReplyBytes), identity);
+    } catch (const InvalidHandoff&) {
+        throw Invalid("tracking-unknown");
     } catch (const automation::IoError&) {
         if (exited) throw Invalid("tracking-unknown");
     } catch (const Invalid&) {
@@ -408,7 +411,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         }
         process.Reset(pi.hProcess);
     }
-    bool acknowledged = false, failed = false, retryable = false;
+    bool acknowledged = false, failed = false, missingReply = false;
     bool exited = false, taskSucceeded = false, triedMembers = false;
     std::wstring code;
     bool changed = false;
@@ -430,7 +433,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
                 DWORD exitCode = 0;
                 if (!GetExitCodeProcess(process.value, &exitCode)) return {L"tracking-unknown", L"exit-query-failed", false, false};
                 taskSucceeded = std::find(e.exitCodes.begin(), e.exitCodes.end(), exitCode) != e.exitCodes.end();
-                if (!taskSucceeded) { failed = true; retryable = true; code = L"exit-code-" + std::to_wstring(exitCode); }
+                if (!taskSucceeded) { failed = true; code = L"exit-code-" + std::to_wstring(exitCode); }
             }
         }
         if (e.signal && !acknowledged && !failed && (exited || changed)) {
@@ -450,7 +453,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
                     // no longer lead to a retry. Do not claim that the Job is empty.
                     cappedForRetry = cutoff < deadline;
                     deadline = std::min(deadline, cutoff);
-                    retryable = failed = true;
+                    failed = true;
                 } else {
                     if (reply->kind == ReplyKind::AlreadyRunning && !MatchInstance(*reply, run.security.user, existing))
                         return {L"tracking-unknown", L"process-query-failed"};
@@ -469,9 +472,12 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             // that it exited, even when the short-lived wrapper's Job is empty.
             if (readyWait != WAIT_TIMEOUT && readyWait != WAIT_OBJECT_0)
                 return {L"tracking-unknown", L"process-query-failed", false, false};
-            if (readyWait == WAIT_OBJECT_0) { failed = true; acknowledged = false; retryable = true; code = L"exited-after-ready"; }
+            if (readyWait == WAIT_OBJECT_0) { failed = true; acknowledged = false; code = L"exited-after-ready"; }
         }
-        if (e.signal && exited && !acknowledged && !failed) { failed = true; retryable = true; code = L"exited-before-ready"; }
+        if (e.signal && exited && !acknowledged && !failed) {
+            failed = missingReply = true;
+            code = L"exited-before-ready";
+        }
         // A confirmed external instance can outlive its wrapper's empty Job.
         const bool empty = exited && !acknowledged && (!job || EmptyJob(job.value));
         // Even the first exit-code or accounting query may return late.
@@ -480,7 +486,20 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             return {existing ? L"already-running" : L"ready", L""};
         if (now >= deadline) return timeout();
         if (taskSucceeded && empty) return {L"completed", L"", false, true};
-        if (failed && (!retryable || empty)) return {L"failed", std::move(code), retryable, empty};
+        if (failed && empty) {
+            if (missingReply && job && attempt < e.attempts && now < RetryCutoff(e, globalDeadline)) {
+                // A descendant may have published a handoff between the root's
+                // exit and the final Job count. Never infer readiness or repeat
+                // a launch from that ambiguous sequence.
+                const auto late = ReadReply(files.reply, identity, true);
+                if (GetTickCount64() >= deadline) return timeout();
+                if (late) {
+                    if (late->kind == ReplyKind::Failed) return {L"failed", late->errorCode};
+                    return {L"tracking-unknown", L"process-query-failed"};
+                }
+            }
+            return {L"failed", std::move(code), true, true};
+        }
         HANDLE waits[2]{}; DWORD count = 0;
         if (!exited) waits[count++] = process.value;
         if (watch.value != INVALID_HANDLE_VALUE) waits[count++] = watch.value;

@@ -22,7 +22,7 @@ enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting, L
 static Family familySample = Family::Actual;
 static unsigned accountingReads = 0;
 static ULONGLONG contextDelay = 0;
-enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory };
+enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory, AfterDrain };
 static Handoff handoff = Handoff::Normal;
 static bool measuringReady = false, rejectExistingWait = false;
 static BOOL WINAPI TestExitCode(HANDLE process, LPDWORD result) {
@@ -64,6 +64,8 @@ static void WINAPI TestSleep(DWORD ms) {
 }
 namespace chain {
 static ReadyReply TestReply(const std::string& bytes, const ReplyIdentity& identity) {
+    // Simulate a reply becoming readable only when the last descendant exits.
+    if (handoff == Handoff::AfterDrain && accountingReads < 2) throw automation::Invalid("incomplete-reply");
     auto reply = ParseReadyReply(bytes, identity);
     if (reply.kind == ReplyKind::AlreadyRunning) switch (handoff) {
         case Handoff::Late: contextDelay = 3050; break;
@@ -299,7 +301,7 @@ static int Fixture(int argc, wchar_t** argv) {
         }
         return GetFileAttributesW(Env(L"CGL_CONTEXT_FILE").c_str())==INVALID_FILE_ATTRIBUTES?34:0;
     }
-    if (mode == L"task" || mode == L"task-child") return 0;
+    if (mode == L"task" || mode == L"task-child" || (mode == L"silent-once" && attempt == 1)) return 0;
     if (mode == L"idle30") { Sleep(31000); return 0; }
     if (mode == L"timeout") { Sleep(1800); return 0; }
     if (mode == L"late") Sleep(1500);
@@ -316,6 +318,7 @@ static int Fixture(int argc, wchar_t** argv) {
     if (mode == L"already-running") {
         const DWORD pid = static_cast<DWORD>(config.At(L"existingPid").Integer(1, MAXDWORD)); Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
         if (!process) return 91; reply[L"status"] = Json(L"already-running"); reply[L"readyProcessId"] = Json::Number(pid); reply[L"readyProcessCreationTime"] = Json(Stamp(process.value));
+        if (config.Has(L"badStamp")) reply[L"readyProcessCreationTime"].text.pop_back();
     }
     const auto path = c.At(L"replyPath").String(); Write(path + L".tmp", reply);
     if (!MoveFileExW((path + L".tmp").c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return 92;
@@ -1120,6 +1123,17 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(Last(r).At(L"status").String() == L"failed" && Last(r).At(L"attempts").Integer(1, 3) == 2);
         Case existing(base, L"existing", self, L"already-running"); existing.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId()); existing.Save(); existing.Register(); r = existing.Run();
         REQUIRE(Last(r).At(L"status").String() == L"already-running");
+        Case malformed(base, L"malformed-instance", self, L"already-running", true, 2);
+        malformed.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
+        malformed.document[L"config"][L"badStamp"] = Json(true);
+        malformed.Save(); malformed.Register();
+        r = malformed.Run();
+        REQUIRE(Last(r).At(L"status").String() == L"tracking-unknown");
+        REQUIRE(GetFileAttributesW(Join(malformed.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        Case silent(base, L"silent-retry", self, L"silent-once", true, 2);
+        silent.Register();
+        r = silent.Run();
+        REQUIRE(Last(r).At(L"status").String() == L"ready" && Last(r).At(L"attempts").Integer(1, 3) == 2);
         Case unknownInstance(base, L"unknown-existing", self, L"already-running", true, 2);
         unknownInstance.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
         unknownInstance.Save(); unknownInstance.Register();
@@ -1130,12 +1144,16 @@ int wmain(int argc, wchar_t** argv) {
             Last(r).At(L"code").String() == L"process-query-failed" &&
             Last(r).At(L"attempts").Integer(1, 3) == 1);
         REQUIRE(GetFileAttributesW(Join(unknownInstance.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
-        for (auto test : {Handoff::Late, Handoff::Short, Handoff::Reused, Handoff::Busy, Handoff::OutOfMemory}) {
+        for (auto test : {Handoff::Late, Handoff::Short, Handoff::Reused, Handoff::Busy, Handoff::OutOfMemory, Handoff::AfterDrain}) {
             Case instance(base, (L"handoff-" + std::to_wstring(static_cast<int>(test))).c_str(), self, L"already-running", true, 2);
             instance.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
             instance.Save(); instance.Register();
             handoff = test;
+            accountingReads = 0;
+            if (test == Handoff::AfterDrain) familySample = Family::Drained;
             r = instance.Run();
+            if (test == Handoff::AfterDrain) REQUIRE(accountingReads == 2);
+            familySample = Family::Actual;
             handoff = Handoff::Normal;
             contextDelay = 0;
             const auto& result = Last(r);
@@ -1147,7 +1165,7 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(result.At(L"status").String() == L"timeout-running" && result.At(L"code").String() == L"ready-timeout");
             else REQUIRE(result.At(L"status").String() == L"tracking-unknown");
         }
-        printf("PASS Job drain, stale/late instance, read failure and memory pressure do not authorize a retry\n");
+        puts("PASS Job drain, stale/late or malformed handoff, read failure and memory pressure do not authorize a retry");
         Case task(base, L"task", self, L"task", true); task.Register(); r = task.Run(); REQUIRE(Last(r).At(L"status").String() == L"completed");
         Case noTracking(base, L"tracking-unavailable", self, L"task", true, 3); noTracking.Register();
         rejectJob = true; r = noTracking.Run(); rejectJob = false;

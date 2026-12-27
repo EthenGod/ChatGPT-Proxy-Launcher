@@ -5,6 +5,11 @@
 
 namespace chain {
 enum class ReplyKind { Ready, Failed, AlreadyRunning };
+// Only raised after the reply identities match. An existing instance may
+// outlive both the wrapper and its Job, so this is not a missing reply.
+struct InvalidHandoff final : automation::Invalid {
+    InvalidHandoff() : Invalid("invalid-ready-process") {}
+};
 // The command owns all three strings until reply validation finishes.
 struct ReplyIdentity { std::wstring_view runId, attemptId, token; };
 struct ReadyReply {
