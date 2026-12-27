@@ -92,7 +92,7 @@ using ManifestSnapshots = std::map<std::wstring, ManifestSnapshot, std::less<>>;
 enum class RegistrationJson { Keep, Discard };
 bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
     RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
-std::wstring Join(const std::wstring& directory, const std::wstring& leaf);
+std::wstring Join(std::wstring_view directory, std::wstring_view leaf);
 bool ValidId(const std::wstring& id);
 int CompareVersion(const std::wstring& left, const std::wstring& right);
 Entry ReadManifest(const std::wstring& file, const Json& overrides = Json::Object(), ManifestPathFilter canRead = nullptr, ManifestSnapshot* snapshot = nullptr);
