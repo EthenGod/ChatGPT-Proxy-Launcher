@@ -67,13 +67,15 @@ export interface ProgramResult { upgraded?: boolean; revision: string; state: 'p
 export interface UpdateInfo {
   status: 'ok' | 'failed' | 'limit' | 'available' | 'important'
   tag?: string; preview: boolean; command?: string
-  repairFailed?: boolean
+}
+export interface LocalUpdateResult {
+  version: string; pendingUpdate?: boolean; checkerFailed?: boolean
 }
 interface SetupActions {
   checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>
   openRelease?(tag: string): Promise<void>
   retryUpdate?(): Promise<unknown>
-  updateInstalled?(directory: string, from: string): Promise<{ version: string; pendingUpdate?: boolean }>
+  updateInstalled?(directory: string, from: string): Promise<LocalUpdateResult>
   readProgramSettings?(id: string, revision: string): Promise<ProgramForm | undefined>
   writeProgramSettings?(id: string, revision: string, manifest: string, values: ProgramForm['values'], restart: boolean): Promise<ProgramResult>
   chooseSettingFile?(): Promise<string | undefined>

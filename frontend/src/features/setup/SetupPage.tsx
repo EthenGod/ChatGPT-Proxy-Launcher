@@ -432,7 +432,8 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       setNotice(previous => previous?.message === 'ui.update.changed' || previous?.message === 'ui.update.localfailed' ? null : previous)
       setSnapshot(current => current && { ...current, deployed: true, deployedVersion: updated.version, versionOrder: 0, pendingUpdate: updated.pendingUpdate })
       setProgramRevision(value => value + 1)
-      notify('ui.update.local', { version: updated.version })
+      if (updated.checkerFailed && !updated.pendingUpdate) notify('ui.update.pending', {}, '', 'error')
+      else notify('ui.update.local', { version: updated.version })
     } catch (cause) {
       if (alive.current) reportFailure(nativeIssue(cause).nativeError === 1237 ? 'ui.update.changed' : 'ui.update.localfailed', cause)
     } finally { finishOperation() }
@@ -468,7 +469,8 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           const committed = saved.options ?? submitted
           setOptions(committed)
           setSnapshot(current => current && { ...current, mcp: mcpChange ? { ...mcpChange, revision: '' } : current.mcp, options: committed, deployed: true, hasSettings: true,
-            validArguments: true, notice: '', deployedVersion: '', versionOrder: undefined })
+            validArguments: true, notice: '', deployedVersion: '', versionOrder: undefined,
+            pendingUpdate: false, repairFailed: false })
           reportFailure('ui.save.refreshfailed', cause)
         }
         if (saved.tasks.length || saved.warnings?.length) {

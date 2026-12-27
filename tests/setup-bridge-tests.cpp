@@ -66,6 +66,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(snapshot.At(L"options").At(L"extra").String() == options.extra);
         REQUIRE(snapshot.At(L"options").At(L"protocol").String() == L"socks5");
         REQUIRE(!snapshot.At(L"deployedVersion").String().empty());
+        REQUIRE(!snapshot.At(L"repairFailed").Bool());
         setup_bridge_free(&buffer);
         REQUIRE(GetFileAttributesW(paths.startupLink.c_str()) == INVALID_FILE_ATTRIBUTES);
         REQUIRE(GetFileAttributesW(paths.desktopLink.c_str()) == INVALID_FILE_ATTRIBUTES);

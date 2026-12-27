@@ -305,6 +305,7 @@ int wmain(int argc, wchar_t** argv) {
             local[L"from"]=Json(L"" APP_RELEASE_VERSION);
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)==0 && commit==1);
             REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
+            REQUIRE(!reply.At(L"pendingUpdate").Bool() && !reply.At(L"checkerFailed").Bool());
             local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
             REQUIRE(automation::ReadBytes(paths.settingsLink)==link && automation::ReadBytes(paths.codexEnvFile)==env);

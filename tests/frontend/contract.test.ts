@@ -21,6 +21,7 @@ describe('native snapshot contract', () => {
     expect(() => parseSnapshot({ ...fixture, versionOrder: '-1' })).toThrow()
     expect(() => parseSnapshot({ ...fixture, versionOrder: 2 })).toThrow()
     expect(() => parseSnapshot({ ...fixture, pendingUpdate: 'false' })).toThrow()
+    expect(() => parseSnapshot({ ...fixture, repairFailed: 1 })).toThrow()
     expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, codexEnv: undefined } })).toThrow()
     expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, cloudCodex: 'false' } })).toThrow()
     expect(() => parseSnapshot({ ...fixture, options: { ...fixture.options, fallback: 'invalid' } })).toThrow()

@@ -124,6 +124,6 @@ export function SetupUpdates({ service, snapshot, t, locked, operation, install,
         {operation === 'retry' && <LoaderCircle size={14} className="spinner" />}{t('ui.update.retry')}
       </Button>}
     </div>}
-    {result?.repairFailed && <p className="program-advice">{t('ui.update.repairfailed')}</p>}
+    {snapshot.repairFailed && <p className="program-advice">{t('ui.update.repairfailed')}</p>}
   </Collapsible.Root>
 }

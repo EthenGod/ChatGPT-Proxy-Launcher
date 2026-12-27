@@ -30,6 +30,7 @@ export interface SetupSnapshot {
   deployedVersion: string
   versionOrder?: -1 | 0 | 1
   pendingUpdate?: boolean
+  repairFailed?: boolean
   deployed: boolean
   hasSettings: boolean
   validArguments: boolean
@@ -62,7 +63,9 @@ export function parseSnapshot(value: unknown): SetupSnapshot {
   const state = nativeRecord(value)
   if (state.chatRoute !== undefined && typeof state.chatRoute !== 'boolean') throw new Error('Invalid ChatRoute state')
   if (state.versionOrder !== undefined && ![-1, 0, 1].some(order => state.versionOrder === order)) throw new Error('Invalid version order')
-  if (state.pendingUpdate !== undefined && typeof state.pendingUpdate !== 'boolean') throw new Error('Invalid update state')
+  for (const flag of ['pendingUpdate', 'repairFailed']) {
+    if (state[flag] !== undefined && typeof state[flag] !== 'boolean') throw new Error('Invalid update state')
+  }
   if (state.mcp !== undefined) {
     const mcp = nativeRecord(state.mcp)
     if (typeof mcp.local !== 'boolean' || typeof mcp.meetings !== 'boolean' || typeof mcp.revision !== 'string') {
