@@ -12,19 +12,26 @@
 
 static unsigned moves = 0, copies = 0, notifications = 0, checks = 0;
 static bool failMove = false, failCopy = false;
-static unsigned folderCalls = 0, networkProbes = 0;
-static bool driveRoot = false;
+static unsigned folderCalls = 0, networkProbes = 0, driveChecks = 0, attributeChecks = 0;
+static PCWSTR folderPath = L"\\\\invalid.example\\redirected-programs";
+static wchar_t mappedDrive = 0;
+static UINT mappedType = DRIVE_REMOTE;
 static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR* out) {
     ++folderCalls;
-    const wchar_t path[] = L"\\\\invalid.example\\redirected-programs";
-    *out = static_cast<PWSTR>(CoTaskMemAlloc(sizeof(path)));
+    const size_t size = (wcslen(folderPath) + 1) * sizeof(wchar_t);
+    *out = static_cast<PWSTR>(CoTaskMemAlloc(size));
     if (!*out) return E_OUTOFMEMORY;
-    if (driveRoot) CopyMemory(*out, L"C:\\", sizeof(L"C:\\"));
-    else CopyMemory(*out, path, sizeof(path));
+    CopyMemory(*out, folderPath, size);
     return S_OK;
 }
+static UINT WINAPI TestDriveType(PCWSTR root) {
+    ++driveChecks;
+    if (!root || !*root || wcscmp(root + 1, L":\\")) return DRIVE_UNKNOWN;
+    return *root == mappedDrive ? mappedType : DRIVE_FIXED;
+}
 static DWORD WINAPI TestAttributes(PCWSTR path) {
-    if (wcsncmp(path, L"\\\\", 2) == 0) {
+    ++attributeChecks;
+    if (wcsncmp(path, L"\\\\", 2) == 0 || (mappedDrive && *path == mappedDrive)) {
         ++networkProbes; SetLastError(ERROR_BAD_NETPATH); return INVALID_FILE_ATTRIBUTES;
     }
     return GetFileAttributesW(path);
@@ -44,12 +51,14 @@ static void WINAPI TestNotify(LONG, UINT, LPCVOID, LPCVOID) { ++notifications; }
 #define CopyFileW TestCopy
 #define SHChangeNotify TestNotify
 #define SHGetKnownFolderPath TestFolder
+#define GetDriveTypeW TestDriveType
 #define GetFileAttributesW TestAttributes
 #include "../src/TaskbarShortcut.cpp"
 #undef MoveFileExW
 #undef CopyFileW
 #undef SHChangeNotify
 #undef SHGetKnownFolderPath
+#undef GetDriveTypeW
 #undef GetFileAttributesW
 
 #define REQUIRE(condition) do { ++checks; if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); return 20; } } while (0)
@@ -185,10 +194,21 @@ int wmain(int argc, wchar_t** argv) {
     RepairTaskbarShortcut(Current);
     REQUIRE(folderCalls == 1 && networkProbes == 0);
     REQUIRE(InFolder(FOLDERID_LocalAppData, L"\\backup").empty());
-    driveRoot = true;
+    folderPath = L"C:\\";
     REQUIRE(InFolder(FOLDERID_Programs, L"\\item").empty());
     REQUIRE(InFolder(FOLDERID_LocalAppData, L"\\backup") == L"C:\\\\backup");
-    driveRoot = false;
+    LocalDrives drives;
+    REQUIRE(drives.Accept(L"C:\\item") && drives.Accept(L"c:\\other") && driveChecks == 1);
+    mappedDrive = argv[1][0] == L'z' || argv[1][0] == L'Z' ? L'Y' : L'Z';
+    const std::wstring redirected = std::wstring(1, mappedDrive) + L":\\redirected-programs";
+    folderPath = redirected.c_str();
+    for (UINT type : {DRIVE_REMOTE, DRIVE_NO_ROOT_DIR, DRIVE_UNKNOWN}) {
+        mappedType = type;
+        driveChecks = attributeChecks = 0;
+        RepairTaskbarShortcut(Current);
+        REQUIRE(driveChecks == 1 && attributeChecks == 0 && networkProbes == 0);
+    }
+    mappedType = DRIVE_REMOTE;
     {
         std::wstring field = L"preserve", oversized(Capacity, L'x');
         REQUIRE(FAILED(StoreField(field, oversized.c_str())) && field == L"preserve");
@@ -219,10 +239,17 @@ int wmain(int argc, wchar_t** argv) {
     for (PCWSTR id : { L"other.app", static_cast<PCWSTR>(nullptr) }) {
         REQUIRE(SUCCEEDED(Make(path, Old, args, id)));
         const auto before = Bytes(path);
+        driveChecks = attributeChecks = 0;
         REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE && Bytes(path) == before);
+        REQUIRE(driveChecks == 1 && attributeChecks == 1);
     }
     REQUIRE(SUCCEEDED(Make(path, Old, args)));
     const auto original = Bytes(path); REQUIRE(!original.empty());
+    driveChecks = 0;
+    REQUIRE(RepairLink(path, launcher, Current, [&] { return redirected + L"\\backup.lnk"; }) == S_FALSE);
+    REQUIRE(driveChecks == 2 && networkProbes == 0 && Bytes(path) == original && !moves && !copies);
+    REQUIRE(RepairFixture(path, backup, redirected + L"\\launcher.exe", Current) == S_FALSE);
+    REQUIRE(networkProbes == 0 && !backupQueries);
     failCopy = true;
     REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)) && Bytes(path) == original);
     failCopy = false; failMove = true;
@@ -235,9 +262,10 @@ int wmain(int argc, wchar_t** argv) {
     const auto stable = Bytes(path); const unsigned moved = moves, copied = copies;
     const std::wstring application(Current);
     {
+        driveChecks = attributeChecks = 0;
         memory_fault::Scope fail(0);
         REQUIRE(RepairFixture(path, backup, launcher, application) == S_FALSE);
-        REQUIRE(memory_fault::calls == 0);
+        REQUIRE(memory_fault::calls == 0 && driveChecks == 1 && attributeChecks == 1);
     }
     WIN32_FILE_ATTRIBUTE_DATA beforeTime{}, afterTime{};
     REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &beforeTime));
@@ -276,6 +304,7 @@ int wmain(int argc, wchar_t** argv) {
         lock.h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         REQUIRE(lock.h != INVALID_HANDLE_VALUE);
         REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)));
+        REQUIRE(RepairFixture(path, backup, root + L"\\missing.exe", Current) == S_FALSE);
     }
     REQUIRE(Bytes(path) == lockedBytes);
     const std::wstring blocked = root + L"\\backup-directory.lnk";
@@ -288,6 +317,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring corrupt = root + L"\\corrupt.lnk";
     REQUIRE(CopyFileW(launcher.c_str(), corrupt.c_str(), TRUE));
     const auto corruptBytes = Bytes(corrupt);
+    REQUIRE(RepairFixture(corrupt, backup, root + L"\\missing.exe", Current) == S_FALSE);
     REQUIRE(FAILED(RepairFixture(corrupt, backup, launcher, Current)) && Bytes(corrupt) == corruptBytes);
     REQUIRE(FAILED(RepairFixture(path, corrupt, launcher, Current)) && Bytes(path) == lockedBytes);
     REQUIRE(Bytes(corrupt) == corruptBytes);

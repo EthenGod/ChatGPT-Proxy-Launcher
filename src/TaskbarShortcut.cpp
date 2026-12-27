@@ -43,6 +43,22 @@ bool LocalPath(std::wstring_view path) {
     return path.size() > 3 && ((path[0] >= L'A' && path[0] <= L'Z')
         || (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' && path[2] == L'\\';
 }
+// A drive letter can point at a share. Check each letter once per repair,
+// before probing the shortcut, the launcher or a backup on that drive.
+struct LocalDrives {
+    unsigned verified = 0;
+    bool Accept(std::wstring_view path) {
+        if (!LocalPath(path)) return false;
+        const unsigned bit = 1u << (path[0] - (path[0] >= L'a' ? L'a' : L'A'));
+        if (verified & bit) return true;
+        const wchar_t root[] = {path[0], L':', L'\\', 0};
+        const auto type = GetDriveTypeW(root);
+        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK && type != DRIVE_CDROM)
+            return false;
+        verified |= bit;
+        return true;
+    }
+};
 bool PlainFile(const std::wstring& path) {
     DWORD a = GetFileAttributesW(path.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
@@ -140,23 +156,25 @@ HRESULT LastErrorHr() { return HRESULT_FROM_WIN32(GetLastError()); }
 template<class GetBackupPath>
 HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     std::wstring_view application, GetBackupPath getBackupPath) {
-    if (!LocalPath(path) || !LocalPath(launcher)
-        || path.size() >= MAX_PATH
-        || launcher.size() >= MAX_PATH || Same(launcher, application)
-        || !PlainFile(path) || !PlainFile(launcher)) return S_FALSE;
+    LocalDrives drives;
+    if (path.size() >= MAX_PATH || launcher.size() >= MAX_PATH || Same(launcher, application)
+        || !drives.Accept(path) || !PlainFile(path) || !drives.Accept(launcher)) return S_FALSE;
+    // The stable and wrong-ID paths do not need to stat the launcher. Preserve
+    // the skip result for a missing or unsuitable launcher even on load errors.
+    const auto loadFailure = [&](HRESULT error) { return PlainFile(launcher) ? error : S_FALSE; };
     // Hold a read lock while loading, checking and preparing the replacement.
     Handle original;
     original.h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (original.h == INVALID_HANDLE_VALUE) return LastErrorHr();
+    if (original.h == INVALID_HANDLE_VALUE) return loadFailure(LastErrorHr());
     Apartment apartment;
-    if (FAILED(apartment.hr)) return apartment.hr;
+    if (FAILED(apartment.hr)) return loadFailure(apartment.hr);
     ComPtr<IShellLinkW> link;
     ComPtr<IPersistFile> persist;
     HRESULT hr = Load(path, link, persist);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) return loadFailure(hr);
     if (!CorrectId(link.Get())) return S_FALSE;
-    if (StableLocation(link.Get(), launcher)) return S_FALSE;
+    if (StableLocation(link.Get(), launcher) || !PlainFile(launcher)) return S_FALSE;
     Values before;
     // One scratch buffer serves the original, the staged link and any existing backup.
     std::vector<wchar_t> text(Capacity);
@@ -164,7 +182,7 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     if (!Same(before.target, launcher) && !PackageTarget(before.target, application)) return S_FALSE;
     if (Stable(before, launcher)) return S_FALSE;
     const auto backup = getBackupPath();
-    if (!LocalPath(backup) || backup.size() >= MAX_PATH) return S_FALSE;
+    if (backup.size() >= MAX_PATH || !drives.Accept(backup)) return S_FALSE;
     if (FAILED(hr = ReadArguments(link.Get(), before, text.data()))) return hr;
     if (FAILED(hr = link->SetPath(launcher.c_str()))
         || FAILED(hr = link->SetIconLocation(launcher.c_str(), 0))

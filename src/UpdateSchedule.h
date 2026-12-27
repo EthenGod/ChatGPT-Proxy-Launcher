@@ -110,17 +110,36 @@ inline bool RepairAllowed() {
     return GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) &&
         n==sizeof(elevation) && !elevation.TokenIsElevated;
 }
-inline void StartRepair(const std::wstring& root,ULONGLONG stamp) {
-    automation::Handle pin;
-    if (!Pinned(root,pin)) return;
-    const auto image=Image(root);
-    auto cmd=automation::Quote(image)+L" --repair "+std::to_wstring(stamp);
-    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
-        Directory(root).c_str(),&si,&pi)) return;
-    automation::Handle process(pi.hProcess),thread(pi.hThread);
-    WaitForSingleObject(process.value,1500);
-}
+// The child repairs only owned user settings. The launcher can do its
+// independent taskbar check while the child starts, without a second thread.
+struct PendingRepair {
+    automation::Handle pin, process;
+    ULONGLONG started = 0;
+    static constexpr DWORD Budget = 1500;
+    void Start(const std::wstring& root, ULONGLONG stamp) {
+        if (!Pinned(root, pin)) return;
+        const auto image = Image(root);
+        std::wstring command;
+        command.reserve(image.size() + 32);
+        automation::AppendQuoted(command, image);
+        command.append(L" --repair ").append(std::to_wstring(stamp));
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, Directory(root).c_str(), &si, &pi)) return;
+        automation::Handle thread(pi.hThread);
+        process.Reset(pi.hProcess);
+        started = GetTickCount64();
+    }
+    template<class CheckShortcut, class Clock, class Wait>
+    void Finish(CheckShortcut check, Clock now, Wait wait) const noexcept {
+        check();
+        if (!process) return;
+        const auto elapsed = now() - started;
+        if (elapsed < Budget) wait(process.value, static_cast<DWORD>(Budget - elapsed));
+    }
+};
 // The launcher never opens TOML or .env. A changed desktop image is the only
 // automatic trigger, and offline repairs have a separate five-minute backoff.
 template<class GetRoot,class ReadClock,class Allowed,class Start>
@@ -133,8 +152,11 @@ void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp,ReadClock readClock,Allowed al
     const auto& root=getRoot();
     if (!root.empty()) start(root,stamp);
 } catch (...) { /* Repair failure never blocks a normal launch. */ }
-template<class GetRoot>
-inline void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp) noexcept {
-    BeforeLaunch(getRoot,stamp,ReadTime,RepairAllowed,StartRepair);
+template<class GetRoot, class CheckShortcut>
+inline void BeforeLaunch(GetRoot getRoot, ULONGLONG stamp, CheckShortcut check) noexcept {
+    PendingRepair repair;
+    BeforeLaunch(getRoot, stamp, ReadTime, RepairAllowed,
+        [&](const std::wstring& root, ULONGLONG value) { repair.Start(root, value); });
+    repair.Finish(check, GetTickCount64, WaitForSingleObject);
 }
 }

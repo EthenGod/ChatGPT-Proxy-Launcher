@@ -53,7 +53,7 @@ int Repair(ULONGLONG stamp) {
     const auto start=GetTickCount64();
     setup::Paths paths;
     automation::UserLock lock;
-    if (!setup::GetPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
+    if (!setup::GetRepairPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
     const auto previous=ReadTime(L"Desktop");
     if (!previous || previous==stamp) return 0;
     bool ok=true;
@@ -95,16 +95,22 @@ int CheckInstalled() {
     Require(Env(L"CGL_ENTRY_ID")==CheckerId && Env(L"CGL_CHAIN_PROTOCOL")==L"1");
     automation::UserLock instance;
     if (instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0)) return 0;
-    const auto file=PathVariable(L"CGL_CONTEXT_FILE");
-    Require(!file.empty() && companions::LocalPath(file.c_str()));
-    const auto payload=automation::ParseJson(automation::ReadBytes(file));
-    Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
-        payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
-    const auto schedule=ParseSchedule(payload.At(L"input").At(L"config"));
-    const auto now=Now();
-    if (!Scheduled(schedule,now,ReadTime)) return 0;
-    const auto version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
-    Require(!version.empty());
+    // Keep just the validated schedule and version while waiting for the network.
+    Schedule schedule{};
+    ULONGLONG now=0;
+    std::wstring version;
+    {
+        const auto file=PathVariable(L"CGL_CONTEXT_FILE");
+        Require(!file.empty() && companions::LocalPath(file.c_str()));
+        const auto payload=automation::ParseJson(automation::ReadBytes(file));
+        Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
+            payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
+        schedule=ParseSchedule(payload.At(L"input").At(L"config"));
+        now=Now();
+        if (!Scheduled(schedule,now,ReadTime)) return 0;
+        version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
+        Require(!version.empty());
+    }
     try {
         const auto until=RateUntil();
         if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
@@ -136,7 +142,7 @@ int CheckInstalled() {
 int wmain(int argc,wchar_t** argv) try {
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)) return 2;
     TOKEN_ELEVATION e{}; DWORD n=0;
-    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&e,sizeof(e),&n) || e.TokenIsElevated) return 2;
+    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&e,sizeof(e),&n) || n!=sizeof(e) || e.TokenIsElevated) return 2;
     if (argc==3 && !wcscmp(argv[1],L"--repair")) {
         const auto stamp=std::stoull(argv[2]);
         if (stamp<2 || std::to_wstring(stamp)!=argv[2]) return 2;

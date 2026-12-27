@@ -582,14 +582,31 @@ Result RestoreManagedEnv(const Paths& paths,const Options& options) {
     }
     return result;
 }
-Result GetPaths(Paths& paths) {
-    PWSTR local = nullptr, startup = nullptr;
-    HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+static Result ResolveSettingsPaths(Paths& paths) {
+    PWSTR local = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
     native::TaskPtr<wchar_t> ownedLocal(local);
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.paths.localappdata"));
     paths.defaultDirectory = Join(local, companions::Root);
     paths.settingsLink = Join(paths.defaultDirectory, automation::contract::SettingsLink);
-    hr = SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr, &startup);
+    return {};
+}
+static void ResolveCodexEnv(Paths& paths) {
+    PWSTR profile = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
+    native::TaskPtr<wchar_t> ownedProfile(profile);
+    paths.codexEnvFile = SUCCEEDED(hr) ? Join(Join(profile, L".codex"), L".env") : L"";
+}
+Result GetRepairPaths(Paths& paths) {
+    paths = {};
+    auto result = ResolveSettingsPaths(paths);
+    if (result) ResolveCodexEnv(paths);
+    return result;
+}
+Result GetPaths(Paths& paths) {
+    if (auto result = ResolveSettingsPaths(paths); !result) return result;
+    PWSTR startup = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr, &startup);
     native::TaskPtr<wchar_t> ownedStartup(startup);
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.paths.startup"));
     paths.startupLink = Join(startup, LinkName);
@@ -600,10 +617,7 @@ Result GetPaths(Paths& paths) {
     // The optional desktop entry must not prevent deployment when the desktop is unavailable.
     paths.desktopLink = SUCCEEDED(hr) ? Join(desktop, LinkName) : L"";
     paths.legacyDesktopLink = SUCCEEDED(hr) ? Join(desktop, LegacyLinkName) : L"";
-    PWSTR profile = nullptr;
-    hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
-    native::TaskPtr<wchar_t> ownedProfile(profile);
-    paths.codexEnvFile = SUCCEEDED(hr) ? Join(Join(profile, L".codex"), L".env") : L"";
+    ResolveCodexEnv(paths);
     return {};
 }
 Result EnsureCompanionFolder(const Paths& paths, std::wstring& folder) {

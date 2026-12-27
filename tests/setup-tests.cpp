@@ -159,6 +159,26 @@ static BOOL WINAPI TestGetInfo(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, LPVO
     }
     return ok;
 }
+namespace folder_fixture {
+enum : unsigned { Local = 1, Profile = 2, Startup = 4, Desktop = 8 };
+static unsigned requested = 0, denied = 0;
+static HRESULT WINAPI Lookup(REFKNOWNFOLDERID id, DWORD flags, HANDLE user, PWSTR* path) {
+    *path = nullptr;
+    if (flags || user) return E_INVALIDARG;
+    const unsigned bit = id == FOLDERID_LocalAppData ? Local : id == FOLDERID_Profile ? Profile :
+        id == FOLDERID_Startup ? Startup : id == FOLDERID_Desktop ? Desktop : 0;
+    if (!bit || (requested & bit)) return E_UNEXPECTED;
+    requested |= bit;
+    if (denied & bit) return E_ACCESSDENIED;
+    const PCWSTR folder = bit == Local ? L"C:\\Test User\\本地\\" : bit == Profile ? L"D:\\User Profile" :
+        bit == Startup ? L"E:\\Startup" : L"F:\\Desktop";
+    const auto bytes = (wcslen(folder) + 1) * sizeof(wchar_t);
+    *path = static_cast<PWSTR>(CoTaskMemAlloc(bytes));
+    if (!*path) return E_OUTOFMEMORY;
+    CopyMemory(*path, folder, bytes);
+    return S_OK;
+}
+}
 #define MoveFileExW TestMove
 #define ReplaceFileW TestReplace
 #define SetFileInformationByHandle TestSetInfo
@@ -166,7 +186,9 @@ static BOOL WINAPI TestGetInfo(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, LPVO
 #define RemoveUnchangedFile TestRemoveUnchangedFile
 #define CheckPlainPath TestCheckPlainPath
 #define SHChangeNotify TestNotify
+#define SHGetKnownFolderPath folder_fixture::Lookup
 #include "../src/SetupCore.cpp"
+#undef SHGetKnownFolderPath
 #undef SHChangeNotify
 #undef CheckPlainPath
 #undef MoveFileExW
@@ -179,6 +201,34 @@ static BOOL WINAPI TestGetInfo(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, LPVO
 #include "../src/CodexEnv.h"
 
 #define REQUIRE(condition) do { if (!(condition)) { printf("FAIL at line %d: %s\n", __LINE__, #condition); return 20; } } while (0)
+static int RepairPathTests() {
+    using namespace folder_fixture;
+    setup::Paths full;
+    requested = denied = 0;
+    REQUIRE(setup::GetPaths(full) && requested == (Local | Profile | Startup | Desktop));
+    REQUIRE(!full.startupLink.empty() && !full.desktopLink.empty());
+    auto repair = full;
+    requested = 0;
+    denied = Startup | Desktop;
+    REQUIRE(setup::GetRepairPaths(repair) && requested == (Local | Profile));
+    // The exact same settingsLink is the per-user deployment writer lock key.
+    REQUIRE(repair.defaultDirectory == full.defaultDirectory && repair.settingsLink == full.settingsLink);
+    REQUIRE(repair.settingsLink == L"C:\\Test User\\本地\\ChatGPTProxyLauncher\\Launcher settings.lnk");
+    REQUIRE(repair.codexEnvFile == full.codexEnvFile && repair.codexEnvFile == L"D:\\User Profile\\.codex\\.env");
+    REQUIRE(repair.startupLink.empty() && repair.legacyStartupLink.empty() &&
+        repair.desktopLink.empty() && repair.legacyDesktopLink.empty());
+    requested = 0;
+    REQUIRE(!setup::GetPaths(full) && requested == (Local | Startup));
+    requested = 0;
+    denied = Profile;
+    REQUIRE(setup::GetRepairPaths(repair) && repair.codexEnvFile.empty() && requested == (Local | Profile));
+    requested = 0;
+    denied = Local;
+    REQUIRE(!setup::GetRepairPaths(repair) && requested == Local && repair.settingsLink.empty());
+    requested = denied = 0;
+    puts("PASS offline repair paths: shared writer identity, no Startup or Desktop lookup, folder failures");
+    return 0;
+}
 // Compare observable arguments using Windows' parser, not private tokenizer structures.
 static bool DecodeArguments(const std::wstring& text, std::vector<std::wstring>& values) {
     int count = 0;
@@ -1207,7 +1257,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 4) return 2;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(com)) return 3;
-    int result = EnvTests();
+    int result = RepairPathTests();
+    if (!result) result = EnvTests();
     if (!result) result = ParameterTests();
     if (!result) result = IntegrationTests(argv[1], argv[2], argv[3]);
     CoUninitialize();

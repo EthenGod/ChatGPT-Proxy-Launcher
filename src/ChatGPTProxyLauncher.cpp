@@ -295,9 +295,10 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
         auto& root = invocation.options.root;
         if (root.empty()) root = chain::RootDirectory();
         return root;
-    }, stamp);
-#endif
+    }, stamp, [&]() noexcept { RepairTaskbarShortcut(chat); });
+#else
     RepairTaskbarShortcut(chat);
+#endif
     packaged::StartResult start{};
     try { start=StartPackagedChat(chat,invocation); }
     catch (const std::bad_alloc&) { return error(ERROR_NOT_ENOUGH_MEMORY); }

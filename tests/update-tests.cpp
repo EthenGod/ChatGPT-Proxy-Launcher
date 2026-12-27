@@ -88,6 +88,33 @@ int RepairTrigger() {
     check(11);
     TEST(roots==2 && starts==1 && !unexpected);
     TEST(Backoff(1000,1300,300) && !Backoff(1000,1301,300) && !Backoff(1000,1000,300));
+    // Simulate arbitrary taskbar time without launching a repair or sleeping.
+    PendingRepair pending;
+    unsigned checked = 0, clocks = 0, waits = 0;
+    ULONGLONG elapsed = 0;
+    DWORD delay = 0;
+    const auto finish = [&] {
+        pending.Finish([&] { ++checked; },
+            [&] { ++clocks; return pending.started + elapsed; },
+            [&](HANDLE handle, DWORD ms) {
+                if (!checked || handle != pending.process.value) ++unexpected;
+                delay = ms;
+                ++waits;
+            });
+    };
+    finish();
+    TEST(checked == 1 && !clocks && !waits);
+    pending.process.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    pending.started = 12345;
+    TEST(pending.process);
+    for (const auto cost : {0ULL, 1ULL, 249ULL, 1499ULL, 1500ULL, 1501ULL, 60000ULL}) {
+        elapsed = cost;
+        checked = clocks = waits = 0;
+        finish();
+        TEST(checked == 1 && clocks == 1 && !unexpected);
+        TEST(cost < 1500 ? waits == 1 && delay == 1500 - cost : !waits);
+    }
+    puts("PASS startup work overlaps repair with one shared deadline and no extra wait after expiry");
     puts("PASS repair trigger: no deployment lookup until the desktop changed and repair is allowed");
     return 0;
 }
