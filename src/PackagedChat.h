@@ -44,10 +44,20 @@ inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &raw);
     native::TaskPtr<wchar_t> folder(raw);
     if (FAILED(hr) || !raw || !companions::LocalPath(raw)) return {};
-    const auto root = std::wstring(raw) + L"\\Microsoft\\WindowsApps\\";
-    const auto data = std::make_unique<AliasData>();
-    for (const auto& directory : {root + Family + L"\\", root}) {
-        auto path = directory + L"chatgpt-desktop.exe";
+    constexpr wchar_t directory[] = L"\\Microsoft\\WindowsApps\\";
+    constexpr wchar_t alias[] = L"chatgpt-desktop.exe";
+    const size_t local = wcslen(raw);
+    std::wstring path;
+    path.reserve(local + _countof(directory) - 1 + _countof(Family) + _countof(alias) - 1);
+    path.append(raw, local).append(directory);
+    const size_t root = path.size();
+    // DeviceIoControl supplies the bytes. MatchesAlias only reads the
+    // returned range, even when the second probe reuses the first buffer.
+    const std::unique_ptr<AliasData> data(new AliasData);
+    for (const bool scoped : {true, false}) {
+        path.resize(root);
+        if (scoped) path.append(Family).push_back(L'\\');
+        path.append(alias);
         file.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!file) continue;
@@ -66,8 +76,9 @@ struct StartResult {
 
 inline DWORD CheckActivation(const FILETIME& before, const FILETIME& after, const FILETIME& created,
                              PCWSTR actualId) noexcept {
-    if (CompareFileTime(&created, &before) < 0) return ERROR_ALREADY_EXISTS;
-    if (CompareFileTime(&created, &before) == 0 || CompareFileTime(&created, &after) > 0 ||
+    const auto fromStart = CompareFileTime(&created, &before);
+    if (fromStart < 0) return ERROR_ALREADY_EXISTS;
+    if (fromStart == 0 || CompareFileTime(&created, &after) > 0 ||
         wcscmp(actualId, MainApp)) return ERROR_INVALID_DATA;
     return ERROR_SUCCESS;
 }

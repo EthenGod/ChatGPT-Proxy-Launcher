@@ -471,22 +471,21 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                             break;
                         }
                     }
-                    const bool builtIn=e.id==updates::CheckerId &&
-                        automation::SamePath(e.target,updates::Image(options.root));
+                    if (!dependencies) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
+                    const auto image = e.id == updates::CheckerId ? updates::Image(options.root) : std::wstring{};
+                    const bool builtIn = !image.empty() && automation::SamePath(e.target, image);
                     bool defer=false, trusted=false;
                     Handle pin;
-                    if (dependencies && builtIn) try {
+                    if (builtIn) try {
                         const auto schedule=updates::ParseSchedule(e.config);
-                        if (e.target==updates::Image(options.root) && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
+                        if (e.target==image && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
                             e.arguments.size()==1 && e.arguments.front()==L"--check" && e.attempts==1 && e.hidden && !e.safe &&
                             e.exitCodes.size()==1 && e.exitCodes.front()==0) {
-                            defer=GetTickCount64()+CheckerReserveMs>=deadline || !updates::Due(updates::Now(),
-                                updates::ReadTime(schedule.last),updates::ReadTime(L"Retry"),schedule.hours);
+                            defer=GetTickCount64()+CheckerReserveMs>=deadline || !updates::CheckDue(schedule,updates::Now());
                             if (!defer) trusted=updates::Pinned(options.root,pin);
                         }
                     } catch (...) { trusted=false; }
-                    if (!dependencies) record(L"skipped-dependency", L"dependency-unavailable");
-                    else if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) record(L"completed");
+                    if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) record(L"completed");
                     else if (builtIn && !trusted) record(L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {

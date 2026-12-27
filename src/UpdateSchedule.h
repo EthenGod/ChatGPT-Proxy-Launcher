@@ -34,6 +34,16 @@ inline ULONGLONG ReadTime(PCWSTR name) {
 inline bool SetTime(PCWSTR name,ULONGLONG value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_QWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
+inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
+    // No previous check or rate limit is the common case.
+    if (data.object.empty()) return 0;
+    try { return static_cast<ULONGLONG>(data.At(key).Integer(0,LLONG_MAX)); }
+    catch (...) { return 0; }
+}
+inline ULONGLONG RateUntil() { return Time(Read(L"Rate"),L"until"); }
+inline bool Backoff(ULONGLONG now,ULONGLONG until,ULONGLONG maximum=86400) {
+    return until>now && until-now<=maximum;
+}
 // The checker and the dispatcher must agree on the range and on the clock.
 // Changing channel must not inherit the previous channel's successful check.
 struct Schedule {
@@ -52,8 +62,22 @@ inline Schedule ParseSchedule(const Json& config) {
         static_cast<unsigned>(std::stoul(interval)),preview,important};
 }
 inline bool Due(ULONGLONG now,ULONGLONG last,ULONGLONG retry,unsigned hours) {
-    if (retry>now && retry-now<=86400) return false;
+    if (Backoff(now,retry)) return false;
     return !hours || !last || now<last || now-last>=3600ULL*hours;
+}
+template<class ReadClock>
+bool Scheduled(const Schedule& schedule,ULONGLONG now,ReadClock readClock) {
+    if (schedule.hours && !Due(now,readClock(schedule.last),0,schedule.hours)) return false;
+    return !Backoff(now,readClock(L"Retry"));
+}
+// Avoid pinning or starting the helper when the configurator has already
+// received a rate limit. The helper checks again immediately before networking.
+template<class ReadClock,class ReadRate>
+bool CheckDue(const Schedule& schedule,ULONGLONG now,ReadClock readClock,ReadRate readRate) {
+    return Scheduled(schedule,now,readClock) && !Backoff(now,readRate());
+}
+inline bool CheckDue(const Schedule& schedule,ULONGLONG now) {
+    return CheckDue(schedule,now,ReadTime,RateUntil);
 }
 inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
     return !recommended.empty() && (important || recommended!=delivered);
@@ -81,20 +105,12 @@ inline bool Pinned(const std::wstring& root,automation::Handle& lock) {
         !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE)) &&
         info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash.data());
 }
-// The launcher never opens TOML or .env. A changed desktop image is the only automatic trigger.
-inline void BeforeLaunch(const std::wstring& root,PCWSTR chat) noexcept try {
-    const auto previous=ReadTime(L"Desktop");
-    if (!previous || root.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(chat,GetFileExInfoStandard,&data)) return;
-    const auto stamp=(static_cast<ULONGLONG>(data.ftLastWriteTime.dwHighDateTime)<<32)|data.ftLastWriteTime.dwLowDateTime;
-    if (!stamp || stamp==previous) return;
-    // A fresh deployment may have been followed by a desktop update before its first run.
-    const auto retry=ReadTime(L"RepairRetry"),now=Now();
-    if (retry>now && retry-now<=300) return;
+inline bool RepairAllowed() {
     TOKEN_ELEVATION elevation{}; DWORD n=0;
-    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) ||
-        n!=sizeof(elevation) || elevation.TokenIsElevated) return;
+    return GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) &&
+        n==sizeof(elevation) && !elevation.TokenIsElevated;
+}
+inline void StartRepair(const std::wstring& root,ULONGLONG stamp) {
     automation::Handle pin;
     if (!Pinned(root,pin)) return;
     const auto image=Image(root);
@@ -104,5 +120,21 @@ inline void BeforeLaunch(const std::wstring& root,PCWSTR chat) noexcept try {
         Directory(root).c_str(),&si,&pi)) return;
     automation::Handle process(pi.hProcess),thread(pi.hThread);
     WaitForSingleObject(process.value,1500);
+}
+// The launcher never opens TOML or .env. A changed desktop image is the only
+// automatic trigger, and offline repairs have a separate five-minute backoff.
+template<class GetRoot,class ReadClock,class Allowed,class Start>
+void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp,ReadClock readClock,Allowed allowed,Start start) noexcept try {
+    if (!stamp) return;
+    const auto previous=readClock(L"Desktop");
+    if (!previous || stamp==previous) return;
+    const auto retry=readClock(L"RepairRetry");
+    if ((retry && Backoff(Now(),retry,300)) || !allowed()) return;
+    const auto& root=getRoot();
+    if (!root.empty()) start(root,stamp);
 } catch (...) { /* Repair failure never blocks a normal launch. */ }
+template<class GetRoot>
+inline void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp) noexcept {
+    BeforeLaunch(getRoot,stamp,ReadTime,RepairAllowed,StartRepair);
+}
 }

@@ -149,6 +149,7 @@
 ## 构建与性能检查
 
 - 先跑 `tests\test-build.cmd` 再用 [performance-tests.ps1](tests/performance-tests.ps1) 单独计时。不要把编译、窗口打开、测试等待算进单次调用。环境块复测要把覆盖参数的构造也算上。新旧版本用同一份样本、相同的优化参数交替运行。
+- 用 `tests/performance-tests.ps1 -Group Launcher` 复测启动入口。新旧版都要使用同一份 `startup-flow-tests.cpp`。包和系统修改用替身，客户端和附加程序由 Windows 实际创建。分别看调用创建进程前后的时间。不要把测试子进程耗时当成 Codex 首屏时间。
 - 只有修改注册时才用 `ReadRegistryForEdit`。本项旧清单暂不加载，其他项仍要验证。写入前核对原始字节，校验新清单和依赖。运行和核验必须用完整读取路径。
 
 - MSVC 的空 `std::map` 也会申请内存。自动化 JSON 只给非空对象建表。修改 `Json` 的内存布局后，重编所有使用它的目标，包括单独打包的 ChatRoute。链式启动只允许一次性上下文省去强制刷盘。正式结果、设置和备份保留原写入保护。见[启动准备复测](docs/performance-review.md#附加程序启动准备与设置解析)。

@@ -52,7 +52,7 @@ void RepairTaskbarShortcut(PCWSTR) noexcept { ++repairCalls; }
 static LONG WINAPI TestPackages(PCWSTR, UINT32*, PWSTR*, UINT32*, PWSTR);
 static LONG WINAPI TestIdentity(PCWSTR, UINT32, UINT32*, BYTE*);
 static LONG WINAPI TestPath(PCWSTR, UINT32*, PWSTR);
-static DWORD WINAPI TestAttributes(PCWSTR);
+static BOOL WINAPI TestAttributes(PCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
 static BOOL WINAPI TestCreate(PCWSTR, PWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
     BOOL, DWORD, LPVOID, PCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
 static DWORD WINAPI TestMessage(DWORD, LPCVOID, DWORD, DWORD, LPWSTR, DWORD, va_list*);
@@ -85,7 +85,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 #define GetPackagesByPackageFamily TestPackages
 #define PackageIdFromFullName TestIdentity
 #define GetPackagePathByFullName TestPath
-#define GetFileAttributesW TestAttributes
+#define GetFileAttributesExW TestAttributes
 #define CreateProcessW TestCreate
 #define FormatMessageW TestMessage
 #define HeapAlloc TestAllocate
@@ -102,7 +102,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 #undef GetPackagesByPackageFamily
 #undef PackageIdFromFullName
 #undef GetPackagePathByFullName
-#undef GetFileAttributesW
+#undef GetFileAttributesExW
 #undef CreateProcessW
 #undef FormatMessageW
 #undef HeapAlloc
@@ -211,10 +211,16 @@ static LONG WINAPI TestPath(PCWSTR name, UINT32* length, PWSTR path) {
     return ERROR_SUCCESS;
 }
 
-static DWORD WINAPI TestAttributes(PCWSTR path) {
-    if (!fakePackages) return GetFileAttributesW(path);
-    if (scenario == Scenario::MissingExe) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_FILE_ATTRIBUTES; }
-    return scenario == Scenario::Directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+static unsigned attributeReads = 0;
+static BOOL WINAPI TestAttributes(PCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID output) {
+    if (!fakePackages) return GetFileAttributesExW(path, level, output);
+    ++attributeReads;
+    if (scenario == Scenario::MissingExe) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
+    if (level != GetFileExInfoStandard || !output) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    auto& data = *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(output);
+    data.dwFileAttributes = scenario == Scenario::Directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    data.ftLastWriteTime = {0xfedcba98, 0x01234567};
+    return TRUE;
 }
 
 static BOOL WINAPI TestCreate(PCWSTR exe, PWSTR command, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
@@ -291,7 +297,12 @@ static int CheckLookup() {
     wchar_t path[32768];
     for (const auto& item : cases) {
         scenario = item.state; packageCalls = identityCalls = allocationCalls = 0; selected.clear();
-        REQUIRE(FindExecutable(path, 32768) == item.result);
+        attributeReads = 0;
+        ULONGLONG stamp = 1;
+        REQUIRE(FindExecutable(path, 32768, &stamp) == item.result);
+        REQUIRE(stamp == (item.result ? 0 : 0x01234567fedcba98ULL));
+        if (!item.result) REQUIRE(attributeReads == 1);
+        if (item.state == Scenario::MissingExe) REQUIRE(attributeReads == 3);
         REQUIRE(liveAllocations == 0);
         REQUIRE(packageCalls == item.calls);
         if (scenario == Scenario::Normal) REQUIRE(identityCalls == Packages().size() && allocationCalls == 0);
@@ -367,12 +378,12 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     createCalls = aliasCalls = activationCalls = companionCalls = environmentReads = launchNotices = 0;
     allocationCalls=0;
     REQUIRE(wWinMain(nullptr, nullptr, check.data(), 0) == 0);
-    REQUIRE(firstRequest==1024 && largestRequest==1024 && !liveAllocations);
+    REQUIRE(!allocationCalls && !liveAllocations);
     longPackagePath=true;
     REQUIRE(wWinMain(nullptr,nullptr,check.data(),0)==0);
-    REQUIRE(largestRequest==65536 && !liveAllocations);
+    REQUIRE(firstRequest==65536 && largestRequest==65536 && !liveAllocations);
     longPackagePath=false;
-    puts("PASS package path buffer: 1024 bytes on common path, 65536 bytes on demand");
+    puts("PASS one package attribute read with timestamp, common path on stack, long paths on demand");
     REQUIRE(!aliasCalls && !activationCalls && !createCalls && !companionCalls && !environmentReads);
     REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
     REQUIRE(aliasCalls == 1 && !activationCalls && createCalls == 1 && companionCalls == 1);
@@ -620,7 +631,9 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
     std::wstring check = L"--launcher-check";
     launchNotices = 0;
     allocationCalls = 0; failAllocation = 1; createCalls = 0;
+    longPackagePath = true;
     REQUIRE(wWinMain(nullptr, nullptr, &check[0], 0) == ERROR_NOT_ENOUGH_MEMORY);
+    longPackagePath = false;
     REQUIRE(createCalls == 0 && liveAllocations == 0);
     failAllocation = 0;
     scenario = Scenario::Empty;
@@ -868,18 +881,21 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(StartApplication(L"missing.exe", L"") == ERROR_BAD_PATHNAME);
     fakeCreate = true;
     allocationCalls = 0; failAllocation = 1;
-    REQUIRE(StartApplication(L"C:\\child.exe", L"") == ERROR_NOT_ENOUGH_MEMORY);
+    const std::wstring longTail(1024, L'x');
+    REQUIRE(StartApplication(L"C:\\child.exe", longTail.c_str()) == ERROR_NOT_ENOUGH_MEMORY);
     failAllocation = 0;
+    REQUIRE(StartApplication(L"C:\\child.exe", longTail.c_str()) == ERROR_ACCESS_DENIED);
+    REQUIRE(forwarded == L"\"C:\\child.exe\" " + longTail && allocationCalls == 2 && !liveAllocations);
     allocationCalls = 0;
     REQUIRE(StartApplication(L"C:\\child.exe", L"--value=\"中文 空格\"") == ERROR_ACCESS_DENIED);
-    REQUIRE(allocationCalls == 1 && liveAllocations == 0);
+    REQUIRE(!allocationCalls && liveAllocations == 0);
     REQUIRE(workingDirectory == L"C:\\" && application == L"C:\\child.exe");
     REQUIRE(forwarded == L"\"C:\\child.exe\" --value=\"中文 空格\"");
     REQUIRE(StartApplication(L"C:\\test folder\\child.exe", L"") == ERROR_ACCESS_DENIED);
     REQUIRE(workingDirectory == L"C:\\test folder");
     allocationCalls = 0;
     REQUIRE(StartApplication(L"C:\\child.exe", L"", L"D:\\working folder") == ERROR_ACCESS_DENIED);
-    REQUIRE(workingDirectory == L"D:\\working folder" && allocationCalls == 1 && liveAllocations == 0);
+    REQUIRE(workingDirectory == L"D:\\working folder" && !allocationCalls && liveAllocations == 0);
     fakeCreate = false;
     DWORD missing = StartApplication(L"C:\\nonexistent-launcher-test-123\\missing.exe", L"");
     if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND && missing != ERROR_DIRECTORY) {

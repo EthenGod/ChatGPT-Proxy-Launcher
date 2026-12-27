@@ -7,6 +7,90 @@
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
+int ScheduleChecks() {
+    using namespace updates;
+    // Synthetic registry only. The dispatcher and helper must make identical
+    // decisions even after a clock jump or a limit set by the configurator.
+    constexpr ULONGLONG now=1'000'000;
+    constexpr ULONGLONG times[]={0,now-1,now,now+1,now+86400,now+86401,ULLONG_MAX};
+    const auto paused=[=](ULONGLONG until){ return until>now && until<=now+86400; };
+    for (auto channel : {L"important",L"stable",L"preview"}) {
+        for (unsigned hours : {0u,6u,12u,24u,72u,168u}) {
+            auto config=Json::Object();
+            config[L"channel"]=Json(channel);
+            config[L"hours"]=Json(std::to_wstring(hours));
+            const auto schedule=ParseSchedule(config);
+            TEST(schedule.hours==hours);
+            const auto boundary=now-hours*3600ULL;
+            for (auto last : {0ULL,now,now+1,now-1,boundary,boundary+1,ULLONG_MAX}) {
+                for (auto retry : times) for (auto rate : times) {
+                    unsigned lastReads=0,retries=0,rates=0;
+                    const auto clock=[&](PCWSTR key) {
+                        if (!wcscmp(key,schedule.last)) { ++lastReads; return last; }
+                        if (!wcscmp(key,L"Retry")) ++retries;
+                        return retry;
+                    };
+                    const auto readRate=[&]{ ++rates; return rate; };
+                    const bool interval=!hours || !last || now<last || last<=boundary;
+                    const bool due=interval && !paused(retry);
+                    TEST(CheckDue(schedule,now,clock,readRate)==(due && !paused(rate)));
+                    TEST(lastReads==(hours?1u:0u) && retries==(interval?1u:0u) && rates==(due?1u:0u));
+                    TEST(Scheduled(schedule,now,clock)==due && Due(now,last,retry,hours)==due);
+                }
+            }
+        }
+    }
+    TEST(!Time(Json::Object(),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"other":123})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":"123"})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":-1})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":9223372036854775808})"),L"until"));
+    TEST(Time(automation::ParseJson(R"({"until":1000010})"),L"until")==1000010);
+    puts("PASS schedule: 6174 synthetic checks, time jumps, shared rate limit and lazy reads");
+    return 0;
+}
+int RepairTrigger() {
+    using namespace updates;
+    unsigned desktopReads=0,retryReads=0,unexpected=0,permissions=0,roots=0,starts=0;
+    ULONGLONG previous=0,retry=0;
+    bool allowed=false;
+    std::wstring root;
+    const auto check=[&](ULONGLONG stamp) {
+        BeforeLaunch([&]() -> const std::wstring& { ++roots; return root; },stamp,
+            [&](PCWSTR name) {
+                if (!wcscmp(name,L"Desktop")) { ++desktopReads; return previous; }
+                if (!wcscmp(name,L"RepairRetry")) { ++retryReads; return retry; }
+                ++unexpected;
+                return ULLONG_MAX;
+            },[&]{ ++permissions; return allowed; },
+            [&](const std::wstring& path,ULONGLONG image) {
+                if (path!=root || image!=stamp) ++unexpected;
+                ++starts;
+            });
+    };
+    check(0);
+    TEST(!desktopReads && !roots);
+    check(10);
+    previous=10;
+    check(10);
+    TEST(desktopReads==2 && !retryReads && !permissions && !roots && !starts);
+    retry=Now()+120;
+    check(11);
+    TEST(retryReads==1 && !permissions && !roots);
+    retry=0;
+    check(11);
+    TEST(permissions==1 && !roots);
+    allowed=true;
+    check(11);
+    TEST(roots==1 && !starts);
+    root=L"fixture";
+    retry=ULLONG_MAX;
+    check(11);
+    TEST(roots==2 && starts==1 && !unexpected);
+    TEST(Backoff(1000,1300,300) && !Backoff(1000,1301,300) && !Backoff(1000,1000,300));
+    puts("PASS repair trigger: no deployment lookup until the desktop changed and repair is allowed");
+    return 0;
+}
 // Only synthesize the backup. Never read CODEX_HOME or change a real configuration.
 int RepairPlan(PCWSTR base) {
     using namespace updates::repair;
@@ -80,6 +164,8 @@ int wmain(int argc,wchar_t** argv) {
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
     const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
     TEST(benchmark || argc==1);
+    TEST(ScheduleChecks()==0);
+    TEST(RepairTrigger()==0);
     using namespace updates;
     using automation::ParseJson;
     using automation::WriteJson;
@@ -110,6 +196,13 @@ int wmain(int argc,wchar_t** argv) {
         !Reuse(cache,900,L"preview"));
     Recommendation cached;
     TEST(CachedChoice(cache,1200,L"preview",L"1.5.0",true,cached) && cached.tag==L"v1.5.1");
+    for (auto field : {L"checked",L"scope",L"tag",L"important"}) {
+        auto malformed=cache;
+        malformed.object.erase(field);
+        TEST(!Reuse(malformed,1200,L"preview") && !CachedChoice(malformed,1200,L"preview",L"1.5.0",true,cached));
+        malformed[field]=Json::Array();
+        TEST(!Reuse(malformed,1200,L"preview") && !CachedChoice(malformed,1200,L"preview",L"1.5.0",true,cached));
+    }
     TEST(!CachedChoice(cache,1200,L"preview",L"1.5.2",true,cached));
     auto bad=cache;
     bad[L"tag"]=Json(L"invalid");

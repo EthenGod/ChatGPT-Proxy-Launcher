@@ -120,8 +120,11 @@ struct TestChainLock {
 }
 #include "../src/UpdateSchedule.h"
 namespace updates {
-static bool approved=false,notDue=false;
+static bool approved=false,notDue=false,rateLimited=false;
 static ULONGLONG FakeTime(PCWSTR key) { return notDue && !wcscmp(key,L"Last.Important")?Now():0; }
+static bool FakeCheckDue(const Schedule& schedule, ULONGLONG now) {
+    return CheckDue(schedule, now, FakeTime, [now] { return rateLimited ? now + 60 : 0ULL; });
+}
 static bool TestPinned(const std::wstring&,automation::Handle&) { return approved; }
 }
 namespace chain {
@@ -132,7 +135,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 }
 }
 #define DeploymentInfo CountDeployment
-#define ReadTime FakeTime
+#define CheckDue FakeCheckDue
 #define Pinned TestPinned
 #define UserLock TestChainLock
 #define GetTokenInformation TestTokenInformation
@@ -149,7 +152,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #undef GetTokenInformation
 #undef UserLock
 #undef DeploymentInfo
-#undef ReadTime
+#undef CheckDue
 #undef Pinned
 #undef SHGetKnownFolderPath
 #undef native
@@ -1117,6 +1120,11 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(Last(idle).At(L"status").String()==L"completed" && Last(idle).At(L"attempts").Integer(0,3)==0);
             checker.document[L"config"][L"channel"]=Json(L"stable");
             checker.Save();
+            updates::rateLimited = true;
+            const auto limited = checker.Run();
+            updates::rateLimited = false;
+            REQUIRE(Last(limited).At(L"status").String() == L"completed" && Last(limited).At(L"attempts").Integer(0,3) == 0);
+            REQUIRE(chain::deploymentReads == reads);
             // The new channel must go through pinning even when the old one is current.
             REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
             REQUIRE(chain::deploymentReads==reads);

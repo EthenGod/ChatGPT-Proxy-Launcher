@@ -36,10 +36,8 @@ bool RepairTools(const setup::Paths& paths) {
     if (automation::CheckPlainPath(receipt)==INVALID_FILE_ATTRIBUTES) return true;
     automation::UserLock lock;
     if (lock.Acquire(path,50)) return false;
-    automation::Handle pin(CreateFileW(receipt.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if (!pin) return false;
-    const auto header=automation::ReadBytes(receipt,256);
+    automation::Handle pin;
+    const auto header=automation::ReadLockedBytes(receipt,pin,256);
     if (header=="launcher-disabled") return true;
     const auto input=automation::ReadBytes(path,repair::Limit);
     std::vector<BYTE> output;
@@ -74,6 +72,7 @@ int Repair(ULONGLONG stamp) {
     return ok?0:1;
 }
 bool Toast(const Recommendation& choice) {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     namespace w=winrt::Windows::UI::Notifications;
     constexpr wchar_t app[]=L"Community.ChatGPTLauncher.Updates";
     const auto key=std::wstring(L"Software\\Classes\\AppUserModelId\\")+app;
@@ -103,12 +102,12 @@ int CheckInstalled() {
         payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
     const auto schedule=ParseSchedule(payload.At(L"input").At(L"config"));
     const auto now=Now();
-    if (!Due(now,ReadTime(schedule.last),ReadTime(L"Retry"),schedule.hours)) return 0;
+    if (!Scheduled(schedule,now,ReadTime)) return 0;
     const auto version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
     Require(!version.empty());
     try {
-        const auto until=Time(Read(L"Rate"),L"until");
-        if (until>now && until-now<=86400) { SetTime(L"Retry",until); return 0; }
+        const auto until=RateUntil();
+        if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
         api::Transport get(4500);
         const auto choice=Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version));
         SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
@@ -138,10 +137,10 @@ int wmain(int argc,wchar_t** argv) try {
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)) return 2;
     TOKEN_ELEVATION e{}; DWORD n=0;
     if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&e,sizeof(e),&n) || e.TokenIsElevated) return 2;
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     if (argc==3 && !wcscmp(argv[1],L"--repair")) {
         const auto stamp=std::stoull(argv[2]);
         if (stamp<2 || std::to_wstring(stamp)!=argv[2]) return 2;
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
         return updates::Repair(stamp);
     }
     if (argc!=2 || wcscmp(argv[1],L"--check")) return 2;

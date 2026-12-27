@@ -6,10 +6,6 @@
 #include <tlhelp32.h>
 
 namespace updates {
-inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
-    try { return static_cast<ULONGLONG>(data.At(key).Integer(0,LLONG_MAX)); }
-    catch (...) { return 0; }
-}
 inline std::wstring Env(PCWSTR key) {
     wchar_t value[257]{};
     const auto n=GetEnvironmentVariableW(key,value,ARRAYSIZE(value));
@@ -43,12 +39,13 @@ inline std::wstring IncludedFix(const std::wstring& installed) {
     if (installed.find(L'-')==installed.npos) return {};
     return PreviewFix(installed,ResourceBytes(nullptr,116,2048));
 }
-inline bool Reuse(const Json& cache,ULONGLONG now,const std::wstring& scope) {
+inline bool Reuse(const Json& cache,ULONGLONG now,const std::wstring& scope) try {
     const auto last=Time(cache,L"checked");
-    return last && now>=last && now-last<600 && cache.Has(L"scope") && cache.At(L"scope").type==Json::Type::String && cache.At(L"scope").text==scope &&
-        cache.Has(L"tag") && cache.At(L"tag").type==Json::Type::String &&
-        cache.Has(L"important") && cache.At(L"important").type==Json::Type::Boolean;
-}
+    if (!last || now<last || now-last>=600) return false;
+    const auto& origin=cache.At(L"scope");
+    return origin.type==Json::Type::String && origin.text==scope &&
+        cache.At(L"tag").type==Json::Type::String && cache.At(L"important").type==Json::Type::Boolean;
+} catch (const automation::Invalid&) { return false; }
 // A malformed previous reply is a miss, not a reason to delay the next check.
 inline bool CachedChoice(const Json& cache,ULONGLONG now,const std::wstring& scope,
                          const std::wstring& installed,bool preview,Recommendation& choice) try {
@@ -83,8 +80,7 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
     try {
         Recommendation candidate;
         if (manual || !CachedChoice(Read(L"Setup"),now,scope,installed,preview,candidate)) {
-            const auto until=Time(Read(L"Rate"),L"until");
-            if (until>now && until-now<=86400) {
+            if (Backoff(now,RateUntil())) {
                 result[L"status"]=Json(L"limit");
                 return result;
             }
