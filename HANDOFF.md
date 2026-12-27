@@ -7,7 +7,7 @@
 - `refactor/ui` 的第 4 阶段实现和本机隔离检查已完成。默认构建使用 Tauri，旧 GUI 保留独立入口。补充检查覆盖生命周期、三语、主题、短窗口、键盘和无障碍媒体模拟。正式包的只读加载、后台预检、真实端口发现和现有代理 HTTPS 连通检查也已通过。Windows 150% / 200% 缩放及系统高对比度按用户要求暂缓；其余外部环境验收见 `docs/ui-refactor.md` 顶部清单。不把公共 HTTPS 成功等同于 Codex 对话或 WebSocket 成功。界面重构已合入 `master`。正式版从该分支打包，发布附件见 `Releases/v版本号/`。
 - 真实退出验收可能关闭承载当前任务的 Codex 桌面应用。执行前须确认主机关系并安排独立观察和恢复，不能在当前任务还有未完成工作时触发。现有 WebView2 可运行，不代表在缺少运行库的机器上安装成功；不要为制造缺失环境而卸载共享运行库。正式包只读检查与隔离保存检查分开，不用测试包覆盖已有部署。
 - `frontend/desktop.ps1` 是新入口。用 `-RustBin` 或进程变量 `CHATGPT_RUST_BIN` 指定已有 Rust MSVC 工具链的 `bin` 目录。构建脚本把它和 `work/ui-toolchain/bin` 一起加入当前进程的 PATH。找不到 Cargo 时，可从本机可信的 `work/ui-target/.rustc_info.json` 查上次工具链路径，核对安装来源、版本和目标架构后再使用。单独运行补充的 rustfmt 时也需要同版本编译器目录，否则 Windows 会提示缺少 `rustc_driver` DLL。完整检查需要 Cargo、Clippy 和 rustfmt。
-- 正式产物放 `outputs/`，旧 GUI 放 `work/ui-native/`。测试、原型和示例默认在 `work/ui-test-native/` 单独编译启动器。显式传入 `-ReuseNativeBuild` 可复用本轮正式构建的启动器。通用下载测试使用旧 GUI 样本。带 WebView2 安装提示的分支由专门的下载测试覆盖。
+- 正式产物放 `outputs/`，旧 GUI 放 `work/ui-native/`。测试、原型和示例默认在 `work/ui-test-native/` 单独编译启动器。显式传入 `-ReuseNativeBuild` 可复用本轮正式构建的启动器。核对通知程序时，先用配置器内嵌启动器的完整摘要选定配套文件，不能只按配置器所在目录推断。通用下载测试使用旧 GUI 样本。带 WebView2 安装提示的分支由专门的下载测试覆盖。
 - 正式资源只含实际设置入口。原型和附加程序示例构建设置 `CHATGPT_UI_PROTOTYPE=1`。Rust 资源测试和交付脚本检查内嵌页面、测试标记、EXE 哈希和运行库导入。发布窗口只允许内嵌页面导航。开发地址仅在调试构建开放。
 - `release.cmd -TestPackage` 完成静态分析、完整回归和源码核验后，只创建新的 `work/release-stage-*`，不写旧 Release。打包期间不能修改源码；脚本会核对构建前后的清单哈希。`tests/delivery-tests.ps1` 复核两个 EXE、明确源码清单和校验文件。
 - 单文件检查拒绝额外的 VC++ 和 `WebView2Loader.dll` 依赖，但允许 Windows 10 以上自带的 UCRT/API-set。不要把 `api-ms-win-crt-*` 当作需要随包附带的 DLL。边界见[微软 UCRT 部署说明](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment)。

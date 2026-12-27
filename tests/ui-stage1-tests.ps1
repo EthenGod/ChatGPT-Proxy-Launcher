@@ -100,6 +100,7 @@ public static class SetupWindowClose {
 '@
 $expectedManifest = [xml][IO.File]::ReadAllText((Join-Path $ProjectRoot 'src\Setup.manifest'))
 $launcher = Join-Path $ProjectRoot 'outputs\ChatGPTProxyLauncher.exe'
+$launcherHash = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash
 $expectedIcon = [SetupPeResource]::Read($launcher, 1, 14)
 $iconCount = [BitConverter]::ToUInt16($expectedIcon, 4)
 foreach ($exe in @($production, $desktop)) {
@@ -150,7 +151,15 @@ foreach ($exe in @($production, $desktop)) {
         } finally { $hash.Dispose() }
     }
     Write-Host "PASS ChatRoute resource selection: bundled=$bundled, test=$($exe -eq $desktop)"
-    $pairedLauncher = if ($exe -eq $production) { $launcher } else { Join-Path $ProjectRoot 'work\ui-test-native\ChatGPTProxyLauncher.exe' }
+    # A harness built with -ReuseNativeBuild embeds the production pair. Match the full
+    # launcher digest before using its notice resource. Production must match outputs.
+    $pairedLauncher = $launcher
+    $pairedHash = $launcherHash
+    if ($exe -eq $desktop -and $payloadHash -ne $launcherHash) {
+        $pairedLauncher = Join-Path $ProjectRoot 'work\ui-test-native\ChatGPTProxyLauncher.exe'
+        $pairedHash = (Get-FileHash -LiteralPath $pairedLauncher -Algorithm SHA256).Hash
+    }
+    Require ($payloadHash -eq $pairedHash) 'The launcher on disk differs from the embedded launcher'
     $expectedNotice = [BitConverter]::ToString([SetupPeResource]::Read($pairedLauncher, 104, 10)).Replace('-', '')
     Require ($expectedNotice -eq $noticeHash) 'Launcher does not recognize the embedded notice executable'
     # Tauri's resource compiler flattens XML whitespace and adds outer spaces.
