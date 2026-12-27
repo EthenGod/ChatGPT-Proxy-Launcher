@@ -12,6 +12,7 @@
 - `release.cmd -TestPackage` 完成静态分析、完整回归和源码核验后，只创建新的 `work/release-stage-*`，不写旧 Release。打包期间不能修改源码；脚本会核对构建前后的清单哈希。`tests/delivery-tests.ps1` 复核两个 EXE、明确源码清单和校验文件。
 - 单文件检查拒绝额外的 VC++ 和 `WebView2Loader.dll` 依赖，但允许 Windows 10 以上自带的 UCRT/API-set。不要把 `api-ms-win-crt-*` 当作需要随包附带的 DLL。边界见[微软 UCRT 部署说明](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment)。
 - C++ 结果由 C++ 释放。Rust 的作用域对象负责调用释放函数。原始后台命令以 UTF-16 直接交给原解析器，必须在 WebView 检查和窗口初始化之前分流。普通 EXE 不接受测试路径环境变量；`test-harness` 产物必须单独保存在 `work/ui-stage1-test/`。
+- 复测表单输入时，用 `tests/ui-prototype-tests.ps1 -Action Start -Functional -ProgramCount 192` 对照空列表。列表行依赖稳定的操作回调。不要只按扩展 ID 或注册修订号复用整行，展示文件和来源状态可能独立改变。
 - 参数预览只校验输入。正式调用无需获取用户目录或初始化 COM。前端命令队列只保留完成信号，避免把上次附加程序列表和图标留在内存中。窗口监听若在页面换用新连接后才注册成功，须释放旧监听。
 - Tauri 生成窗口图标和版本资源，追加编号 101 的启动器、102 的界面能力信息和 103 的通知程序，不整体链接旧 `SetupResources.rc`。资源编译器会改变 manifest 的空白，验收时按 XML 内容核对；启动器载荷必须逐字节匹配该次构建。
 - 原生 GUI 通过 `RunNativeSetup` 静态链接进同一个 Tauri EXE。`--compatibility` 只接受单独使用，在 Tauri 初始化前分流；缺少 WebView2 时直接运行 EXE 也回退到兼容界面。旧原生构建保留独立入口。兼容模式的隔离测试入口锁住编辑、偏好写入、检测和系统操作，不能把测试包当正常配置器使用。

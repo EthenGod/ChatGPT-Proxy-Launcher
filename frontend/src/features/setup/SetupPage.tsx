@@ -148,10 +148,14 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setNotice({ message, error: problem }); notify(message, {}, '', 'error', problem)
   }
 
-  const openDialog = (next: Exclude<DialogState, null>) => {
+  const openDialog = useCallback((next: Exclude<DialogState, null>) => {
     focusReturn.current = document.activeElement as HTMLElement | null
     setDialog(next); setDialogOpen(true)
-  }
+  }, [])
+  const inspectProgram = useCallback((program: ListedProgram) => {
+    setInspectedProgram(program)
+    openDialog('program-details')
+  }, [openDialog])
   function showError(problem: ErrorInfo) {
     setError(problem); openDialog('error')
   }
@@ -324,7 +328,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setError(null)
     setNotice(null)
   }
-  async function setProgramEnabled(key: string, revision: string, enabled: boolean) {
+  const setProgramEnabled = useCallback(async (key: string, revision: string, enabled: boolean) => {
     if (locked || !beginOperation('toggle')) return
     try {
       await service.setProgramEnabled(key, revision, enabled)
@@ -338,7 +342,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       if (alive.current) setProgramRevision(previous => previous + 1)
       finishOperation()
     }
-  }
+  }, [locked, service])
   function openRoute(registered: boolean) {
     setRoutePort(options && /^(127\.0\.0\.1|localhost)$/i.test(options.host) ? options.port : '')
     setRouteRtc(false)
@@ -649,7 +653,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                 <CompanionPrograms service={service} language={resolved} active={advanced} revision={programRevision} locked={locked}
                   onRefresh={checkInspectedProgram}
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
-                  onEnabled={setProgramEnabled} onDetails={program => { setInspectedProgram(program); openDialog('program-details') }} onError={showError} />
+                  onEnabled={setProgramEnabled} onDetails={inspectProgram} onError={showError} />
               </div>
             </Collapsible.Panel>
           </Collapsible.Root>

@@ -25,7 +25,9 @@ async page => {
     await page.waitForFunction(() => performance.getEntriesByName('settings-save-enabled').length > 0);
     const pageReadyMs = await page.evaluate(() => performance.getEntriesByName('settings-save-enabled')[0].startTime);
     await advanced.click();
+    await page.locator('.program-row, .program-empty').first().waitFor({ state: 'attached' });
     const interactions = await page.evaluate(async () => {
+      const programs = document.querySelectorAll('.program-row').length;
       const input = document.querySelectorAll('.advanced-card input')[2];
       const toggle = document.querySelectorAll('[aria-labelledby="startup-title"] [role=switch]')[1];
       const save = document.querySelector('.save-button');
@@ -50,7 +52,7 @@ async page => {
           observer.observe(document.querySelector('#root'), { childList: true, attributes: true, characterData: true, subtree: true });
         });
       }
-      const toggles = [], typing = [];
+      const toggles = [], typing = [], edits = [];
       try {
         for (let round = 0; round < 4; round++) {
           const before = toggle.getAttribute('aria-checked'), start = performance.now();
@@ -58,7 +60,11 @@ async page => {
           toggles.push((await until(() => toggle.getAttribute('aria-checked') !== before && !save.disabled)) - start);
           const prefix = '--perf-' + round + '-';
           for (let length = 1; length < 7; length++) {
+            // Include React's discrete update, separate from debounce and native validation.
+            const eventStart = performance.now();
             edit(prefix + 'x'.repeat(length));
+            await Promise.resolve();
+            edits.push(performance.now() - eventStart);
             await new Promise(resolve => setTimeout(resolve, 12));
           }
           const last = performance.now(), final = prefix + 'x'.repeat(7);
@@ -70,7 +76,8 @@ async page => {
         if (input.value !== original) edit(original);
         await until(() => !document.getElementById('unsaved-status') && !save.disabled);
       }
-      return { toggles, typing };
+      if (document.querySelectorAll('.program-row').length !== programs) throw Error('Program count changed during input');
+      return { programs, toggles, typing, edits };
     });
     return { pageReadyMs, ...interactions };
   } finally {

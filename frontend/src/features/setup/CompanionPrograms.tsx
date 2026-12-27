@@ -1,5 +1,5 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Tooltip } from '@base-ui/react/tooltip'
 import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert, FileCode2, FileJson2, FileSymlink, FileTerminal, Folder, FolderOpen, Plus, RefreshCw } from 'lucide-react'
 import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
@@ -42,7 +42,7 @@ function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) 
   const level = !adapted ? 'unadapted' : !kind ? 'adapted' : kind === 'source' || kind === 'directory' ? kind : 'verified'
   return <span className="program-badge" data-level={level}>
     {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
-    <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
+    <span data-motion-text>{t(`ui.programs.${level}`)}</span>
   </span>
 }
 function ProgramState({ status, t }: StatusProps) {
@@ -148,11 +148,42 @@ export function ProgramDetails({ program, t, service, onChanged, onSaved }: { on
   </div>
 }
 
-export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: {
-  onRefresh: (entries: ListedProgram[]) => void
+interface ProgramActions {
+  onDetails: (program: ListedProgram) => void
   onEnabled: (key: string, revision: string, enabled: boolean) => void
+}
+
+// Typing and validation in the form must not rebuild every tooltip and switch.
+const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitches, focusSwitch, onDetails, onEnabled }: ProgramActions & {
+  entries: ListedProgram[]; t: Translate; locked: boolean; disableSwitches: boolean; focusSwitch: RefObject<string | null>
+}) {
+  return <ScrollBox className="program-scroll" label={t('ui.programs')}>
+    <ProgramHints><ul className="program-list">{entries.map(program => {
+      const key = program.revision?.startsWith('reg:') ? program.id : program.name
+      return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
+        <Tooltip.Trigger payload={program} delay={500} render={
+          <Button className="program-row"
+            disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
+            <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
+              <ProgramBadge program={program} t={t} /></span>
+            <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
+          </Button>} />
+        {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
+          checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
+          disabled={disableSwitches}
+          onChange={enabled => {
+            focusSwitch.current = key
+            if (program.revision) onEnabled(key, program.revision, enabled)
+          }} />}
+      </li>
+    })}</ul></ProgramHints>
+  </ScrollBox>
+})
+
+export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: ProgramActions & {
+  onRefresh: (entries: ListedProgram[]) => void
   service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
-  reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onDetails: (program: ListedProgram) => void; onError: (error: ErrorInfo) => void
+  reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onError: (error: ErrorInfo) => void
 }) {
   const [list, setList] = useState<ProgramList | null>(null)
   const [issue, setIssue] = useState<ErrorInfo | null>(null)
@@ -313,7 +344,9 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       }
       return row
     })
-    return hasDisplay ? rows.sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id)) : rows
+    if (!hasDisplay || rows.length < 2) return rows
+    const compare = new Intl.Collator(language).compare
+    return rows.sort((a, b) => compare(a.name, b.name) || a.id.localeCompare(b.id))
   }, [list, language, issue])
   return <section ref={section} className="programs-group" aria-labelledby="programs-title">
     <div ref={observeWrappedRow} className="programs-heading">
@@ -343,27 +376,9 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     {reviewStatus && <div className="program-advice" role="status">{t(`ui.verify.${reviewStatus}`)}</div>}
     <span className="sr-only" aria-live="polite">{showLoading && t('ui.programs.loading')}</span>
     <div ref={results} className="program-results" aria-busy={pending}>
-      {entries.length > 0 && <ScrollBox className="program-scroll" label={t('ui.programs')}>
-        <ProgramHints><ul className="program-list">{entries.map(program => {
-          const key = program.revision?.startsWith('reg:') ? program.id : program.name
-          return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
-            <Tooltip.Trigger payload={program} delay={500} render={
-              <Button className="program-row"
-                disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
-                <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
-                  <ProgramBadge program={program} t={t} /></span>
-                <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
-              </Button>} />
-            {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
-              checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
-              disabled={locked || pending || !!issue || lastRevision.current !== revision}
-              onChange={enabled => {
-                focusSwitch.current = key
-                if (program.revision) onEnabled(key, program.revision, enabled)
-              }} />}
-          </li>
-        })}</ul></ProgramHints>
-      </ScrollBox>}
+      {entries.length > 0 && <ProgramRows entries={entries} t={t} locked={locked}
+        disableSwitches={locked || pending || !!issue || lastRevision.current !== revision}
+        focusSwitch={focusSwitch} onDetails={onDetails} onEnabled={onEnabled} />}
       {!list && !issue && <div className="program-placeholder" data-skeleton-wait={!showLoading || undefined} aria-hidden="true">{[0, 1].map(i => <div key={i}>
         <span className="skeleton-bar program-skeleton-icon" /><span className="skeleton-bar skeleton-label" /></div>)}</div>}
       {list && !entries.length && !issue && !list.incomplete && <p className="program-empty"><Folder size={18} aria-hidden="true" /><span ref={observeTextReflow} data-motion-text>{t('ui.programs.empty')}</span></p>}

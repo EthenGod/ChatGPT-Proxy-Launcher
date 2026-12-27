@@ -988,6 +988,26 @@ describe('settings prototype behavior', () => {
       expect(dialog).toHaveTextContent(label)
       expect(dialog).toHaveTextContent(badge)
     })
+  it('skips unrelated program rows during edits but reads a replacement on focus', async () => {
+    const service = new MockSetupService('normal', 0)
+    const draw = vi.fn()
+    const entry = { id: 'sample', status: 'ordinary' as const, name: 'sample.cmd', path: 'D:\\sample.cmd', arguments: '',
+      get icon() { draw(); return undefined } }
+    const list = vi.spyOn(service, 'listPrograms').mockResolvedValue({ entries: [entry], incomplete: false })
+    mount(service, true)
+    await screen.findByText('sample.cmd')
+    const directory = screen.getByRole('textbox', { name: '部署目录' })
+    expect(draw).toHaveBeenCalled()
+    draw.mockClear()
+    for (const value of ['D:\\a', 'D:\\ab', 'D:\\abc']) fireEvent.change(directory, { target: { value } })
+    expect(directory).toHaveValue('D:\\abc')
+    expect(draw).not.toHaveBeenCalled()
+    expect(list).toHaveBeenCalledOnce()
+    list.mockResolvedValueOnce({ entries: [{ ...entry, name: 'changed.cmd' }], incomplete: false })
+    fireEvent.focus(window)
+    await screen.findByText('changed.cmd')
+    expect(screen.queryByText('sample.cmd')).toBeNull()
+  })
   it('keeps program results, empty states and errors visible while refreshing', async () => {
     const service = new MockSetupService('first', 0)
     let finish!: (result: ProgramList) => void
