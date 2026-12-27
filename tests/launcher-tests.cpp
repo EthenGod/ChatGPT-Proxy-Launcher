@@ -482,7 +482,39 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     return 0;
 }
 
+static int CheckArgumentViews() {
+    // No decoded token may outlive its owner. The raw tail must never change.
+    const std::wstring first = L"\"--launcher-\"fallback=app-id ";
+    for (PCWSTR server : {L"\"--proxy-server=http://fixture.invalid:80\"",
+                          L"--proxy-server=\"http://fixture.invalid:80\"",
+                          L"\"--proxy-\"server=http://fixture.invalid:80"}) {
+        auto raw = first + server + L" \"\" \"two words\" --x=\"one two\" --p=\\\"a\\\" -- /proxy-server";
+        chain::Invocation invocation;
+        REQUIRE(invocation.Parse(raw.c_str()) == 0 && invocation.fallback == launch::Fallback::AppId);
+        REQUIRE(invocation.forwarded == raw.c_str() + first.size());
+        raw.assign(8192, L'!');
+        REQUIRE(invocation.cloudProxy == L"http://fixture.invalid:80");
+    }
+    // Adjacent quotes and trailing slashes require Windows decoding.
+    for (PCWSTR tail : {L" \"--no-\"proxy-server", L" /proxy-\"server\"=other",
+                        L" \"--proxy-pac-url=dir\\\\\"", L" \"--invalid\\\""}) {
+        auto raw = std::wstring(L"--proxy-server=http://fixture.invalid:80") + tail;
+        chain::Invocation invocation;
+        REQUIRE(invocation.Parse(raw.c_str()) == 0 && invocation.cloudProxy.empty());
+    }
+    std::wstring many = L"\"--proxy-server=http://fixture.invalid:80\"";
+    for (unsigned i = 0; i < 128; ++i) many += L" \"--feature=two words\"";
+    many += L" --xx=" + std::wstring(24000, L'x');
+    chain::Invocation invocation;
+    {
+        memory_fault::Scope failSecond(1);
+        REQUIRE(!invocation.Parse(many.c_str()) && invocation.cloudProxy == L"http://fixture.invalid:80");
+    }
+    return 0;
+}
+
 static int CheckCloudDispatch(const std::wstring& outputDir) {
+    REQUIRE(!CheckArgumentViews());
     const std::wstring args = L"\"--proxy-server=https://[::1]:9443\"\t --text=\"中文 空格\" \"\" -- --no-proxy-server";
     const std::wstring disabled = L"\"--launcher-no-cloud-proxy\"   " + args;
     const std::vector<std::wstring> expected{L"=C:=C:\\fixture", L"HTTPS_PROXY=https://[::1]:9443",
@@ -729,6 +761,41 @@ static int CheckCloudChildren(PCWSTR executable) {
     return 0;
 }
 
+static int BenchmarkArguments() {
+    const std::wstring proxy = L"--proxy-server=http://127.0.0.1:3128";
+    const std::wstring fallback = L"--launcher-fallback=stop ";
+    const auto measure = [](const char* name, const std::wstring& args, const unsigned runs, size_t skip = 0) -> int {
+        size_t calls = 0, bytes = 0;
+        {
+            chain::Invocation invocation;
+            memory_fault::Scope count;
+            REQUIRE(!invocation.Parse(args.c_str()) && invocation.forwarded == args.c_str() + skip);
+            REQUIRE(invocation.cloudProxy == L"http://127.0.0.1:3128");
+            calls = memory_fault::calls;
+            bytes = memory_fault::bytes;
+        }
+        LARGE_INTEGER frequency{}, start{}, end{};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&start);
+        for (unsigned i = 0; i < runs; ++i) {
+            chain::Invocation invocation;
+            REQUIRE(!invocation.Parse(args.c_str()) && invocation.cloudProxy == L"http://127.0.0.1:3128");
+        }
+        QueryPerformanceCounter(&end);
+        printf("ARGS %s runs=%u us=%.4f calls=%zu bytes=%zu\n", name, runs,
+            (end.QuadPart - start.QuadPart) * 1e6 / frequency.QuadPart / runs, calls, bytes);
+        return 0;
+    };
+    REQUIRE(!measure("default", proxy + L" --no-startup-window", 60000));
+    REQUIRE(!measure("fallback", fallback + proxy + L" --no-startup-window", 60000, fallback.size()));
+    std::wstring many = L"\"" + proxy + L"\"";
+    for (unsigned i = 0; i < 128; ++i) many += L" \"--feature-" + std::to_wstring(i) + L"=中文 测试\"";
+    REQUIRE(!measure("quoted128", many, 1000));
+    REQUIRE(!measure("long", proxy + L" " + std::wstring(32000, L'x'), 600));
+    REQUIRE(!measure("mixed", proxy + L" --text=\"中文 空格\" --mode=\\\"raw\\\" -- /proxy-server", 25000));
+    return 0;
+}
+
 static int BenchmarkEnvironment() {
     // A sorted 64-variable snapshot. No caller or machine settings enter either measurement.
     fixtureEnvironment = L"=C:=C:\\fixture";
@@ -803,6 +870,7 @@ static int CheckInstalledAlias() {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--check-installed-alias")) return CheckInstalledAlias();
+    if (argc == 2 && !wcscmp(argv[1], L"--benchmark-arguments")) return BenchmarkArguments();
     if (argc == 2 && !wcscmp(argv[1], L"--benchmark-environment")) return BenchmarkEnvironment();
     if (argc == 2 && !wcscmp(argv[1], L"--test-cloud-disabled")) return HasFixtureEnvironment(false) ? 0 : 1;
     if (argc == 4 && !wcscmp(argv[1], L"--proxy-server=http://proxy.invalid:3128") &&

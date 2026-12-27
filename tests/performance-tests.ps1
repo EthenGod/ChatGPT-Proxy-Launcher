@@ -27,6 +27,7 @@ function New-BenchmarkCase([string]$Area, [string]$Suite, [string[]]$Arguments) 
 }
 $cases = @(
     New-BenchmarkCase Launcher launcher @('--benchmark-lookup')
+    New-BenchmarkCase Launcher launcher @('--benchmark-arguments')
     New-BenchmarkCase Launcher launcher @('--benchmark-environment')
     New-BenchmarkCase Launcher startup-flow @($work, '--benchmark-flow')
     New-BenchmarkCase Chain chain @($work, '--benchmark-registration')

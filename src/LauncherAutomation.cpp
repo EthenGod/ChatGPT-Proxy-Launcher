@@ -12,24 +12,45 @@
 namespace chain {
 namespace {
 
-bool Token(PCWSTR& cursor, std::wstring& value) {
-    while (*cursor == L' ' || *cursor == L'\t') ++cursor;
-    if (!*cursor) return false;
-    PCWSTR start = cursor; bool quoted = false, hasQuote = false; size_t slashes = 0;
-    for (; *cursor; ++cursor) {
-        const wchar_t c = *cursor;
-        if (!quoted && (c == L' ' || c == L'\t')) break;
-        if (c == L'"') { hasQuote = true; if (slashes % 2 == 0) quoted = !quoted; }
-        slashes = c == L'\\' ? slashes + 1 : 0;
+// The caller owns the command tail. Only a complex quoted argument borrows
+// storage from CommandLineToArgvW. Both views are valid until the next Read.
+struct Argument {
+    std::wstring_view text;
+    native::LocalPtr<LPWSTR> decoded;
+
+    bool Read(PCWSTR& cursor) {
+        while (*cursor == L' ' || *cursor == L'\t') ++cursor;
+        if (!*cursor) return false;
+        const auto start = cursor;
+        bool quoted = false;
+        unsigned quotes = 0;
+        for (; *cursor; ++cursor) {
+            const wchar_t c = *cursor;
+            if (!quoted && (c == L' ' || c == L'\t')) break;
+            if (c != L'"') continue;
+            ++quotes;
+            auto escape = cursor;
+            while (escape > start && escape[-1] == L'\\') --escape;
+            if ((cursor - escape) % 2 == 0) quoted = !quoted;
+        }
+        if (quoted) throw automation::Invalid("unclosed-option-quote");
+        text = {start, static_cast<size_t>(cursor - start)};
+        if (!quotes) return true;
+        if (quotes == 2 && *start == L'"' && cursor[-1] == L'"' && cursor[-2] != L'\\') {
+            text.remove_prefix(1);
+            text.remove_suffix(1);
+            return true;
+        }
+        std::wstring command;
+        command.reserve(9 + text.size());
+        command.append(L"launcher ").append(text);
+        int count = 0;
+        decoded.reset(CommandLineToArgvW(command.c_str(), &count));
+        if (!decoded || count != 2) throw automation::Invalid("invalid-option");
+        text = decoded.get()[1];
+        return true;
     }
-    if (quoted) throw automation::Invalid("unclosed-option-quote");
-    if (!hasQuote) { value.assign(start, cursor); return true; }
-    int count = 0; auto argv = CommandLineToArgvW((L"launcher " + std::wstring(start, cursor)).c_str(), &count);
-    if (!argv) throw automation::Invalid("invalid-option");
-    native::LocalPtr<LPWSTR> ownedArguments(argv);
-    if (count == 2) value = argv[1];
-    if (count != 2) throw automation::Invalid("invalid-option"); return true;
-}
+};
 bool MayStartWith(PCWSTR cursor, std::wstring_view prefix) {
     while (*cursor == L' ' || *cursor == L'\t') ++cursor;
     for (const wchar_t c : prefix) {
@@ -47,15 +68,15 @@ int ReadDefaultProxy(Invocation& invocation, PCWSTR cursor) {
     while (*prefix == L'"' || cloudproxy::ArgumentSpace(*prefix)) ++prefix;
     if (!MayStartWith(prefix, cloudproxy::ServerPrefix)) return 0;
     try {
-        std::wstring first;
-        if (!Token(cursor, first)) return 0;
-        const auto server = cloudproxy::TrimArgument(first);
+        Argument first;
+        if (!first.Read(cursor)) return 0;
+        const auto server = cloudproxy::TrimArgument(first.text);
         if (server.substr(0, cloudproxy::ServerPrefix.size()) != cloudproxy::ServerPrefix) return 0;
         const auto endpoint = server.substr(cloudproxy::ServerPrefix.size());
         if (!cloudproxy::ValidEndpoint(endpoint)) return 0;
-        std::wstring token;
-        while (Token(cursor, token)) {
-            const auto arg = cloudproxy::TrimArgument(token);
+        Argument token;
+        while (token.Read(cursor)) {
+            const auto arg = cloudproxy::TrimArgument(token.text);
             if (arg == L"--") break;
             if (cloudproxy::ConflictingSwitch(arg)) return 0;
         }
@@ -66,24 +87,28 @@ int ReadDefaultProxy(Invocation& invocation, PCWSTR cursor) {
     return 0;
 }
 
-int ReadForwarded(Invocation& invocation, PCWSTR cursor) {
+int ReadForwarded(Invocation& invocation, PCWSTR cursor, std::wstring_view key = {}) {
     while (*cursor == L' ' || *cursor == L'\t') ++cursor;
     bool disabled = false, fallbackSeen = false;
-    while (MayStartWith(cursor, L"--launcher-")) {
-        PCWSTR next = cursor;
-        std::wstring key;
-        if (!Token(next, key)) break;
+    Argument token;
+    for (;;) {
+        auto next = cursor;
+        if (key.empty()) {
+            if (!MayStartWith(cursor, L"--launcher-") || !token.Read(next)) break;
+            key = token.text;
+        }
         if (key == cloudproxy::OffSwitch) {
             if (disabled) return 20;
             disabled = true;
         } else if (launch::IsOption(key)) {
             if (fallbackSeen || key.size() <= launch::Prefix.size()
-                || !launch::Parse(std::wstring_view(key).substr(launch::Prefix.size()), invocation.fallback)) return 20;
+                || !launch::Parse(key.substr(launch::Prefix.size()), invocation.fallback)) return 20;
             fallbackSeen = true;
         } else {
             if ((disabled || fallbackSeen) && (key == L"--launcher-check" || key == L"--launcher-info" || key == L"--launcher-chain")) return 20;
             break;
         }
+        key = {};
         cursor = next;
         while (*cursor == L' ' || *cursor == L'\t') ++cursor;
     }
@@ -103,24 +128,30 @@ int Invocation::Parse(PCWSTR raw) noexcept {
         // Ordinary launch retains the complete original tail and does not initialize JSON or COM.
         PCWSTR cursor = raw;
         // Windows allows quotes around any part of an option. Skip obvious non-options
-        // cheaply; Token decodes the actual first argument and locates its raw tail.
+        // cheaply; Read decodes the actual first argument and locates its raw tail.
         if (!MayStartWith(cursor, L"--launcher-")) return ReadDefaultProxy(*this, cursor);
-        std::wstring token;
-        if (!Token(cursor, token)) return 0;
-        if (token == cloudproxy::OffSwitch || launch::IsOption(token)) return ReadForwarded(*this, raw);
+        Argument argument;
+        if (!argument.Read(cursor)) return 0;
+        const auto& token = argument.text;
+        if (token == cloudproxy::OffSwitch || launch::IsOption(token)) return ReadForwarded(*this, cursor, token);
         if (token == L"--launcher-check") {
             mode = Mode::Check;
             return ReadForwarded(*this, cursor);
         }
-        if (token == L"--launcher-info") { mode = Mode::Info; if (Token(cursor, token)) return 20; return 0; }
+        if (token == L"--launcher-info") { mode = Mode::Info; if (argument.Read(cursor)) return 20; return 0; }
         if (token != L"--launcher-chain") return 0;
         mode = Mode::Chain; std::wstring path; bool feedback = false, delimiter = false;
-        while (Token(cursor, token)) {
+        while (argument.Read(cursor)) {
             if (token == L"--") { delimiter = true; break; }
-            const auto key = token; if (!Token(cursor, token)) return 20;
-            if (key == L"--result" && path.empty()) path = automation::FullPath(token);
-            else if (key == L"--feedback" && !feedback) { feedback = true; if (token != L"quiet" && token != L"notify") return 20; options.feedback = token == L"notify" ? 1 : 0; }
-            else return 20;
+            const bool result = token == L"--result" && path.empty();
+            const bool choice = token == L"--feedback" && !feedback;
+            if (!argument.Read(cursor)) return 20;
+            if (result) path = automation::FullPath(std::wstring(token));
+            else if (choice) {
+                feedback = true;
+                if (token != L"quiet" && token != L"notify") return 20;
+                options.feedback = token == L"notify" ? 1 : 0;
+            } else return 20;
         }
         if (!delimiter || path.size() < 5 || _wcsicmp(path.c_str() + path.size() - 5, L".json")) return 20;
         if (const int status = ReadForwarded(*this, cursor)) return status;

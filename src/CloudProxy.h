@@ -76,15 +76,13 @@ inline bool ConflictingSwitch(std::wstring_view arg) noexcept {
     else return false;
     const auto equals = arg.find(L'=');
     const auto key = arg.substr(0, equals);
-    const auto matches = [&](PCWSTR name) {
-        return CompareStringOrdinal(key.data(), static_cast<int>(key.size()), name, -1, TRUE) == CSTR_EQUAL;
+    const auto matches = [&](std::wstring_view name) {
+        return key.size() == name.size() && CompareStringOrdinal(key.data(), static_cast<int>(key.size()),
+            name.data(), static_cast<int>(name.size()), TRUE) == CSTR_EQUAL;
     };
     // Chromium bypass rules and Node NO_PROXY do not share a matching language.
     if (matches(L"proxy-bypass-list")) return equals != arg.npos && equals + 1 < arg.size();
-    for (const auto name : {L"proxy-server", L"no-proxy-server", L"proxy-pac-url",
-                            L"proxy-auto-detect", OffSwitch + 2}) {
-        if (matches(name)) return true;
-    }
-    return false;
+    return matches(L"proxy-server") || matches(L"no-proxy-server") || matches(L"proxy-pac-url") ||
+        matches(L"proxy-auto-detect") || matches(OffSwitch + 2);
 }
 } // namespace cloudproxy
