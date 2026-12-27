@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupProgramIcons.h"
+#include "SetupTypeIcons.h"
 #include "AutomationIO.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -94,16 +95,22 @@ std::wstring LocalResource(const std::wstring& input, const std::wstring& item, 
 }
 
 struct IconTable {
-    IWICImagingFactory* factory;
-    size_t budget;
+    size_t& budget;
+    ComPtr<IWICImagingFactory> factory;
+    bool initialized = false;
     Json images = Json::Array();
     // An extension alone is a type icon key. Resource keys always contain a full path.
     std::map<std::pair<std::wstring, int>, int> indices{};
 
-    int Lookup(const std::wstring& key, int index, bool type) {
-        if (key.empty()) return -1;
-        auto [slot, inserted] = indices.try_emplace({key, index}, -1);
-        if (!inserted) return slot->second;
+    explicit IconTable(size_t& remaining) : budget(remaining) {}
+
+    std::wstring Load(const std::wstring& key, int index, bool type) {
+        if (!initialized) {
+            initialized = true;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(&factory)))) return {};
+        }
+        if (!factory) return {};
         HICON handle = nullptr;
         if (type) {
             SHFILEINFOW info{};
@@ -115,8 +122,16 @@ struct IconTable {
             SHDefExtractIconW(key.c_str(), index, 0, &handle, nullptr, IconSize);
         }
         OwnedIcon icon(handle);
-        if (!icon) return -1;
-        auto png = EncodeIcon(factory, icon.get());
+        return icon ? EncodeIcon(factory.Get(), icon.get()) : std::wstring{};
+    }
+
+    int Lookup(const std::wstring& key, int index, bool type) {
+        if (key.empty()) return -1;
+        auto [slot, inserted] = indices.try_emplace({key, index}, -1);
+        if (!inserted) return slot->second;
+        static TypeIconCache cache;
+        auto png = type ? cache.Get(key, GetSystemMetrics(SM_CXICON), GetTickCount64(),
+            [&] { return Load(key, index, true); }) : Load(key, index, false);
         if (png.empty() || png.size() + 3 > budget) return -1;
         budget -= png.size() + 3; // quotes and comma
         slot->second = static_cast<int>(images.array.size());
@@ -127,11 +142,9 @@ struct IconTable {
 }
 
 automation::Json ProgramIcons(Json& rows, const std::vector<ProgramIconSource>& sources,
-    size_t remainingBytes, const std::wstring& isolatedRoot) {
-    ComPtr<IWICImagingFactory> factory;
-    if (rows.array.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&factory)))) return Json::Array();
-    IconTable table{factory.Get(), remainingBytes};
+    size_t& remainingBytes, const std::wstring& isolatedRoot) {
+    if (sources.size() != rows.array.size()) throw automation::Invalid("icon-source-count");
+    IconTable table(remainingBytes);
     // Names and statuses have first claim on the bridge budget. Optional artwork never evicts a row.
     constexpr size_t indexBytes = 16; // ,"icon": plus the bounded row index
     for (size_t i = 0; i < rows.array.size() && table.budget >= indexBytes; ++i) {

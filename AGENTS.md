@@ -11,7 +11,7 @@
 - `components/NoticeToasts.tsx` 显示临时提示；`ErrorDetails.tsx` 和 `features/setup/errors.ts` 解释原生错误码。检测来源、校验和保存错误码由 C ABI 原样传递，不能从文案猜测原因或提交状态。
 - `features/setup/SetupSkeleton.tsx` 提供加载骨架。`useSetupValidation.ts` 管理原生校验结果，`ArgumentPreview.tsx` 显示可选择的参数预览。模拟参数由 `platform/mock.ts` 生成。设置页共用样式在 `styles/setup.css`，主窗口权限在 `frontend/src-tauri/capabilities/main-window.json`。
 - `features/setup/SetupStatus.tsx` 显示底部的操作结果、退出提醒、输入问题入口和偏好警告。
-- `features/setup/CompanionPrograms.tsx` 显示附加程序。只读命令 `list_setup_programs` 合并普通启动目录和注册扩展。清单由现有 C++ 协议解析器校验。`src/CompanionDisplay.h` 只在配置器读取[展示文件](docs/companion-protocol-v1.md#扩展展示信息)并校验链接。`src/SetupProgramIcons.*` 读取本地图标资源和 Windows 文件类型图标。
+- `features/setup/CompanionPrograms.tsx` 显示附加程序。只读命令 `list_setup_programs` 合并普通启动目录和注册扩展。清单由现有 C++ 协议解析器校验。`src/CompanionDisplay.h` 只在配置器读取[展示文件](docs/companion-protocol-v1.md#扩展展示信息)并校验链接。`src/SetupProgramIcons.*` 读取本地图标资源和 Windows 文件类型图标。`src/SetupTypeIcons.h` 只短暂复用通用类型图标。
 - `features/setup/ProgramSettings.tsx` 和 `src/SetupProgramSettings.h` 管理注册程序设置、即时应用和重启。ChatRoute 控制器交接见 `extensions/chatroute/Restart.h`。
 - `src/SetupProgramToggle.h` 处理单项启停。注册扩展只改 `overrides.enabled`。普通入口在 `StartupApps` 和 `.cgl-disabled` 之间移动。
 - 链式启动的[管理员权限申请](docs/companion-elevation.md)由 `tools/check-companion-elevation.cpp` 离线预审，测试见 `tests/companion-elevation-tests.ps1`。`src/CompanionRunner.cpp` 在派发两类入口前检查启动器权限。

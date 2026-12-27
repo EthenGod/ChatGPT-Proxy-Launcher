@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "AutomationContract.h"
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -62,5 +63,15 @@ inline size_t Json::Members::size() const noexcept { return entries ? entries->s
 std::wstring FromUtf8(std::string_view text);
 std::string Utf8(const std::wstring& text);
 Json ParseJson(std::string_view bytes, size_t maximum = contract::JsonBytes);
+// For validated JSON values only. Does not normalize numeric spellings.
+bool SameJson(const Json& a, const Json& b);
+// Encoded byte counts include the final newline, without a NUL terminator.
+size_t JsonSize(const Json& value);
 std::string WriteJson(const Json& value);
+struct JsonBuffer {
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t size = 0;
+};
+// The hint only reserves scratch space. Excess output returns an empty buffer.
+JsonBuffer WriteJsonBuffer(const Json& value, size_t maximum, size_t hint = 0);
 }

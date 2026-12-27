@@ -47,13 +47,11 @@ setup::Result ResolvePaths(const uint8_t* bytes, size_t size, setup::Paths& path
 bool isolatedDark = true, isolatedCodexEnv = true;
 bool startupReminderShown = false;
 
-void Deliver(const Json& value, SetupBridgeBuffer& output) {
-    const auto bytes = automation::WriteJson(value);
-    if (bytes.size() > MaxResponseBytes) throw automation::Invalid("bridge-response-too-large");
-    auto memory = std::make_unique<uint8_t[]>(bytes.size());
-    std::memcpy(memory.get(), bytes.data(), bytes.size());
-    output.length = bytes.size();
-    output.data = memory.release();
+void Deliver(const Json& value, SetupBridgeBuffer& output, size_t hint = 0) {
+    auto encoded = automation::WriteJsonBuffer(value, MaxResponseBytes, hint);
+    if (!encoded.bytes) throw automation::Invalid("bridge-response-too-large");
+    output.length = encoded.size;
+    output.data = encoded.bytes.release();
 }
 
 void DeliverError(const setup::Result& result, SetupBridgeBuffer& output) {
@@ -109,7 +107,7 @@ struct ProgramList {
         if (!verification.empty()) row[L"verification"] = Json(verification);
         if (!candidate.empty()) row[L"candidate"] = Json(candidate);
         if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
-        const auto size = automation::WriteJson(row).size() + 1;
+        const auto size = automation::JsonSize(row) + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
         bytes += size;
         entries.array.push_back(std::move(row));
@@ -705,7 +703,7 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
     } while (FindNextFileW(search, &data));
     if (GetLastError() != ERROR_NO_MORE_FILES) list.incomplete = true;
 }
-Json Programs(const setup::Paths& paths, bool isolated) {
+void DeliverPrograms(const setup::Paths& paths, bool isolated, SetupBridgeBuffer& output) {
     ProgramList list;
     std::vector<std::wstring> activeTargets;
     const auto isolatedRoot = isolated ? automation::ParentPath(paths.defaultDirectory) : L"";
@@ -723,18 +721,21 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     // Optional text and icons share the remaining space after all launch entries.
     for (auto& row : list.entries.array) {
         if (!row.Has(L"display")) continue;
-        const auto bytes = automation::WriteJson(row.At(L"display")).size() + sizeof(",\"display\":") - 1;
+        const auto bytes = automation::JsonSize(row.At(L"display")) + sizeof(",\"display\":") - 1;
         if (bytes <= MaxResponseBytes - list.bytes) list.bytes += bytes;
         else row.object.erase(L"display");
     }
-    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, MaxResponseBytes - list.bytes, isolatedRoot);
+    size_t remaining = MaxResponseBytes - list.bytes;
+    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, remaining, isolatedRoot);
     std::sort(list.entries.array.begin(), list.entries.array.end(), [](const Json& a, const Json& b) {
         const auto order = CompareStringOrdinal(a.At(L"name").text.c_str(), -1, b.At(L"name").text.c_str(), -1, TRUE);
         return order == CSTR_EQUAL ? a.At(L"id").text < b.At(L"id").text : order == CSTR_LESS_THAN;
     });
     response[L"entries"] = std::move(list.entries);
     response[L"incomplete"] = Json(list.incomplete);
-    return response;
+    // The list already budgeted the UTF-8 response. Reuse the estimate to
+    // avoid growing the scratch buffer. Deliver still enforces the byte limit.
+    Deliver(response, output, MaxResponseBytes - remaining);
 }
 setup::Options ParseOptions(const Json& value) {
     value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory", L"downgradeFrom", L"downgradeTarget"});
@@ -1003,7 +1004,8 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
                 response[L"proofs"] = OnlineProofs(paths,request,isolated,response);
             } else {
                 request.Fields({});
-                response = Programs(paths, isolated);
+                DeliverPrograms(paths, isolated, *output);
+                return ERROR_SUCCESS;
             }
         } else if (action == SETUP_DIRECTORY || action == SETUP_ADD_PROGRAM) {
             const bool program = action == SETUP_ADD_PROGRAM;

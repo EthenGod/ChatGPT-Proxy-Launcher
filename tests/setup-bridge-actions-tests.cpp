@@ -222,9 +222,10 @@ int wmain(int argc, wchar_t** argv) {
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-alias")) return CheckRootPair(argv[2], argv[3], true, argv[4]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-siblings")) return CheckRootPair(argv[2], argv[3], false, argv[4]);
         const bool measureUpdates = argc == 4 && !wcscmp(argv[3], L"--benchmark-updates");
-        if (argc != 3 && !measureUpdates) return 2;
-        const auto measure = [measureUpdates](const char* label, auto&& action) {
-            if (!measureUpdates) return true;
+        const bool measurePrograms = argc == 4 && !wcscmp(argv[3], L"--benchmark-programs");
+        if (argc != 3 && !measureUpdates && !measurePrograms) return 2;
+        const auto measure = [measureUpdates, measurePrograms](const char* label, auto&& action) {
+            if (!measureUpdates && !measurePrograms) return true;
             constexpr int runs = 12;
             std::array<long long, runs> times{};
             size_t calls = 0, bytes = 0;
@@ -237,7 +238,7 @@ int wmain(int argc, wchar_t** argv) {
                 bytes += memory_fault::bytes;
             }
             std::sort(times.begin(), times.end());
-            printf("UPDATE %s median_us=%lld allocations=%zu bytes=%zu\n", label, times[runs/2], calls/runs, bytes/runs);
+            printf("%s %s median_us=%lld allocations=%zu bytes=%zu\n", measurePrograms ? "PROGRAMS" : "UPDATE", label, times[runs/2], calls/runs, bytes/runs);
             return true;
         };
         const bool benchmark = !wcscmp(argv[1], L"--benchmark-verification");
@@ -266,7 +267,6 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
         auto paths = BridgeTestPaths(root);
         const auto pathJson = BridgeTestPathJson(paths);
-        REQUIRE(SettingsPipe(false) && SettingsPipe(true));
         setup::Options options; options.directory = paths.defaultDirectory; options.proxy = true; options.port = L"7890";
         options.extra = L"\"\" \"中文 参数\" \"quote\\\"end\"";
         Json reply;
@@ -274,6 +274,37 @@ int wmain(int argc, wchar_t** argv) {
         auto call = [&](uint32_t action, const Json& request, bool useSystemPaths = false) {
             return CallAction(action, request, useSystemPaths ? nullptr : &pathJson, reply, commit);
         };
+        if (measurePrograms) {
+            std::wstring folder;
+            REQUIRE(setup::EnsureCompanionFolder(paths, folder));
+            for (int i = 0; i < 192; ++i)
+                Put(setup::Join(folder, L"sample-" + std::to_wstring(1000 + i) + L".cmd"), "");
+            const auto list = [&] {
+                return call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && !commit && !reply.At(L"incomplete").Bool()
+                    && reply.At(L"entries").array.size() == 192;
+            };
+            REQUIRE(list() && measure("list-192", list));
+            {
+                REQUIRE(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+                struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+                Json rows = Json::Array();
+                rows.array.push_back(Json::Object());
+                rows.array.front()[L"path"] = Json(setup::Join(folder, L"sample-1000.cmd"));
+                const std::vector<setup::ui::ProgramIconSource> sources(1);
+                const auto icons = [&] {
+                    size_t budget = MaxResponseBytes;
+                    const auto images = setup::ui::ProgramIcons(rows, sources, budget, root);
+                    return images.array.size() == 1 && rows.array.front().At(L"icon").Integer(0,0) == 0;
+                };
+                REQUIRE(icons());
+                REQUIRE(measure("type-icon-x16", [&] {
+                    for (unsigned i = 0; i < 16; ++i) if (!icons()) return false;
+                    return true;
+                }));
+            }
+            return 0;
+        }
+        REQUIRE(SettingsPipe(false) && SettingsPipe(true));
         REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && commit == 0);
         REQUIRE(reply.At(L"entries").array.empty() && !reply.At(L"incomplete").Bool());
         auto arbitrary = Json::Object(); arbitrary[L"path"] = Json(root);

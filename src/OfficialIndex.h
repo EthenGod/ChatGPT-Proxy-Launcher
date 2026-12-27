@@ -104,7 +104,7 @@ inline Json Open(const Json& envelope,const std::map<std::wstring,std::wstring>&
 }
 inline github::Names Denials(const Json& values) {
     github::Names denied;
-    Check(values.type==Json::Type::Array && values.array.size()<=32 && automation::WriteJson(values).size()<=3000);
+    Check(values.type==Json::Type::Array && values.array.size()<=32 && automation::JsonSize(values)<=3000);
     for (const auto& v:values.array) {
         const auto& s=v.String(170);
         const auto sep=s.find(L':');

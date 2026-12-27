@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <limits>
 #include <emmintrin.h>
+#include <intrin.h>
 
 namespace automation {
 Json Json::Number(long long value) { Json j; j.type = Type::Number; j.text = std::to_wstring(value); return j; }
@@ -114,26 +115,38 @@ std::wstring FromUtf8(std::string_view text) {
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), n)) throw Invalid("invalid-utf8");
     return out;
 }
-std::string Utf8(const std::wstring& text) {
-    if (text.empty()) return {};
+static int Utf8Size(const std::wstring& text) {
+    if (text.empty()) return 0;
     if (text.size() > INT_MAX) throw Invalid("text-too-large");
     const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
     if (!n) throw Invalid("invalid-unicode");
+    return n;
+}
+static void Encode(const std::wstring& text, char* output, int n) {
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), output, n, nullptr, nullptr) != n)
+        throw Invalid("invalid-unicode");
+}
+std::string Utf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    const auto n = Utf8Size(text);
     std::string out(n, '\0');
-    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), n, nullptr, nullptr)) throw Invalid("invalid-unicode");
+    Encode(text, out.data(), n);
     return out;
 }
 namespace {
 bool IsPlainStringChar(wchar_t c) noexcept { return c >= 32 && c != L'"' && c != L'\\'; }
 // x64 includes SSE2. Stop at a quote, backslash or any unsigned code unit
 // below U+0020. Never load a block past the input, even on truncated JSON.
+int EscapeMask(__m128i block) noexcept {
+    const auto control = _mm_cmpeq_epi16(_mm_subs_epu16(block, _mm_set1_epi16(31)), _mm_setzero_si128());
+    const auto escape = _mm_or_si128(_mm_cmpeq_epi16(block, _mm_set1_epi16('"')),
+        _mm_cmpeq_epi16(block, _mm_set1_epi16('\\')));
+    return _mm_movemask_epi8(_mm_or_si128(control, escape));
+}
 size_t PlainEnd(std::wstring_view value, size_t i) noexcept {
     for (; value.size() - i >= 8; i += 8) {
         const auto block = _mm_loadu_si128(reinterpret_cast<const __m128i*>(value.data() + i));
-        const auto control = _mm_cmpeq_epi16(_mm_subs_epu16(block, _mm_set1_epi16(31)), _mm_setzero_si128());
-        const auto escape = _mm_or_si128(_mm_cmpeq_epi16(block, _mm_set1_epi16('"')),
-            _mm_cmpeq_epi16(block, _mm_set1_epi16('\\')));
-        if (_mm_movemask_epi8(_mm_or_si128(control, escape))) break;
+        if (EscapeMask(block)) break;
     }
     while (i < value.size() && IsPlainStringChar(value[i])) ++i;
     return i;
@@ -238,11 +251,40 @@ public:
     explicit Reader(std::wstring text) : s(std::move(text)) {}
     Json Read() { if (Peek() == 0xfeff) ++p; auto value = Value(0); Space(); if (p != s.size()) throw Invalid("json-trailing-data"); return value; }
 };
+// Compare parsed values directly. Object keys are sorted by Members. Number
+// spelling and array order matter, just as they do in the serialized form.
+bool Equal(const Json& a, const Json& b, unsigned depth) {
+    if (depth > contract::OutputDepth) throw Invalid("json-too-deep");
+    if (a.type != b.type) return false;
+    switch (a.type) {
+    case Json::Type::Null: return true;
+    case Json::Type::Boolean: return a.boolean == b.boolean;
+    case Json::Type::String:
+    case Json::Type::Number: return a.text == b.text;
+    case Json::Type::Array:
+        if (a.array.size() != b.array.size()) return false;
+        for (size_t i = 0; i < a.array.size(); ++i)
+            if (!Equal(a.array[i], b.array[i], depth + 1)) return false;
+        return true;
+    case Json::Type::Object: {
+        if (a.object.size() != b.object.size()) return false;
+        auto it = b.object.begin();
+        for (const auto& item : a.object) {
+            if (item.first != it->first || !Equal(item.second, it->second, depth + 1)) return false;
+            ++it;
+        }
+        return true;
+    }
+    }
+    return false;
+}
+
 void AppendString(std::wstring& out, const std::wstring& value) {
     constexpr wchar_t hex[] = L"0123456789abcdef";
     // Leave room for closing delimiters after a large leaf. A single trailing
     // brace should not force a second allocation of the whole document.
-    out.reserve(out.size() + value.size() + 2 + (value.size() >= 256 ? contract::OutputDepth + 1 : 0));
+    if (out.capacity() - out.size() < value.size() + 2)
+        out.reserve(out.size() + value.size() + 2 + (value.size() >= 256 ? contract::OutputDepth + 1 : 0));
     out += L'"';
     const size_t prefix = PlainEnd(value, 0);
     out.append(value, 0, prefix);
@@ -258,7 +300,38 @@ void AppendString(std::wstring& out, const std::wstring& value) {
     }
     out += L'"';
 }
-void Append(std::wstring& out, const Json& j, unsigned depth) {
+// Count only. Walk the same keys and delimiters as the writer, and use
+// Windows for UTF-8 lengths when text is not purely ASCII.
+struct ByteCount {
+    size_t total = 0;
+    void operator+=(wchar_t) { ++total; }
+    void operator+=(const wchar_t* s) { total += wcslen(s); }
+    void operator+=(const std::wstring& number) { total += number.size(); }
+};
+void AppendString(ByteCount& out, const std::wstring& value) {
+    size_t bytes = value.size() + 2;
+    bool ascii = true;
+    for (size_t i = 0; i < value.size();) {
+        if (value.size() - i >= 8) {
+            const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(value.data() + i));
+            const auto high = _mm_and_si128(v, _mm_set1_epi16(-128));
+            if (_mm_movemask_epi8(_mm_cmpeq_epi16(high, _mm_setzero_si128())) != 0xffff) ascii = false;
+            const auto mask = EscapeMask(v);
+            if (!mask) { i += 8; continue; }
+            unsigned long first;
+            _BitScanForward(&first, mask);
+            i += first / 2;
+        }
+        const auto c = value[i++];
+        if (c < 32) bytes += 5;
+        else if (c == L'"' || c == L'\\') ++bytes;
+        else if (c >= 128) ascii = false;
+    }
+    if (!ascii) bytes += Utf8Size(value) - value.size();
+    out.total += bytes;
+}
+template<class Output>
+void Append(Output& out, const Json& j, unsigned depth) {
     if (depth > contract::OutputDepth) throw Invalid("json-too-deep");
     switch (j.type) {
     case Json::Type::Null: out += L"null"; break;
@@ -278,10 +351,26 @@ Json ParseJson(std::string_view bytes, size_t maximum) {
     if (bytes.empty() || bytes.size() > maximum) throw Invalid("invalid-json-size");
     return Reader(FromUtf8(bytes)).Read();
 }
-std::string WriteJson(const Json& value) {
+bool SameJson(const Json& a, const Json& b) { return Equal(a, b, 0); }
+size_t JsonSize(const Json& value) {
+    ByteCount count;
+    Append(count, value, 0);
+    return count.total + 1;
+}
+static std::wstring Document(const Json& value, size_t reserve = 0) {
     std::wstring out;
+    if (reserve) out.reserve(reserve);
     Append(out, value, 0);
     out += L'\n';
-    return Utf8(out);
+    return out;
+}
+std::string WriteJson(const Json& value) { return Utf8(Document(value)); }
+JsonBuffer WriteJsonBuffer(const Json& value, size_t maximum, size_t hint) {
+    const auto text = Document(value, std::min(maximum, hint));
+    const size_t size = Utf8Size(text);
+    if (size > maximum) return {};
+    std::unique_ptr<uint8_t[]> bytes(new uint8_t[size]);
+    Encode(text, reinterpret_cast<char*>(bytes.get()), static_cast<int>(size));
+    return {std::move(bytes), size};
 }
 }

@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <type_traits>
 #include "MemoryFault.h"
+#include "json-benchmark.h"
+#include "../src/SetupTypeIcons.h"
+#include <atomic>
+#include <thread>
 
 static int taskAllocations = 0, localAllocations = 0;
 static HRESULT WINAPI TestKnownFolder(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR* path) {
@@ -142,7 +146,117 @@ static int TextAllocations() {
     return 0;
 }
 
-int main() {
+static int TypeIcons() {
+    using Cache = setup::ui::TypeIconCache;
+    Cache cache;
+    size_t calls = 0;
+    auto load = [&] { return std::to_wstring(++calls); };
+    REQUIRE(cache.Get(L".cmd", 32, 100, load) == L"1");
+    REQUIRE(cache.Get(L".cmd", 32, 99 + Cache::LifetimeMs, load) == L"1");
+    REQUIRE(cache.Get(L".cmd", 32, 100 + Cache::LifetimeMs, load) == L"2");
+    REQUIRE(cache.Get(L".cmd", 48, 101 + Cache::LifetimeMs, load) == L"3");
+    REQUIRE(cache.Get(L".unknown", 32, 100, load) == L"4");
+    REQUIRE(cache.Get(L".unknown", 32, 100, load) == L"5");
+    REQUIRE(cache.Get(L".ps1", 32, 100, [] { return std::wstring{}; }).empty());
+    REQUIRE(cache.Get(L".ps1", 32, 101, [] { return std::wstring(Cache::MaxChars + 1, L'a'); }).size() == Cache::MaxChars + 1);
+    REQUIRE(cache.Get(L".ps1", 32, 102, load) == L"6");
+    // A late producer must not overwrite a newer completion. The loader runs outside the lock.
+    const auto delayed = cache.Get(L".bat", 32, 10, [&] {
+        const auto newer = cache.Get(L".bat", 32, 20, load);
+        return newer + L"-old";
+    });
+    REQUIRE(delayed == L"7-old" && cache.Get(L".bat", 32, 21, load) == L"7" && calls == 7);
+
+    std::atomic<bool> valid{true};
+    const auto worker = [&](int pixels) {
+        const auto expected = std::to_wstring(pixels);
+        for (unsigned i = 0; i < 1000; ++i)
+            if (cache.Get(L".py", pixels, 1000 + i, [&] { return expected; }) != expected) valid = false;
+    };
+    std::thread other(worker, 32);
+    worker(48);
+    other.join();
+    REQUIRE(valid);
+    puts("PASS type icon cache size, lifetime, rejection, late writes and concurrent refreshes");
+    return 0;
+}
+
+static int JsonOutput() {
+    using namespace automation;
+    // Parsed equivalence is exact, including numeric spelling, types and array order.
+    const char* samples[] = {
+        "null", "true", "false", "0", "-0", "1", "1.0", "1e0", "1E+0", "\"1\"", "\"\"",
+        "{}", "[]", "[1,2]", "[2,1]", "[1]", R"({"a":1})", R"({"b":1})",
+        R"({"a":1,"b":[null,false,{}]})", R"({"b":[null, false, {}],"\u0061":1})",
+        R"({"b":[null, true, {}],"a":1})", R"({"中":"😀"})", R"({"\u4e2d":"\ud83d\ude00"})"
+    };
+    for (const auto left : samples) {
+        const auto a = ParseJson(left);
+        const auto wire = WriteJson(a);
+        REQUIRE(JsonSize(a) == wire.size());
+        for (const auto right : samples) {
+            const auto b = ParseJson(right);
+            const bool match = wire == WriteJson(b);
+            memory_fault::Scope fail(0);
+            REQUIRE(SameJson(a, b) == match);
+        }
+    }
+    for (size_t length = 0; length < 32; ++length) {
+        std::wstring text(length, L'a');
+        text += L"\"\\\u007f\u0080\u07ff\u0800中😀\U0010ffff";
+        for (wchar_t c = 0; c < 32; ++c) text += c;
+        text.append(length, L'z');
+        auto row = Json::Object();
+        REQUIRE(row.Insert(std::wstring(text), Json(text)));
+        const auto wire = WriteJson(row);
+        {
+            memory_fault::Scope fail(0);
+            REQUIRE(JsonSize(row) == wire.size());
+        }
+        auto limited = WriteJsonBuffer(row, wire.size() - 1, SIZE_MAX);
+        REQUIRE(!limited.bytes && !limited.size);
+        for (const size_t hint : {size_t{}, wire.size()}) {
+            auto buffer = WriteJsonBuffer(row, wire.size(), hint);
+            REQUIRE(buffer.bytes && buffer.size == wire.size());
+            REQUIRE(std::memcmp(buffer.bytes.get(), wire.data(), wire.size()) == 0);
+        }
+    }
+    for (const auto c : {0xd800, 0xdc00}) {
+        Json bad(std::wstring(16, static_cast<wchar_t>(c)));
+        try { JsonSize(bad); REQUIRE(false); } catch (const Invalid&) {}
+        try { WriteJsonBuffer(bad, 1024); REQUIRE(false); } catch (const Invalid&) {}
+    }
+    Json nested;
+    for (unsigned i = 0; i <= contract::OutputDepth; ++i) {
+        auto parent = Json::Array();
+        parent.array.push_back(std::move(nested));
+        nested = std::move(parent);
+    }
+    try { JsonSize(nested); REQUIRE(false); } catch (const Invalid&) {}
+    try { SameJson(nested, nested); REQUIRE(false); } catch (const Invalid&) {}
+    const Json payload(std::wstring(24000, L'a'));
+    const auto size = JsonSize(payload);
+    for (int failAt = 0; failAt < 2; ++failAt) {
+        try {
+            memory_fault::Scope fail(failAt);
+            WriteJsonBuffer(payload, size, size);
+            REQUIRE(false);
+        } catch (const std::bad_alloc&) {}
+    }
+    {
+        memory_fault::Scope count;
+        auto result = WriteJsonBuffer(payload, size, size);
+        REQUIRE(result.bytes && result.size == size && memory_fault::calls == 2);
+    }
+    puts("PASS JSON exact comparison, allocation-free sizes, bounded buffers and failure recovery");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--benchmark-json")) return json_benchmark::Measure();
+    if (argc != 1) return 2;
+    REQUIRE(TypeIcons() == 0);
+    REQUIRE(JsonOutput() == 0);
     REQUIRE(JsonStorage() == 0);
     REQUIRE(TextAllocations() == 0);
     unsigned failedPaths = 0, succeededPaths = 0, failedErrors = 0;

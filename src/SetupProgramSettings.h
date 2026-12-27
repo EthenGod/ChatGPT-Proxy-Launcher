@@ -87,7 +87,7 @@ inline bool LegacyRoute(const chain::Entry& entry, Json& manifest, const Json& o
     previous[L"schemaVersion"]=Json::Number(1);
     previous.object.erase(L"priority"); previous.object.erase(L"settings");
     previous[L"config"]=canonical.At(L"config");
-    if (automation::WriteJson(canonical)!=automation::WriteJson(previous)) return false;
+    if (!automation::SameJson(canonical,previous)) return false;
     const auto& cfg=entry.config;
     const auto port=static_cast<USHORT>(cfg.At(L"socksPort").Integer(1,65535));
     const auto rtc=cfg.At(L"rtcSocksPort").Integer(0,65535), quic=cfg.At(L"quicSocksPort").Integer(0,65535);
@@ -121,7 +121,7 @@ inline PCWSTR RestartRoute(const Paths& paths,const chain::Entry& entry,Json man
     NormalizeRoute(manifest);
     auto expected=automation::ParseJson(chatroute::Asset(107,false));
     NormalizeRoute(expected);
-    if (automation::WriteJson(manifest)!=automation::WriteJson(expected) ||
+    if (!automation::SameJson(manifest,expected) ||
         !entry.config.At(L"requestElevation").Bool()) return L"unconfirmed";
     const auto status=route::RestartController(entry.target,
         static_cast<USHORT>(entry.config.At(L"socksPort").Integer(1,65535)),
@@ -181,7 +181,7 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
     for (const auto& f : fields.array) {
         const auto& key=f.At(L"key").String();
         const auto& value=values.At(key.c_str());
-        if (automation::WriteJson(value)!=automation::WriteJson(f.At(L"default"))) changed[key.c_str()]=value;
+        if (!automation::SameJson(value,f.At(L"default"))) changed[key.c_str()]=value;
     }
     if (changed.object.empty()) merged.object.erase(L"settings");
     const auto effective=chain::ParseManifest(path,manifest,merged,local);
@@ -202,7 +202,7 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
         active[key.c_str()]=now;
         const bool waits=f.Has(L"when") && deferred.count(f.At(L"when").At(L"key").String());
         if (waits || apply!=L"immediate") deferred.insert(key);
-        if (upgrading || automation::WriteJson(now)==automation::WriteJson(get(original,overrides))) continue;
+        if (upgrading || automation::SameJson(now,get(original,overrides))) continue;
         if (apply==L"restart") needsRestart=true;
         else if (apply==L"immediate" && !waits) immediate[key.c_str()]=now;
         else next=true;

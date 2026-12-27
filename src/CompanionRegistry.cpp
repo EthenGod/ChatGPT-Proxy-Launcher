@@ -111,7 +111,7 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         }
     } else if (exists) {
         OwnedRecord(*current); previous = automation::ReadBytes(current->path);
-        if (automation::WriteJson(automation::ParseJson(previous)) != automation::WriteJson(current->json)) throw Invalid("registration-changed");
+        if (!automation::SameJson(automation::ParseJson(previous), current->json)) throw Invalid("registration-changed");
     }
     if (expectedRecord && (!exists || *expectedRecord != previous)) throw automation::IoError(ERROR_RETRY);
     data[L"id"] = Json(id);
