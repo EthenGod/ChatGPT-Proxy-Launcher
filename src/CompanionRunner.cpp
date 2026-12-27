@@ -11,6 +11,7 @@
 #include <sddl.h>
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <utility>
 
 namespace chain {
@@ -206,7 +207,7 @@ struct PendingChecker {
     Handle process;
     ULONGLONG began=0, deadline=0;
     size_t index=0;
-    Json Collect() const {
+    std::optional<Json> Collect(bool full) const try {
         const auto now=GetTickCount64();
         const auto status=WaitForSingleObject(process.value,deadline>now?static_cast<DWORD>(deadline-now):0);
         DWORD code=0;
@@ -214,7 +215,11 @@ struct PendingChecker {
         if (status==WAIT_TIMEOUT) return Item(updates::CheckerId,L"timeout-running",L"ready-timeout",1,elapsed);
         if (status!=WAIT_OBJECT_0 || !GetExitCodeProcess(process.value,&code))
             return Item(updates::CheckerId,L"tracking-unknown",L"exit-query-failed",1,elapsed);
+        if (!code && !full) return std::nullopt;
         return Item(updates::CheckerId,code?L"failed":L"completed",code?L"exit-code-"+std::to_wstring(code):L"",1,elapsed);
+    } catch (const std::bad_alloc&) {
+        // A transient failure must not leave an interim entry in the report.
+        return Item(updates::CheckerId,L"tracking-unknown",L"exit-query-failed",1,GetTickCount64()-began);
     }
 };
 // Share only data that belongs to this synchronous dispatch. A fresh attempt
@@ -265,9 +270,14 @@ std::string EncodeContext(const Entry& e, const Execution& run, const ReplyIdent
     };
     return automation::WriteBoundedObject(context, rules::JsonBytes, "context-too-large");
 }
-void ReleaseInput(Entry& e) noexcept {
-    e.config = Json{};
-    std::vector<std::wstring>().swap(e.arguments);
+void ReleaseInput(Entry& e) {
+    // Config is a validated object. Clear in place: even constructing an empty
+    // replacement can allocate an iterator proxy in the debug runtime.
+    e.config.object.clear();
+    if (e.arguments.capacity()) {
+        e.arguments.clear();
+        e.arguments.shrink_to_fit();
+    }
 }
 std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
     using companions::Kind;
@@ -407,7 +417,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             pending->process.Reset(pi.hProcess);
             pending->began=began;
             pending->deadline=deadline;
-            return {L"pending",L"",false,false};
+            return {}; // The process handle owns completion until Collect.
         }
         process.Reset(pi.hProcess);
     }
@@ -641,8 +651,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             if (options.needResult) items.array.reserve(records.size());
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;
-                // Notifications only use failures. Prerequisites still consume every
-                // status. A pending checker keeps its slot until Collect resolves it.
+                // Notifications only use failures. Prerequisites still consume every status.
                 const auto record = [&](PCWSTR status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
                     ReleaseInput(e);
                     success[i] = rules::DependencyReady(status);
@@ -702,6 +711,9 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                             Sleep(e.delay);
                             if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
                         }
+                        // An overlapping checker is a leaf. Preserve its position, never
+                        // publish an interim state, and build its result at most once.
+                        if (overlap && pending.process) continue;
                         record(outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
                 }
@@ -713,8 +725,10 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             LegacyObserver observer(items, records, options.needResult);
             companions::RunFolder(legacy, chat, legacyStart, &observer, endOfChain);
         } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
-        if (pending.process && pending.index<items.array.size() && items.array[pending.index].At(L"status").text==L"pending")
-            items.array[pending.index]=pending.Collect();
+        if (pending.process) {
+            if (auto item = pending.Collect(options.needResult))
+                items.array.insert(items.array.begin() + pending.index, std::move(*item));
+        }
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
             report[L"exitCode"] = Json::Number(10); report[L"chainStatus"] = Json(L"partial");
         }

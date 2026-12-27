@@ -25,8 +25,10 @@ static ULONGLONG contextDelay = 0;
 enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory, AfterDrain };
 static Handoff handoff = Handoff::Normal;
 static bool measuringReady = false, rejectExistingWait = false;
+static bool failCheckerCollection = false;
 static BOOL WINAPI TestExitCode(HANDLE process, LPDWORD result) {
     ++taskExitReads;
+    if (std::exchange(failCheckerCollection, false)) throw std::bad_alloc();
     if (familySample == Family::LateExit) contextDelay = 3050;
     return GetExitCodeProcess(process, result);
 }
@@ -364,7 +366,14 @@ struct Case {
         command.replaceManifest = replace; command.request = request; return setup::RunAutomation(command, paths, {nullptr, 0}, Disable, true);
     }
     void Register() { auto r = Call(L"companion-register"); if (r.At(L"exitCode").Integer(0, 255)) throw Invalid(automation::Utf8(r.At(L"code").String()).c_str()); }
-    Json Run() { chain::RunOptions o; o.root = paths.defaultDirectory; o.launcher = Join(root, L"ChatGPTProxyLauncher.exe"); o.feedback = 0; return chain::Run(o, L"C:\\isolated\\ChatGPT.exe", Legacy); }
+    Json Run(bool full = true) {
+        chain::RunOptions o;
+        o.root = paths.defaultDirectory;
+        o.launcher = Join(root, L"ChatGPTProxyLauncher.exe");
+        o.feedback = 0;
+        o.needResult = full;
+        return chain::Run(o, L"C:\\isolated\\ChatGPT.exe", Legacy);
+    }
     Json Capture(unsigned attempt = 1) { return automation::ParseJson(automation::ReadBytes(Join(root, L"capture-" + std::to_wstring(attempt) + L".json"))); }
 };
 static const Json& Last(const Json& report) { return report.At(L"entries").array.back(); }
@@ -612,6 +621,12 @@ static int CheckContextEncoding(bool benchmark) {
     try { (void)encode(); REQUIRE(false); }
     catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "context-too-large"); }
     REQUIRE(entry.config.At(L"padding").text == std::wstring(12000, L'\n'));
+    {
+        memory_fault::Scope noAllocation(0);
+        chain::ReleaseInput(entry);
+        chain::ReleaseInput(entry);
+        REQUIRE(!memory_fault::calls && entry.config.object.empty() && !entry.arguments.capacity());
+    }
     entry.config = Json::Object();
     auto* node = &entry.config;
     for (unsigned i = 2; i < OutputDepth; ++i) {
@@ -1541,6 +1556,27 @@ int wmain(int argc, wchar_t** argv) {
             const auto result=checker.Run();
             REQUIRE(companions::reserveScans == 1);
             REQUIRE(chain::deploymentReads==reads+2);
+            // Simulate one transient allocation failure during final collection.
+            // Neither the public result nor the notification may contain an interim status.
+            for (const bool includeSuccesses : {true, false}) {
+                checker.document[L"config"][L"capture"] = Json(Join(checker.root, includeSuccesses ? L"failed" : L"quiet-failed"));
+                checker.Save();
+                failCheckerCollection = true;
+                const auto interrupted = checker.Run(includeSuccesses);
+                REQUIRE(!failCheckerCollection && interrupted.At(L"exitCode").Integer(0,255) == 10);
+                REQUIRE(interrupted.At(L"chainStatus").String() == L"partial");
+                const auto& partial = interrupted.At(L"entries").array;
+                REQUIRE(partial.size() == (includeSuccesses ? 2u : 1u));
+                REQUIRE(partial.front().At(L"id").String() == updates::CheckerId);
+                REQUIRE(partial.front().At(L"status").String() == L"tracking-unknown");
+                REQUIRE(partial.front().At(L"code").String() == L"exit-query-failed");
+                REQUIRE(!includeSuccesses || partial.back().At(L"status").String() == L"started-unverified");
+            }
+            checker.document[L"config"][L"capture"] = Json(Join(checker.root, L"quiet"));
+            checker.Save();
+            const auto quiet = checker.Run(false);
+            REQUIRE(quiet.At(L"exitCode").Integer(0,255) == 0 && quiet.At(L"entries").array.empty());
+            REQUIRE(GetFileAttributesW(Join(checker.root, L"quiet-1.json").c_str()) != INVALID_FILE_ATTRIBUTES);
             releaseChecker.clear();
             updates::approved=false;
             REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==2);

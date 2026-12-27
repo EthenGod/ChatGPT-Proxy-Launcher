@@ -762,7 +762,9 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
             if (code != expected) printf("Failure case %u, explicit chain %u: expected %d, got %d\n", failure, explicitChain, expected, code);
             REQUIRE(code == expected);
             if (explicitChain) {
-                const auto result = automation::ParseJson(automation::ReadBytes(output));
+                const auto bytes = automation::ReadBytes(output);
+                const auto result = automation::ParseJson(bytes);
+                REQUIRE(bytes == automation::WriteJson(result));
                 REQUIRE(result.At(L"schemaVersion").Integer(1, 1) == automation::contract::ChainProtocol);
                 REQUIRE(result.At(L"operation").String() == L"chain-run" && result.At(L"exitCode").Integer(0, 255) == code);
                 REQUIRE(result.At(L"chainStatus").String() == L"partial" &&

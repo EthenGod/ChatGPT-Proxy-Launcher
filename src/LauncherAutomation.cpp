@@ -178,7 +178,7 @@ int Invocation::Finish(DWORD nativeError, Json* report) noexcept {
             // handle and durable write as a regular report, without allocating.
             static_assert(automation::contract::ChainProtocol == 1);
             output.WriteLiteral(R"({"chainStatus":"partial","chatgpt":{"nativeError":0,"processCreated":true},)"
-                                R"("entries":[],"exitCode":10,"operation":"chain-run","schemaVersion":1})");
+                                R"("entries":[],"exitCode":10,"operation":"chain-run","schemaVersion":1})" "\n");
             return 10;
         }
         // The caller owns the report. Enrich it in place, retaining entries on a failed write.

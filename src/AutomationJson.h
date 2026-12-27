@@ -33,6 +33,7 @@ struct Json {
         Members(Members&&) noexcept = default;
         size_t size() const noexcept;
         bool empty() const noexcept { return size() == 0; }
+        void clear() noexcept { entries.reset(); }
         void erase(const wchar_t* key);
         auto begin() const;
         auto end() const;
