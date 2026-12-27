@@ -84,8 +84,25 @@ void TestGroup(SOCKET proxy,bool measure,bool small=false) {
             }
             return total;
         };
-        if(small)Snapshot().print("short_messages");
-        else {
+        if(small) {
+            Snapshot().print("short_messages");
+            // Sample across the one-second buffer cleanup boundary. Count
+            // workers that ran, not scheduler wakeups or the test thread.
+            Sleep(120);
+            ULONG64 before[std::size(flows)]{};
+            for(size_t i=0;i<std::size(flows);++i)
+                CHECK(QueryThreadCycleTime(flows[i].thread.native_handle(),&before[i]));
+            Sleep(1150);
+            ULONG64 cycles=0;
+            unsigned activeThreads=0;
+            for(size_t i=0;i<std::size(flows);++i) {
+                ULONG64 now{};
+                CHECK(QueryThreadCycleTime(flows[i].thread.native_handle(),&now));
+                cycles+=now-before[i];
+                if(now>before[i])++activeThreads;
+            }
+            printf("short_idle_threads=%u short_idle_cycles=%llu\n",activeThreads,cycles);
+        } else {
             Sleep(1500);
             const auto workers=relayCycles();
             Snapshot idle;
@@ -127,6 +144,8 @@ void MeasureStream(SOCKET proxy) {
     f.open(proxy,false);
     std::string block(65536,'s');
     f.exchange(block);
+    ULONG64 before{},after{};
+    CHECK(QueryThreadCycleTime(f.thread.native_handle(),&before));
     const auto start=Clock::now();
     const auto cycles=Snapshot().cycles;
     std::thread writer([&]{
@@ -141,8 +160,9 @@ void MeasureStream(SOCKET proxy) {
     writer.join();
     char end;
     CHECK(!recv(f.server,&end,1,0));
-    printf("stream64MiB_cycles=%llu elapsed_ms=%.2f\n",Snapshot().cycles-cycles,
-        std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+    CHECK(QueryThreadCycleTime(f.thread.native_handle(),&after));
+    printf("stream64MiB_cycles=%llu elapsed_ms=%.2f relay_cycles=%llu\n",Snapshot().cycles-cycles,
+        std::chrono::duration<double,std::milli>(Clock::now()-start).count(),after-before);
     CHECK(!shutdown(f.server,SD_SEND));
     f.join();
 }

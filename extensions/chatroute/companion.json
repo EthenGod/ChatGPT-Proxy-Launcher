@@ -3,7 +3,7 @@
   "priority": "high",
   "id": "io.github.ethengod.chatroute",
   "name": "ChatRoute",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "requires": ["ready-file-v1"],
   "entry": {
     "runtime": "exe",

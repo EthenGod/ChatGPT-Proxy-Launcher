@@ -394,7 +394,7 @@ bool LibraryAvailable(){
             relay::api.HelperCompileFilter(relay::initialFilter(true,true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
     } catch(...) { return false; }
 }
-int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
+int Serve(Session& session,HANDLE owner,USHORT port,Signals& signals){
     using namespace relay;
     if(!LibraryAvailable()){Set(session,LibraryFailed);return 11;}
     if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
@@ -414,7 +414,7 @@ int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals){
             static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort),&update);
         Pulse(session);
         Set(session,Online);
-        if(!SetEvent(signals.ready.value))ending=true;
+        if(!signals.SignalReady())ending=true;
         while(!ending && !Stopped(session) && signals.wait(owner,monitor.native_handle()))
             Pulse(session);
         Set(session,Closing);

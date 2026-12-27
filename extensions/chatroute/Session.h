@@ -62,15 +62,28 @@ inline ULONGLONG ActiveMillis() {
     ULONGLONG ticks{};
     return QueryUnbiasedInterruptTime(&ticks) ? ticks/10000 : GetTickCount64();
 }
+// Sleep is excluded from ActiveMillis. Never extend a heartbeat when the
+// timestamp is invalid, and never poll faster just because a deadline passed.
+constexpr DWORD HeartbeatRemaining(LONG64 beat,ULONGLONG now) noexcept {
+    constexpr DWORD lifetime=2500;
+    if (beat<=0 || static_cast<ULONGLONG>(beat)>now) return 0;
+    const auto age=now-static_cast<ULONGLONG>(beat);
+    return age>=lifetime ? 0 : lifetime-static_cast<DWORD>(age);
+}
 inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,ActiveMillis()); }
 // Local handles only. Keep the shared layout and the stop flag compatible.
 struct Signals {
     automation::Handle ready, stop;
+    bool SignalReady() {
+        const bool ok=ready && SetEvent(ready.value);
+        ready.Reset();
+        return ok;
+    }
     bool wait(HANDLE owner,HANDLE monitor=nullptr) const {
         const HANDLE events[]={owner,stop.value,monitor};
         return WaitForMultipleObjects(monitor?3:2,events,FALSE,900)==WAIT_TIMEOUT;
     }
 };
-int Serve(Session& session,HANDLE owner,USHORT port,const Signals& signals);
+int Serve(Session& session,HANDLE owner,USHORT port,Signals& signals);
 bool LibraryAvailable();
 }

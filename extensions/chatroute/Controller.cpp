@@ -19,8 +19,12 @@
 namespace route {
 namespace {
 std::wstring Self() {
+    wchar_t local[512];
+    DWORD n = GetModuleFileNameW(nullptr, local, ARRAYSIZE(local));
+    if (!n) throw Invalid("image");
+    if (n < ARRAYSIZE(local)) return {local,n};
     std::wstring path(32768, L'\0');
-    DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!n || n >= path.size()) throw Invalid("image");
     path.resize(n);
     return path;
@@ -78,11 +82,13 @@ bool Controller(Session& s, Handle& h) {
     const DWORD pid=s.owner;
     h.Reset(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
     if (!h || !InSession(pid) || !SameUser(h.value) || !s.created || Birth(h.value)!=s.created) return false;
-    std::wstring path(32768, L'\0');
+    // Only an exact installation match can succeed. Keep room for the terminator.
+    const auto image=Self();
+    std::wstring path(image.size()+1, L'\0');
     DWORD n=static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(h.value,0,path.data(),&n)) return false;
+    if (!QueryFullProcessImageNameW(h.value,0,path.data(),&n) || n!=image.size()) return false;
     path.resize(n);
-    return automation::SamePath(path,Self()) && WaitForSingleObject(h.value,0)==WAIT_TIMEOUT;
+    return automation::SamePath(path,image) && WaitForSingleObject(h.value,0)==WAIT_TIMEOUT;
 }
 bool ChatOpen(Handle& process) {
 #ifdef CHATROUTE_FIXTURE
@@ -108,10 +114,12 @@ bool ChatOpen(Handle& process) {
     return false;
 #endif
 }
-bool Healthy(Session& s) {
+DWORD HealthWindow(Session& s) {
+    if (Stopped(s) || ReadShared(s.state)!=Online) return 0;
     const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
-    return !Stopped(s) && ReadShared(s.state)==Online && beat>0 && ActiveMillis()-static_cast<ULONGLONG>(beat)<2500;
+    return HeartbeatRemaining(beat,ActiveMillis());
 }
+bool Healthy(Session& s) { return HealthWindow(s)!=0; }
 #ifndef CHATROUTE_FIXTURE
 bool Elevated() {
     Handle token;
@@ -219,11 +227,17 @@ int Start(Context& c) {
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
     if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
     if (!Healthy(s) || GetTickCount64()>=s.deadline || !c.Send(L"ready")) return 1;
+    c.ReleaseStartup();
     signals.ready.Reset();
-    for (;;) {
+    // Child, stop and host handles wake the controller immediately. Only
+    // re-read the heartbeat when the last observed one could actually expire.
+    while (const auto left=HealthWindow(s)) {
         const HANDLE running[]={child.value,signals.stop.value,host.value};
-        const auto wake=WaitForMultipleObjects(host?3:2,running,FALSE,1000);
-        if ((wake!=WAIT_TIMEOUT && wake!=WAIT_OBJECT_0+2) || !Healthy(s) || !ChatOpen(host)) break;
+        const DWORD delay=host ? left : std::min<DWORD>(left,1000); // File-based test host.
+        const auto wake=WaitForMultipleObjects(host?3:2,running,FALSE,delay);
+        if (wake==WAIT_TIMEOUT && host) continue;
+        if (wake!=WAIT_TIMEOUT && wake!=WAIT_OBJECT_0+2) break;
+        if (!Healthy(s) || !ChatOpen(host)) break;
     }
     return 0;
 }
@@ -277,10 +291,9 @@ int Restart(wchar_t** argv) {
     }
     cfg[L"requestElevation"]=Json(true);
     c.Configure();
-    Handle host;
     {
         Shared shared(false);
-        Handle owner;
+        Handle host, owner;
         if (!shared.mapping && !shared.data) return 3;
         if (!shared.data || !Controller(*shared.data,owner) || !Healthy(*shared.data) ||
             !ChatOpen(host) || !LibraryAvailable() || !DriverRunning() || !Socks(c.port) ||

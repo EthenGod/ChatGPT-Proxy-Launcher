@@ -9,7 +9,7 @@ using automation::Json;
 using automation::Handle;
 using automation::Invalid;
 constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
-constexpr wchar_t Version[] = L"0.5.0";
+constexpr wchar_t Version[] = L"0.5.1";
 
 inline std::wstring Env(PCWSTR key) {
     DWORD n = GetEnvironmentVariableW(key, nullptr, 0);
@@ -53,8 +53,8 @@ struct Context {
 
     void Read() {
         auto path = automation::FullPath(Env(L"CGL_CONTEXT_FILE"));
-        automation::CheckPlainPath(path);
-        const auto c = automation::ParseJson(automation::ReadBytes(path));
+        // ReadBytes checks the full path and the opened file before parsing.
+        auto c = automation::ParseJson(automation::ReadBytes(path));
         const auto& entry = c.At(L"entry");
         const auto& launcher = c.At(L"launcher");
         const auto& chat = c.At(L"chatgpt");
@@ -69,18 +69,29 @@ struct Context {
             !chat.At(L"processCreated").Bool() || chat.At(L"readiness").String() != L"unknown")
             throw Invalid("invalid-context");
         for (auto key : {L"runId", L"attemptId", L"token"}) {
-            const auto& value = c.At(key).String(64);
+            auto& field = c[key];
+            const auto& value = field.String(64);
             if (value.size()!=64 || value.find_first_not_of(L"0123456789abcdef") != value.npos)
                 throw Invalid("invalid-context");
-            response[key] = Json(value);
+            response[key].Swap(field);
         }
         const auto folder = automation::ParentPath(path);
-        if (path != folder + L"\\context.json" || c.At(L"replyPath").String() != folder + L"\\reply.json")
+        auto& target = c[L"replyPath"];
+        if (path != folder + L"\\context.json" || target.String() != folder + L"\\reply.json")
             throw Invalid("invalid-reply-path");
         response[L"schemaVersion"] = Json::Number(1);
         deadline = Deadline(c.At(L"deadlineUtc").String());
-        input = c.At(L"input");
-        reply = folder + L"\\reply.json";
+        if (!c.Has(L"input")) throw Invalid("invalid-context");
+        input.Swap(c[L"input"]);
+        reply.swap(target.text);
+    }
+    // After readiness the monitor needs neither the reply token nor the configuration tree.
+    void ReleaseStartup() noexcept {
+        sent = true;
+        restartReady.Reset();
+        input = Json{};
+        response = Json{};
+        std::wstring{}.swap(reply);
     }
     void Configure() {
         const auto& args = input.At(L"arguments");
