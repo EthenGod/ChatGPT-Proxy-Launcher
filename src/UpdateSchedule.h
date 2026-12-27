@@ -2,6 +2,7 @@
 #pragma once
 #include "AutomationIO.h"
 #include "FileSha256.h"
+#include <iterator>
 
 namespace updates {
 inline constexpr wchar_t CheckerId[]=L"io.github.ethengod.launcher-update";
@@ -82,8 +83,14 @@ inline bool CheckDue(const Schedule& schedule,ULONGLONG now) {
 inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
     return !recommended.empty() && (important || recommended!=delivered);
 }
-inline std::wstring Directory(const std::wstring& root) { return root+L"\\LauncherUpdate"; }
-inline std::wstring Image(const std::wstring& root) { return Directory(root)+L"\\"+CheckerFile; }
+inline constexpr wchar_t CheckerDirectory[]=L"\\LauncherUpdate";
+inline std::wstring Directory(const std::wstring& root) { return root+CheckerDirectory; }
+inline std::wstring Image(const std::wstring& root) {
+    std::wstring image;
+    image.reserve(root.size()+std::size(CheckerDirectory)+std::size(CheckerFile)-1);
+    image.append(root).append(CheckerDirectory).append(L"\\").append(CheckerFile);
+    return image;
+}
 // Returned bytes are valid only while the containing PE image remains mapped.
 inline std::string_view ResourceBytes(HMODULE module,WORD id,DWORD limit) noexcept {
     const auto res=FindResourceW(module,MAKEINTRESOURCEW(id),RT_RCDATA);
@@ -97,12 +104,12 @@ inline bool Pinned(const std::wstring& root,automation::Handle& lock) {
     const auto hash=ResourceBytes(nullptr,105,32);
     if (hash.size()!=32) return false;
     const auto image=Image(root);
-    automation::CheckPathUnderRoot(image,root);
+    if (!automation::PlainFileAvailable(automation::CheckPathUnderRoot(image,root))) return false;
     lock.Reset(CreateFileW(image.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
     return lock && GetFileInformationByHandle(lock.value,&info) && !info.nFileSizeHigh && info.nNumberOfLinks==1 &&
-        !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE)) &&
+        automation::PlainFileAvailable(info.dwFileAttributes) &&
         info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash.data());
 }
 inline bool RepairAllowed() {

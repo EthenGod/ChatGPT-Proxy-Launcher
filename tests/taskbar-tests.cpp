@@ -29,12 +29,13 @@ static UINT WINAPI TestDriveType(PCWSTR root) {
     if (!root || !*root || wcscmp(root + 1, L":\\")) return DRIVE_UNKNOWN;
     return *root == mappedDrive ? mappedType : DRIVE_FIXED;
 }
+static DWORD placeholder = 0;
 static DWORD WINAPI TestAttributes(PCWSTR path) {
     ++attributeChecks;
     if (wcsncmp(path, L"\\\\", 2) == 0 || (mappedDrive && *path == mappedDrive)) {
         ++networkProbes; SetLastError(ERROR_BAD_NETPATH); return INVALID_FILE_ATTRIBUTES;
     }
-    return GetFileAttributesW(path);
+    return GetFileAttributesW(path) | placeholder;
 }
 static BOOL WINAPI TestMove(PCWSTR from, PCWSTR to, DWORD flags) {
     ++moves;
@@ -245,6 +246,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     REQUIRE(SUCCEEDED(Make(path, Old, args)));
     const auto original = Bytes(path); REQUIRE(!original.empty());
+    for (const auto attr : {FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS}) {
+        placeholder = attr;
+        attributeChecks = 0;
+        REQUIRE(RepairFixture(path, backup, launcher, Current) == S_FALSE);
+        REQUIRE(attributeChecks == 1 && !moves && !copies && !backupQueries);
+    }
+    placeholder = 0;
     driveChecks = 0;
     REQUIRE(RepairLink(path, launcher, Current, [&] { return redirected + L"\\backup.lnk"; }) == S_FALSE);
     REQUIRE(driveChecks == 2 && networkProbes == 0 && Bytes(path) == original && !moves && !copies);

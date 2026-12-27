@@ -9,6 +9,17 @@
 namespace {
 int ScheduleChecks() {
     using namespace updates;
+    for (const auto bad : {FILE_ATTRIBUTE_OFFLINE,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT,
+                           FILE_ATTRIBUTE_RECALL_ON_OPEN,FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS})
+        TEST(!automation::PlainFileAvailable(bad|FILE_ATTRIBUTE_READONLY));
+    TEST(!automation::PlainFileAvailable(INVALID_FILE_ATTRIBUTES));
+    TEST(automation::PlainFileAvailable(FILE_ATTRIBUTE_ARCHIVE|FILE_ATTRIBUTE_READONLY));
+    {
+        const std::wstring root=L"C:\\isolated\\配置";
+        const auto expected=Directory(root)+L"\\"+CheckerFile;
+        memory_fault::Scope count;
+        TEST(Image(root)==expected && memory_fault::calls==1);
+    }
     // Synthetic registry only. The dispatcher and helper must make identical
     // decisions even after a clock jump or a limit set by the configurator.
     constexpr ULONGLONG now=1'000'000;

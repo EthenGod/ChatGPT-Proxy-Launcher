@@ -2,7 +2,7 @@
 # Run tests\test-build.cmd first. These are isolated fixtures, not installed apps.
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'Launcher', 'Chain', 'Proxy', 'Json', 'Programs', 'Updates')]
+    [ValidateSet('All', 'Launcher', 'Chain', 'Proxy', 'Json', 'Programs', 'Updates', 'Runtime')]
     [string]$Group = 'All',
     [switch]$IncludeWait
 )
@@ -36,6 +36,10 @@ $cases = @(
     New-BenchmarkCase Json memory @('--benchmark-json')
     New-BenchmarkCase Programs setup-bridge-actions @($work, $launcher, '--benchmark-programs')
     New-BenchmarkCase Updates setup-bridge-actions @($work, $launcher, '--benchmark-updates')
+    New-BenchmarkCase Updates update @('--benchmark')
+    New-BenchmarkCase Runtime notice-perf @($work, '--benchmark')
+    New-BenchmarkCase Runtime tls-route @('--bench-io')
+    New-BenchmarkCase Runtime tls-route @('--bench-tcp')
     if ($IncludeWait) {
         New-BenchmarkCase Chain chain @($work, '--benchmark-drain')
         New-BenchmarkCase Chain chain @($work, '--benchmark')

@@ -8,6 +8,8 @@ namespace notice {
 // The toast can outlive both executables. Carry only bounded display fields,
 // never the invocation, an environment block, a path to reopen or a reply.
 inline constexpr size_t Limit = 1200;
+// One delimiter, five nonempty fields and four semicolons per complete row.
+inline constexpr size_t MinRowSize = 10;
 enum class Stage : unsigned { Find, Start, Activation, Chain, Result, Options };
 struct Failure {
     std::wstring name, status, code;
@@ -44,7 +46,7 @@ inline std::wstring Encode(Stage stage, uint32_t error, const automation::Json* 
         const auto& status=item.At(L"status").String();
         if (automation::contract::ItemSucceeded(status)) continue;
         ++total;
-        if (Limit-end<10) continue;
+        if (Limit-end<MinRowSize) continue;
         const auto name=VisibleField(item.At(L"id").String(),80);
         const auto state=VisibleField(status,32);
         const auto code=VisibleField(item.At(L"code").String(),64);
@@ -111,7 +113,9 @@ inline bool ParseReport(std::wstring_view input, Report& report) {
     if constexpr (details) {
         if (!input.empty()) {
             const auto rows=1+static_cast<size_t>(std::count(input.begin(),input.end(),L'|'));
-            if (rows>result.total) return false;
+            // A large reported total may legitimately include omitted items.
+            // Bound storage by the payload itself before reserving any rows.
+            if (rows>result.total || rows>(input.size()+1)/MinRowSize) return false;
             result.items.reserve(rows);
         }
     }

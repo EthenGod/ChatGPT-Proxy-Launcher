@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "TaskbarShortcut.h"
+#include "AutomationIO.h"
 #include "NativeMemory.h"
 #include <appmodel.h>
 #include <shlobj.h>
@@ -60,8 +61,7 @@ struct LocalDrives {
     }
 };
 bool PlainFile(const std::wstring& path) {
-    DWORD a = GetFileAttributesW(path.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    return automation::PlainFileAvailable(GetFileAttributesW(path.c_str()));
 }
 // Accept only the current package's installation root and the exact package identity.
 // No target resolution, disk search or execution of the shortcut is performed.
@@ -165,8 +165,12 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     // Hold a read lock while loading, checking and preparing the replacement.
     Handle original;
     original.h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        OPEN_EXISTING, FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (original.h == INVALID_HANDLE_VALUE) return loadFailure(LastErrorHr());
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    if (!GetFileInformationByHandleEx(original.h, FileAttributeTagInfo, &info, sizeof(info)))
+        return loadFailure(LastErrorHr());
+    if (!automation::PlainFileAvailable(info.FileAttributes)) return S_FALSE;
     Apartment apartment;
     if (FAILED(apartment.hr)) return loadFailure(apartment.hr);
     ComPtr<IShellLinkW> link;
@@ -213,7 +217,7 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
         if (!MoveFileExW(backupTemp.path, backup.c_str(), MOVEFILE_WRITE_THROUGH)) return LastErrorHr();
         *backupTemp.path = L'\0';
     } else {
-        if (!PlainFile(backup)) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        if (!automation::PlainFileAvailable(attributes)) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         ComPtr<IShellLinkW> saved; ComPtr<IPersistFile> savedPersist;
         Values savedValues;
         if (FAILED(hr = Load(backup, saved, savedPersist))) return hr;

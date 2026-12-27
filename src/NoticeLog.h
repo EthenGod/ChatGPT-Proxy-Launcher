@@ -4,6 +4,7 @@
 #include "NativeMemory.h"
 #include "NoticeView.h"
 #include <shlobj.h>
+#include <charconv>
 #include <cstdio>
 #include <string_view>
 
@@ -43,7 +44,7 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
     constexpr const char* stages[]={"find","start","activation","chain","result","options"};
     const auto stage=static_cast<unsigned>(report.stage);
     const auto event=static_cast<unsigned>(delivery.event);
-    if (event>=std::size(Events) || stage>=std::size(stages) || report.items.size()>Limit/10 ||
+    if (event>=std::size(Events) || stage>=std::size(stages) || report.items.size()>Limit/MinRowSize ||
         report.items.size()>report.total) return {};
     SYSTEMTIME time{};
     GetSystemTime(&time);
@@ -57,19 +58,31 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
     if (length<=0) return {};
     std::string line;
     line.reserve(length+report.items.size()*112+4);
-    line+=buf;
+    line.append(buf,length);
+    auto appendNumber=[&](uint32_t value) {
+        const auto digits=std::to_chars(buf,buf+sizeof(buf),value);
+        line.append(buf,digits.ptr);
+    };
     bool first=true;
     for (const auto& item : report.items) {
         const auto& rule=MatchFailure(item);
-        // Serialize the matched constant, never the text supplied by an extension.
-        const auto number=NumericSuffix(item.code,L"create-process-");
-        const auto exit=NumericSuffix(item.code,L"exit-code-");
-        if (sprintf_s(buf,"%s{\"reason\":\"%s\",\"code\":\"%ls\",\"attempts\":%u,\"elapsedMs\":%u",
-            first ? "" : ",",rule.topic,rule.code.data(),item.attempts,item.elapsed)<=0) return {};
-        line+=buf;
-        if (number || exit) {
-            if (sprintf_s(buf,",\"%s\":%u",number ? "win32" : "exitCode",number ? *number : *exit)<=0) return {};
-            line+=buf;
+        // Only the ASCII identifiers from the catalog can enter the journal.
+        if (!first) line+=',';
+        line.append("{\"reason\":\"").append(rule.topic).append("\",\"code\":\"");
+        for (auto c : rule.code) {
+            if (c>127) return {};
+            line+=static_cast<char>(c);
+        }
+        line.append("\",\"attempts\":");
+        appendNumber(item.attempts);
+        line.append(",\"elapsedMs\":");
+        appendNumber(item.elapsed);
+        if (const auto number=NumericSuffix(item.code,L"create-process-")) {
+            line.append(",\"win32\":");
+            appendNumber(*number);
+        } else if (const auto exit=NumericSuffix(item.code,L"exit-code-")) {
+            line.append(",\"exitCode\":");
+            appendNumber(*exit);
         }
         line+='}';
         first=false;

@@ -30,6 +30,12 @@ std::wstring ParentPath(const std::wstring& path);
 // The input must not point into out. Escape one Windows argv item and append it.
 void AppendQuoted(std::wstring& out, std::wstring_view value);
 std::wstring Quote(const std::wstring& value);
+// Optional maintenance and verification must not fetch offline placeholders.
+inline constexpr bool PlainFileAvailable(DWORD attributes) noexcept {
+    constexpr DWORD reject = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY |
+        FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & reject);
+}
 // Reject existing reparse points. Only a missing leaf/path returns INVALID_FILE_ATTRIBUTES.
 DWORD CheckPlainPath(const std::wstring& path);
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory);

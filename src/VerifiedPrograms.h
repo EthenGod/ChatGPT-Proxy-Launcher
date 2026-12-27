@@ -114,14 +114,15 @@ inline const Catalog& EmbeddedCatalog() {
 // A locked file or offline placeholder must not turn verification into a download.
 inline DWORD VerificationSize(const automation::Handle& locked) {
     BY_HANDLE_FILE_INFORMATION info{};
-    constexpr DWORD reject = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
-        FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-    if (!locked || !GetFileInformationByHandle(locked.value, &info) || (info.dwFileAttributes & reject) ||
+    if (!locked || !GetFileInformationByHandle(locked.value, &info) || !automation::PlainFileAvailable(info.dwFileAttributes) ||
         info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow > 8 * 1024 * 1024) return 0;
     return info.nFileSizeLow;
 }
 inline DWORD LockForVerification(const std::wstring& file, const std::wstring& base, automation::Handle& locked) {
-    automation::CheckPathUnderRoot(file, base);
+    if (!automation::PlainFileAvailable(automation::CheckPathUnderRoot(file, base))) {
+        locked.Reset();
+        return 0;
+    }
     locked.Reset(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     return VerificationSize(locked);

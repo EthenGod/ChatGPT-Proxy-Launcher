@@ -26,6 +26,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0release-level-test
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /permissive- /bigobj /external:anglebrackets /external:W0 /O1 /MT /Fo:work\notice-tests.obj /Fe:work\notice-tests.exe tests\notice-tests.cpp work\notice\Localization.obj work\AutomationJson.obj work\AutomationIO.obj work\LauncherResources.res /link /LTCG /SUBSYSTEM:CONSOLE windowsapp.lib ole32.lib shell32.lib user32.lib advapi32.lib uuid.lib
 if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\notice-perf-tests.obj /Fe:work\notice-perf-tests.exe tests\notice-perf.cpp work\notice\Localization.obj work\AutomationJson.obj /link /LTCG /SUBSYSTEM:CONSOLE advapi32.lib
+if errorlevel 1 exit /b %errorlevel%
 work\notice-tests.exe "%CD%"
 if errorlevel 1 exit /b %errorlevel%
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0localization-tests.ps1"

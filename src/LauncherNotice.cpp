@@ -103,6 +103,10 @@ struct Click final : RuntimeClass<RuntimeClassFlags<ClassicCom>, INotificationAc
         const NOTIFICATION_USER_INPUT_DATA*, ULONG count) noexcept override {
         try {
             if (!ready || !app || wcscmp(app,AppId) || !arguments || count) return E_INVALIDARG;
+            {
+                Guard guard(lock);
+                if (delivered) return E_INVALIDARG;
+            }
             const size_t length=wcsnlen_s(arguments,Limit+1);
             if (length>Limit) return E_INVALIDARG;
             const std::wstring_view payload(arguments,length);
@@ -203,7 +207,7 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
             if (log) journal::Record(report,delivery);
         } else return 20;
     }
-    const auto view = Present(report);
+    const auto view = Present(std::move(report));
     const int status = ShowDetails(view,sample,sample ? previewLight : LightTheme());
     // A failed click may still use the working notification channel. Never loop on the summary.
     if (status && !sample) {
