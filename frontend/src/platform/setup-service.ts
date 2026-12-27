@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
 import { isAdapted } from '../features/setup/contract'
-import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, SourceProof, VerificationReport, VerificationStatus, ProgramForm, ProgramResult, UpdateInfo, ProgramDisplay, Detection } from '../features/setup/contract'
+import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, SourceProof, VerificationReport, VerificationStatus, ProgramForm, ProgramResult, UpdateInfo, LocalUpdateResult, ProgramDisplay, Detection } from '../features/setup/contract'
 import type { MessageKey } from '../i18n'
 import catalog from '../../../locales/zh-CN.json'
 
@@ -69,7 +69,7 @@ export function parseSaveResult(value: unknown): SaveResult {
   return { ...(value as SaveResult), options: result.options === null ? null : parseOptions(result.options) }
 }
 
-/** Serialize setup actions. Read-only source checks have a separate, bounded worker. */
+/** Keep local operations in order. Source and update checks have their own bounded workers. */
 export function createSetupService(): DesktopSetupService {
   let tail = Promise.resolve()
   const call = <T,>(command: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> => {
@@ -96,10 +96,10 @@ export function createSetupService(): DesktopSetupService {
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
-    checkUpdate: (manual, preview) => call<UpdateInfo>('query_update', { request: { manual, preview } }),
+    checkUpdate: (manual, preview) => invoke<UpdateInfo>('query_update', { request: { manual, preview } }),
     openRelease: tag => call<void>('local_update', { request: { tag } }),
     retryUpdate: () => call('local_update', { request: { retry: true } }),
-    updateInstalled: (directory, from) => call<{ version: string; pendingUpdate?: boolean }>('local_update', { request: { directory, from } }),
+    updateInstalled: (directory, from) => call<LocalUpdateResult>('local_update', { request: { directory, from } }),
     readProgramSettings: async (id, revision) => {
       const form = await call<ProgramForm>('program_settings', { request: { id, revision } })
       return form.fields?.length ? form : undefined

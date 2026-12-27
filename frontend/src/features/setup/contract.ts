@@ -59,18 +59,23 @@ export interface ProgramField {
   default: FieldValue; min?: number; max?: number; choices?: Array<{ label: string; value: string }>
   when?: { key: string; equals: string | boolean }
 }
-export interface ProgramForm { upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue> }
+export interface ProgramForm {
+  upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue>
+  checkedAt?: number; failedChecks?: number
+}
 export interface ProgramResult { upgraded?: boolean; revision: string; state: 'pending' | 'next' | 'restarted' | 'applied' | 'unconfirmed' }
 export interface UpdateInfo {
   status: 'ok' | 'failed' | 'limit' | 'available' | 'important'
   tag?: string; preview: boolean; command?: string
-  checkedAt?: number; failedChecks?: number; repairFailed?: boolean
+}
+export interface LocalUpdateResult {
+  version: string; pendingUpdate?: boolean; checkerFailed?: boolean
 }
 interface SetupActions {
   checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>
   openRelease?(tag: string): Promise<void>
   retryUpdate?(): Promise<unknown>
-  updateInstalled?(directory: string, from: string): Promise<{ version: string; pendingUpdate?: boolean }>
+  updateInstalled?(directory: string, from: string): Promise<LocalUpdateResult>
   readProgramSettings?(id: string, revision: string): Promise<ProgramForm | undefined>
   writeProgramSettings?(id: string, revision: string, manifest: string, values: ProgramForm['values'], restart: boolean): Promise<ProgramResult>
   chooseSettingFile?(): Promise<string | undefined>

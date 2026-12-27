@@ -305,6 +305,7 @@ int wmain(int argc, wchar_t** argv) {
             local[L"from"]=Json(L"" APP_RELEASE_VERSION);
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)==0 && commit==1);
             REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
+            REQUIRE(!reply.At(L"pendingUpdate").Bool() && !reply.At(L"checkerFailed").Bool());
             local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
             REQUIRE(automation::ReadBytes(paths.settingsLink)==link && automation::ReadBytes(paths.codexEnvFile)==env);
@@ -648,6 +649,38 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(checker.priority==chain::Priority::Low && checker.config.At(L"hours").String()==L"24" &&
                 checker.config.At(L"channel").String()==L"important");
             REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(checkReg)==first);
+            {
+                auto request=Json::Object();
+                request[L"id"]=Json(updates::CheckerId);
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(automation::ParseJson(first)));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && !commit && !reply.Has(L"checkedAt") && !reply.Has(L"failedChecks"));
+                request[L"manifest"]=reply.At(L"manifest");
+                request[L"values"]=reply.At(L"values");
+                const auto defaults=request.At(L"values");
+                request[L"restart"]=Json(false);
+                request[L"values"][L"channel"]=Json(L"preview");
+                request[L"values"][L"hours"]=Json(L"5");
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)!=0 && !commit && automation::ReadBytes(checkReg)==first);
+                request[L"values"][L"hours"]=Json(L"72");
+                const auto discoveryPath=setup::Join(paths.defaultDirectory,automation::contract::DiscoveryFile);
+                const auto discoveryBytes=automation::ReadBytes(discoveryPath);
+                auto older=automation::ParseJson(discoveryBytes);
+                older[L"capabilities"]=Json::Array();
+                Put(discoveryPath,automation::WriteJson(older));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==ERROR_REVISION_MISMATCH && !commit && automation::ReadBytes(checkReg)==first);
+                Put(discoveryPath,discoveryBytes);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit && reply.At(L"state").String()==L"next");
+                const auto updated=reply.At(L"revision");
+                REQUIRE(setup::ProvisionUpdate(paths,nullptr,true));
+                const auto record=automation::ParseJson(automation::ReadBytes(checkReg));
+                const auto entry=chain::ReadRegisteredEntry(updates::CheckerId,record.At(L"manifestPath").String(),record.At(L"overrides"));
+                const auto schedule=updates::ParseSchedule(entry.config);
+                REQUIRE(schedule.preview && !schedule.important && schedule.hours==72);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==ERROR_RETRY && !commit);
+                request[L"revision"]=updated;
+                request[L"values"]=defaults;
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit && automation::ReadBytes(checkReg)==first);
+            }
             auto off=automation::ParseJson(first);
             off[L"overrides"][L"enabled"]=Json(false);
             Put(checkReg,automation::WriteJson(off));

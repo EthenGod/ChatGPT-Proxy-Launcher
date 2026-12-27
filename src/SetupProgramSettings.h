@@ -2,6 +2,7 @@
 #pragma once
 #include "VerifiedPrograms.h"
 #include "CompanionSettings.h"
+#include "UpdateSchedule.h"
 #include "../extensions/chatroute/Restart.h"
 #include "../extensions/chatroute/Session.h"
 #include "../extensions/chatroute/Context.h"
@@ -161,6 +162,11 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
     const auto& fields=manifest.At(L"settings");
     if (!request.Has(L"values")) {
         result[L"fields"]=fields;
+        // The last startup check is independent of the setup app's update channel.
+        if (!isolated && id==updates::CheckerId && automation::SamePath(path,Join(updates::Directory(paths.defaultDirectory),L"companion.json"))) {
+            result[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
+            result[L"checkedAt"]=Json::Number(updates::ReadTime(L"Last"));
+        }
         if (upgrading) result[L"upgrade"]=Json(true);
         result[L"manifest"]=Json(signature);
         auto& values=result[L"values"]=Json::Object();

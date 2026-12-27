@@ -89,6 +89,8 @@ pub struct Snapshot {
     pub version_order: Option<i32>,
     #[serde(default)]
     pub pending_update: bool,
+    #[serde(default)]
+    pub repair_failed: bool,
     pub deployed: bool,
     pub has_settings: bool,
     pub valid_arguments: bool,

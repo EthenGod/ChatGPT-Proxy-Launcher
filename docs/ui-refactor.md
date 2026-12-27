@@ -228,6 +228,12 @@ try {
 
 窗口实际 DPI 来自 [GetDpiForWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow)。页面密度由 [CDP Emulation](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/) 临时覆盖，结束后还原；它不验证 Windows 原生控件缩放。
 
+### 更新菜单与保存
+
+顶部区分本机启动器和配置器。只用已保存的安装位置更新启动器，保留表单草稿。链式程序的提醒范围、检查间隔和上次自动检查结果放在程序详情。两处的更新范围互不覆盖。
+
+用上面的步骤另开简体中文隔离窗口。启动时加 `-UpdateFixture`，用 [ui-update-checks.js](../tests/ui-update-checks.js) 替换交互脚本。脚本先核对隔离目录，在测试目录部署并补装内嵌检查程序。它用鼠标和键盘修改两项设置，保存两次，每次重新打开详情核对。配置器联网检查使用进程内模拟。结束时用 `-Action Inspect -ExpectedReads 2` 核对读取次数，再正常关闭并检查所属进程。
+
 ### 补充结果
 
 - 本轮只修改验收脚本、源码包清单和开发文档，没有改产品代码或增加产品依赖。脚本语法、Windows PowerShell 5.1 运行、文档和交付检查通过。上一轮完整编译、C++、前端、Rust 及静态分析结果仍对应当前产品源码。

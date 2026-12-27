@@ -83,25 +83,34 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
       onSaved(result.revision)
     } catch (error) {
       const code = nativeIssue(error).nativeError
-      setMessage(code === 1237 ? 'ui.programs.changed' : code === 10061 ? 'ui.chatroute.proxy'
+      setMessage(code === 1237 ? 'ui.programs.changed' : code === 1306 ? 'ui.settings.launcher' : code === 10061 ? 'ui.chatroute.proxy'
         : code === 10045 ? 'ui.chatroute.udp' : code === 1062 ? 'ui.chatroute.driver' : 'ui.settings.failed')
     } finally { setBusy(false) }
   }
+  const checker = id === 'io.github.ethengod.launcher-update'
+  const checked = checker && form.checkedAt ? new Date((form.checkedAt - 11644473600) * 1000) : null
   return <div className="program-settings">
     {fields.map((f, index) => {
-      const checker = id === 'io.github.ethengod.launcher-update'
-      const label = checker && f.key === 'channel' ? t('ui.update.scope') : checker && f.key === 'hours' ? t('ui.update.interval')
+      const label = checker && f.key === 'channel' ? t('ui.update.reminders') : checker && f.key === 'hours' ? t('ui.update.interval')
         : id === chatRouteId && f.key === 'socksPort' ? t('ui.chatroute.port') : f.label
-      const choices = checker ? f.choices?.map(c => ({ value: c.value, label: f.key === 'hours'
-        ? c.value === '0' ? t('ui.update.every') : t('ui.update.hours', { count: c.value })
-        : t(c.value === 'important' ? 'ui.update.only' : c.value === 'preview' ? 'ui.update.preview' : 'ui.update.stable') })) : f.choices
+      const choices = checker ? f.choices?.map(c => {
+        if (f.key === 'hours') {
+          if (c.value === '0') return { ...c, label: t('ui.update.every') }
+          if (c.value === '72' || c.value === '168') return { ...c, label: t('ui.update.days', { count: String(Number(c.value) / 24) }) }
+          return { ...c, label: t('ui.update.hours', { count: c.value }) }
+        }
+        if (f.key !== 'channel') return c
+        const label = c.value === 'important' ? t('ui.update.only') : c.value === 'preview' ? t('ui.update.preview')
+          : c.value === 'stable' ? t('ui.update.stable') : c.label
+        return { ...c, label }
+      }) : f.choices
       const value = values[f.key]!
       const change = (v: FieldValue) => update(f.key, v)
       return <div key={f.key}>
         {f.group && fields[index - 1]?.group !== f.group && <strong>{f.group}</strong>}
         {f.type === 'switch' ? <Toggle label={label} checked={value === true} disabled={busy} onChange={change} />
-          : f.type === 'select' ? <div className="setting-row"><span>{label}</span>
-            <ChoiceMenu label={label} value={String(value)} items={choices!} disabled={busy} onChange={change} /></div>
+          : f.type === 'select' ? <div className="setting-row choice-row"><span>{label}</span>
+            <ChoiceMenu label={label} showHint={false} value={String(value)} items={choices!} disabled={busy} onChange={change} /></div>
           : f.type === 'multi' ? <div role="group" aria-label={label}>{label}
             {f.choices!.map(c => <Toggle key={c.value} label={c.label} disabled={busy}
               checked={Array.isArray(value) && value.includes(c.value)}
@@ -114,11 +123,14 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
         {f.help && <p className="program-advice">{f.help}</p>}
       </div>
     })}
+    {checked && Number.isFinite(checked.getTime()) &&
+      <p className="program-advice">{t('ui.update.last', { time: checked.toLocaleString(document.documentElement.lang || undefined) })}</p>}
+    {checker && !!form.failedChecks && <p className="program-advice">{t('ui.update.delayed')}</p>}
     {form.upgrade && <p className="program-advice">{t('ui.settings.upgrade')}</p>}
     {canRestart && id === chatRouteId && <p className="program-advice">{t('ui.settings.interrupt')}</p>}
     <div className="program-settings-actions">
       {restore && <Button className="control-button" disabled={busy} onClick={() => void save(false, restore)}>{t('ui.settings.restore')}</Button>}
-      <Button className="control-button" disabled={busy || (!changed && !form.upgrade) || !!invalid} onClick={() => void save(false)}>{t('setup.action.save')}</Button>
+      <Button className="control-button settings-save" disabled={busy || (!changed && !form.upgrade) || !!invalid} onClick={() => void save(false)}>{t('setup.action.save')}</Button>
       {canRestart && <Button className="control-button" disabled={busy || !!invalid}
         onClick={() => void save(true)}>{t('ui.settings.restart')}</Button>}
     </div>

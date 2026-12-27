@@ -821,7 +821,8 @@ describe('settings prototype behavior', () => {
   it('preserves a confirmed save and its follow-ups when the readback fails', async () => {
     const service = new MockSetupService('warnings', 0)
     const state = await service.load()
-    vi.spyOn(service, 'load').mockResolvedValueOnce(state).mockRejectedValueOnce({ nativeError: 5 })
+    vi.spyOn(service, 'load').mockResolvedValueOnce({ ...state, pendingUpdate: true, repairFailed: true })
+      .mockRejectedValueOnce({ nativeError: 5 })
     const { user } = mount(service)
     await loaded()
     await user.click(screen.getByRole('button', { name: '保存更改' }))
@@ -830,6 +831,8 @@ describe('settings prototype behavior', () => {
     await user.click(within(dialog).getByRole('button', { name: '知道了' }))
     expect(await screen.findByText('已部署，版本无法识别')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent(translator('zh-CN')('ui.save.refreshfailed'))
+    expect(screen.queryByText(translator('zh-CN')('ui.update.pending'))).toBeNull()
+    expect(screen.queryByText(translator('zh-CN')('ui.update.repairfailed'))).toBeNull()
     expect(screen.getByRole('button', { name: '完成' })).toBeEnabled()
     expect(service.calls.save).toBe(1)
   })
@@ -1087,6 +1090,35 @@ describe('settings prototype behavior', () => {
     expect(service.calls.save).toBe(0)
     expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
   })
+  it('shows only current repair warnings even if a network check finishes after saving', async () => {
+    let finish!: (value: unknown) => void
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockReturnValue(new Promise(resolve => { finish = resolve })),
+    })
+    const state = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValueOnce({ ...state, repairFailed: true }).mockResolvedValue(state)
+    const { user } = mount(service)
+    const warning = translator('zh-CN')('ui.update.repairfailed')
+    await screen.findByText(warning)
+    await waitFor(() => expect(service.checkUpdate).toHaveBeenCalledOnce())
+    await user.click(screen.getByRole('button', { name: '保存更改' }))
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull())
+    await act(async () => finish({ status: 'ok', preview: false, repairFailed: true }))
+    expect(screen.queryByText(warning)).toBeNull()
+  })
+  it('keeps the installed version but offers no unusable retry without a pending record', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      updateInstalled: vi.fn().mockResolvedValue({ version: '1.5.1', checkerFailed: true, pendingUpdate: false }),
+      retryUpdate: vi.fn(),
+    })
+    const initial = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValue({ ...initial, versionOrder: -1, setupVersion: '1.5.1' })
+    const { user } = mount(service)
+    await user.click(await screen.findByRole('button', { name: '立即更新' }))
+    await screen.findByText(translator('zh-CN')('ui.update.pending'))
+    expect(screen.getByText('本机启动器 v1.5.1')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '重试添加更新检查' })).toBeNull()
+  })
   it('retries a failed checker registration without touching other changes', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
       checkUpdate: vi.fn().mockResolvedValue({ status: 'failed', preview: false }),
@@ -1102,6 +1134,23 @@ describe('settings prototype behavior', () => {
     expect(screen.queryByRole('button', { name: '重试添加更新检查' })).toBeNull()
     expect(directory).toHaveValue('D:\\Draft')
     expect(service.calls.save).toBe(0)
+  })
+  it('retires only the resolved checker warning after retrying registration', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), { retryUpdate: vi.fn().mockResolvedValue({}) })
+    const initial = await service.load()
+    vi.spyOn(service, 'load').mockResolvedValueOnce(initial).mockResolvedValue({ ...initial, pendingUpdate: true })
+    vi.spyOn(service, 'save').mockResolvedValue({ commit: 'saved', message: 'setup.status.saved',
+      warnings: ['ui.update.pending', 'setup.status.envunsaved'], tasks: [] })
+    const { user } = mount(service)
+    await loaded()
+    await user.click(screen.getByRole('button', { name: '保存更改' }))
+    const first = within(await screen.findByRole('dialog'))
+    expect(first.getByText(translator('zh-CN')('ui.update.pending'))).toBeVisible()
+    await user.click(first.getByRole('button', { name: '知道了' }))
+    await user.click(await screen.findByRole('button', { name: '重试添加更新检查' }))
+    await user.click(await screen.findByRole('button', { name: '查看详情' }))
+    expect(screen.queryByText(translator('zh-CN')('ui.update.pending'))).toBeNull()
+    expect(await screen.findByText(translator('zh-CN')('setup.status.envunsaved'))).toBeVisible()
   })
   it('checks on opening, copies the literal PowerShell command and can switch back to GitHub', async () => {
     const service = Object.assign(new MockSetupService('normal', 0), {
@@ -1119,6 +1168,75 @@ describe('settings prototype behavior', () => {
     await user.click(await screen.findByRole('button', { name: '前往 GitHub 下载' }))
     expect(service.checkUpdate).toHaveBeenLastCalledWith(true, true)
     expect(service.openRelease).toHaveBeenCalledWith('v1.7.0-beta.2')
+    expect(service.calls.save).toBe(0)
+  })
+  it('keeps the update scope visible while checking and never reopens a collapsed panel on a late reply', async () => {
+    let resolve!: (value: unknown) => void
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValueOnce({ status: 'ok', preview: false })
+        .mockReturnValueOnce(new Promise(done => { resolve = done })),
+    })
+    const { user } = mount(service)
+    const toggle = await screen.findByRole('button', { name: '配置器更新' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle)
+    await screen.findByText('配置器已是最新版')
+    expect(screen.getAllByRole('button', { name: '检查更新' })).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: '更新范围' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '包含测试版' }))
+    const channel = screen.getByRole('button', { name: '更新范围' })
+    expect(channel).toHaveTextContent('包含测试版')
+    expect(channel).toBeDisabled()
+    expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled()
+    expect(screen.queryByText('配置器已是最新版')).toBeNull()
+    await user.click(toggle)
+    await act(async () => resolve({ status: 'available', preview: true, tag: 'v2.0.0-beta.1' }))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('v2.0.0-beta.1')
+    expect(service.checkUpdate).toHaveBeenCalledTimes(2)
+  })
+  it('drops stale download actions on a failed refresh and reports clipboard errors separately', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValueOnce({ status: 'important', tag: 'v2.0.0', command: 'test command', preview: true })
+        .mockResolvedValueOnce({ status: 'limit', preview: true, tag: 'v2.0.0' })
+        .mockRejectedValueOnce(new Error()),
+      openRelease: vi.fn(),
+    })
+    const { user } = mount(service)
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error())
+    await user.click(await screen.findByRole('button', { name: '复制指令' }))
+    await screen.findByText(/复制失败/)
+    expect(screen.getByText('test command')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '检查更新' }))
+    await screen.findByText(/GitHub 请求次数/)
+    expect(screen.queryByText('test command')).toBeNull()
+    expect(screen.queryByText(/复制失败/)).toBeNull()
+    expect(screen.queryByText('前往 GitHub 下载')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '检查更新' }))
+    await screen.findByText(/未能检查更新/)
+    expect(screen.getByRole('button', { name: '更新范围' })).toHaveTextContent('包含测试版')
+    expect(service.checkUpdate).toHaveBeenLastCalledWith(true, undefined)
+  })
+  it('can repair missing files but refuses an unknown, invalid, newer or unconfigured target', async () => {
+    const service = Object.assign(new MockSetupService('normal', 0), {
+      checkUpdate: vi.fn().mockResolvedValue({ status: 'failed', preview: false }),
+      updateInstalled: vi.fn().mockResolvedValue({ version: '1.5.1' }),
+    })
+    const initial = await service.load()
+    const load = vi.spyOn(service, 'load')
+    for (const bad of [{ versionOrder: 1 }, { versionOrder: -1, deployedVersion: '' },
+      { versionOrder: -1, validArguments: false }, { deployed: false, hasSettings: false, deployedVersion: '' }]) {
+      load.mockResolvedValueOnce({ ...initial, ...bad } as typeof initial)
+      mount(service)
+      await screen.findByRole('button', { name: '配置器更新' })
+      expect(screen.queryByRole('button', { name: /立即更新|修复启动器/ })).toBeNull()
+      cleanup()
+    }
+    load.mockResolvedValueOnce({ ...initial, deployed: false, deployedVersion: '' })
+    const { user } = mount(service)
+    await user.click(await screen.findByRole('button', { name: '修复启动器' }))
+    expect(service.updateInstalled).toHaveBeenCalledWith(initial.options.directory, '')
+    await screen.findByText('本机启动器 v1.5.1')
     expect(service.calls.save).toBe(0)
   })
   it('requires a new downgrade confirmation for this version and location and keeps unsaved edits on cancel', async () => {

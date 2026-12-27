@@ -30,6 +30,23 @@ describe('desktop window', () => {
   })
 })
 describe('desktop command boundary', () => {
+  it('loads program settings and permits closing while the network check is still pending', async () => {
+    let finish!: () => void
+    const form = { fields: [{ key: 'hours' }] }
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ status: 'ok', preview: false })
+    })).mockResolvedValueOnce(form)
+    const service = createSetupService()
+    const check = service.checkUpdate!(false)
+    const settings = service.readProgramSettings!('org.example.update', 'rev')
+    const closed = vi.fn()
+    const idle = service.settled!().then(closed)
+    try {
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+      expect(invoke).toHaveBeenLastCalledWith('program_settings', { request: { id: 'org.example.update', revision: 'rev' } })
+      await expect(settings).resolves.toEqual(form)
+    } finally { finish(); await Promise.all([check, idle]) }
+  })
   it('skips obsolete queued previews and runs the current one after the pending native operation', async () => {
     let finish!: () => void
     vi.mocked(invoke).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(undefined) }))

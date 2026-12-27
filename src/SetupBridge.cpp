@@ -804,6 +804,7 @@ extern "C" uint32_t setup_bridge_read_state(const uint8_t* pathBytes, size_t siz
         state[L"setupVersion"] = Json(L"" APP_RELEASE_VERSION);
         state[L"deployedVersion"] = Json(loaded.deployedVersion);
         state[L"pendingUpdate"] = Json(setup::PendingUpdate(paths));
+        state[L"repairFailed"] = Json(!isolated && updates::ReadTime(L"RepairFailed")!=0);
         if (!loaded.deployedVersion.empty()) {
             try { state[L"versionOrder"]=Json::Number(updates::Version(loaded.deployedVersion).Compare(updates::Version(L"" APP_RELEASE_VERSION))); }
             catch (const automation::Invalid&) { /* Unknown version, do not suggest an update. */ }
@@ -926,9 +927,6 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         } else if (action == SETUP_QUERY_UPDATE) {
             if (isolated) throw automation::IoError(ERROR_ACCESS_DENIED);
             response=updates::Query(request);
-            response[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
-            response[L"checkedAt"]=Json::Number(updates::ReadTime(L"Last"));
-            response[L"repairFailed"]=Json(updates::ReadTime(L"RepairFailed")!=0);
         } else if (action == SETUP_LOCAL_UPDATE) {
             request.Fields({L"directory",L"from",L"tag",L"retry"});
             if (request.Has(L"retry")) {
@@ -947,7 +945,10 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
                     directory,request.At(L"from").String(127),isolated);
                 *commit=DescribeCommit(outcome.commit).code;
                 Require(outcome);
-                response[L"pendingUpdate"]=Json(!isolated && !setup::ProvisionUpdate(paths,nullptr));
+                // A failed registration need not have created a retryable record.
+                const bool failed = !isolated && !setup::ProvisionUpdate(paths,nullptr);
+                response[L"checkerFailed"] = Json(failed);
+                response[L"pendingUpdate"] = Json((failed || isolated) && setup::PendingUpdate(paths));
                 response[L"version"]=Json(L"" APP_RELEASE_VERSION);
             }
         } else if (action == SETUP_PROGRAM_SETTINGS) {
@@ -1093,6 +1094,11 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         return result.code;
     } catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
     catch (const automation::IoError& error) { return error.code; }
+    catch (const automation::Invalid& error) {
+        if ((action==SETUP_PROGRAM_SETTINGS || action==SETUP_SET_PROGRAM_ENABLED) && !strcmp(error.what(),"launcher-v2-required"))
+            return ERROR_REVISION_MISMATCH;
+        return ERROR_INVALID_DATA;
+    }
     catch (...) { return ERROR_INVALID_DATA; }
 }
 

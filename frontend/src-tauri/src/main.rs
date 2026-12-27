@@ -224,7 +224,13 @@ async fn query_update(request: serde_json::Value) -> Result<serde_json::Value, B
         feature = "ui-prototype",
         feature = "program-sample"
     )) {
-        return Ok(serde_json::json!({"status":"ok","preview":false}));
+        // Exercise channel selection in the isolated WebView without writing real preferences.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static PREVIEW: AtomicBool = AtomicBool::new(false);
+        if let Some(value) = request.get("preview").and_then(serde_json::Value::as_bool) {
+            PREVIEW.store(value, Ordering::Relaxed);
+        }
+        return Ok(serde_json::json!({"status":"ok","preview":PREVIEW.load(Ordering::Relaxed)}));
     }
     // Network IO never holds the settings worker or the close permit.
     static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
