@@ -48,7 +48,7 @@ async page => {
               resolve(performance.now());
             }
           });
-          const timeout = setTimeout(() => { observer.disconnect(); reject(Error('Preview did not settle')); }, 4000);
+          const timeout = setTimeout(() => { observer.disconnect(); reject(Error('Settings or program list did not settle')); }, 4000);
           observer.observe(document.querySelector('#root'), { childList: true, attributes: true, characterData: true, subtree: true });
         });
       }
@@ -77,7 +77,18 @@ async page => {
         await until(() => !document.getElementById('unsaved-status') && !save.disabled);
       }
       if (document.querySelectorAll('.program-row').length !== programs) throw Error('Program count changed during input');
-      return { programs, toggles, typing, edits };
+      const refresh = document.querySelector('.program-refresh');
+      const refreshes = [];
+      for (let round = 0; round < 5; round++) {
+        await until(() => refresh.getAttribute('aria-busy') !== 'true' && !refresh.disabled);
+        const start = performance.now();
+        refresh.click();
+        await until(() => refresh.getAttribute('aria-busy') === 'true');
+        const end = await until(() => refresh.getAttribute('aria-busy') === 'false');
+        if (document.querySelectorAll('.program-row').length !== programs) throw Error('Unexpected list change');
+        refreshes.push(end - start);
+      }
+      return { programs, toggles, typing, edits, refreshes };
     });
     return { pageReadyMs, ...interactions };
   } finally {

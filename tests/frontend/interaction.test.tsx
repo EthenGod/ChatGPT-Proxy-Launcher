@@ -1008,6 +1008,29 @@ describe('settings prototype behavior', () => {
     await screen.findByText('changed.cmd')
     expect(screen.queryByText('sample.cmd')).toBeNull()
   })
+  it('updates hidden launch details on an otherwise identical row after refresh', async () => {
+    const service = new MockSetupService('normal', 0)
+    const row = { id: 'sample', status: 'ordinary' as const, name: 'sample.cmd', path: 'D:\\sample.cmd',
+      arguments: '--before', revision: 'on:1:2:3' }
+    let finish!: (result: ProgramList) => void
+    vi.spyOn(service, 'listPrograms').mockResolvedValueOnce({ entries: [row], incomplete: false })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { user } = mount(service, true)
+    const item = (await screen.findByText(row.name)).closest('li')!
+    const toggle = within(item).getByRole('switch')
+    const change = vi.spyOn(service, 'setProgramEnabled')
+    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.focus(window)
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(toggle)
+    expect(change).not.toHaveBeenCalled()
+    await act(async () => finish({ entries: [{ ...row, arguments: '--after' }], incomplete: false }))
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(within(item).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText('--after')).toBeVisible()
+    expect(dialog.queryByText('--before')).toBeNull()
+  })
   it('keeps program results, empty states and errors visible while refreshing', async () => {
     const service = new MockSetupService('first', 0)
     let finish!: (result: ProgramList) => void

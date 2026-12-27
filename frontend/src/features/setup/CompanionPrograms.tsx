@@ -153,6 +153,20 @@ interface ProgramActions {
   onEnabled: (key: string, revision: string, enabled: boolean) => void
 }
 
+// A refresh temporarily locks switches. Keep the heavier tooltip and icon
+// stable. React compares every field, including the arguments and evidence
+// used when the user opens the details, even when the ID does not change.
+const ProgramButton = memo(function ProgramButton({ t, locked, onDetails, ...program }:
+  ListedProgram & Pick<ProgramActions, 'onDetails'> & { t: Translate; locked: boolean }) {
+  return <Tooltip.Trigger payload={program} delay={500} render={
+    <Button className="program-row"
+      disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
+      <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
+        <ProgramBadge program={program} t={t} /></span>
+      <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
+    </Button>} />
+})
+
 // Typing and validation in the form must not rebuild every tooltip and switch.
 const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitches, focusSwitch, onDetails, onEnabled }: ProgramActions & {
   entries: ListedProgram[]; t: Translate; locked: boolean; disableSwitches: boolean; focusSwitch: RefObject<string | null>
@@ -161,13 +175,7 @@ const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitc
     <ProgramHints><ul className="program-list">{entries.map(program => {
       const key = program.revision?.startsWith('reg:') ? program.id : program.name
       return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
-        <Tooltip.Trigger payload={program} delay={500} render={
-          <Button className="program-row"
-            disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
-            <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
-              <ProgramBadge program={program} t={t} /></span>
-            <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
-          </Button>} />
+        <ProgramButton {...program} t={t} locked={locked} onDetails={onDetails} />
         {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
           checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
           disabled={disableSwitches}

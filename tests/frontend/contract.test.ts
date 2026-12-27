@@ -45,6 +45,9 @@ describe('native snapshot contract', () => {
     expect(translator('ja-JP')('setup.action.refresh')).toBe('更新')
     expect(translator('unknown')('setup.action.refresh')).toBe('刷新')
     expect(translator('zh-CN')('setup.version', { version: '1.2.3' })).toBe('配置器 v1.2.3')
+    expect(translator('zh-CN')('setup.version')).toBe('配置器 v{version}')
+    expect(translator('zh-CN')('setup.version', {})).toBe('配置器 v{version}')
+    expect(translator('zh-CN')('setup.version', { version: '$1{tag}' })).toBe('配置器 v$1{tag}')
   })
   it('offers registered languages in order and matches exact tags before language families', () => {
     expect(languageItems.map(item => item.value)).toEqual(registry.languages.map(item => item.tag))

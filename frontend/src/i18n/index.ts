@@ -17,6 +17,8 @@ export function resolveLanguage(preference: string, system = navigator.language)
 
 export function translator(language: string) {
   const strings = catalogs.get(language)?.strings ?? zh.strings
-  return (key: Key, values: Record<string, string> = {}): string =>
-    (strings[key] || zh.strings[key]).replace(/\{([^{}]+)\}/g, (match, name: string) => values[name] ?? match)
+  return (key: Key, values?: Record<string, string>): string => {
+    const text = strings[key] || zh.strings[key]
+    return values ? text.replace(/\{([^{}]+)\}/g, (match, name: string) => values[name] ?? match) : text
+  }
 }
