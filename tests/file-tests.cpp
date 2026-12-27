@@ -4,8 +4,16 @@
 #include <stdio.h>
 
 static std::wstring probePath, renamePath;
-static bool probe = false, writeBlocked = false, renameBlocked = false, failRemoval = false, shortRead = false;
-static unsigned dispositionCalls = 0;
+static bool probe = false, writeBlocked = false, renameBlocked = false, failRemoval = false;
+static unsigned dispositionCalls = 0, reads = 0, shortenAt = 0;
+static std::wstring inspectedPath;
+static DWORD inspectionError = ERROR_SUCCESS;
+static DWORD WINAPI TestAttributes(PCWSTR path) {
+    if (inspectedPath != path) return GetFileAttributesW(path);
+    if (!inspectionError) return FILE_ATTRIBUTE_NORMAL;
+    SetLastError(inspectionError);
+    return INVALID_FILE_ATTRIBUTES;
+}
 static DWORD fileIdError = ERROR_SUCCESS;
 static bool omitLegacyId = false;
 static BOOL WINAPI TestFileInformation(HANDLE file, LPBY_HANDLE_FILE_INFORMATION info) {
@@ -33,9 +41,11 @@ static BOOL WINAPI TestSetInformation(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kin
     return SetFileInformationByHandle(file, kind, data, bytes);
 }
 static BOOL WINAPI TestRead(HANDLE file, LPVOID data, DWORD count, LPDWORD got, LPOVERLAPPED overlapped) {
-    return ReadFile(file, data, shortRead && count ? count - 1 : count, got, overlapped);
+    ++reads;
+    return ReadFile(file, data, reads == shortenAt && count ? count - 1 : count, got, overlapped);
 }
 #define SetFileInformationByHandle TestSetInformation
+#define GetFileAttributesW TestAttributes
 #define ReadFile TestRead
 #define GetFileInformationByHandleEx TestGetInformationEx
 #define GetFileInformationByHandle TestFileInformation
@@ -44,6 +54,7 @@ static BOOL WINAPI TestRead(HANDLE file, LPVOID data, DWORD count, LPDWORD got, 
 #undef GetFileInformationByHandleEx
 #undef SetFileInformationByHandle
 #undef ReadFile
+#undef GetFileAttributesW
 
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL file line %d: %s\n", __LINE__, #x); return 20; } } while (0)
 static void Write(const std::wstring& path, const std::string& value) {
@@ -79,6 +90,26 @@ int wmain(int argc, wchar_t** argv) {
             fileIdError = ERROR_SUCCESS;
         }
         const auto changed = root + L"\\changed.json"; Write(changed, "foreign");
+        REQUIRE(automation::CheckPathUnderRoot(changed, root) != INVALID_FILE_ATTRIBUTES);
+        const auto absent = root + L"\\absent.json";
+        REQUIRE(automation::CheckPathUnderRoot(absent, root) == INVALID_FILE_ATTRIBUTES);
+        std::string bytes = "stale";
+        REQUIRE(!automation::ReadOptionalBytes(absent, bytes, 64) && bytes.empty());
+        REQUIRE(automation::ReadOptionalBytes(changed, bytes, 64) && bytes == "foreign");
+        bool conflict = false;
+        try { automation::CheckPathUnderRoot(changed + L"\\child.json", root); }
+        catch (const automation::IoError& e) { conflict = e.code == ERROR_DIRECTORY; }
+        REQUIRE(conflict);
+        // The file was present at inspection but vanished before opening, or was inaccessible.
+        inspectedPath = absent;
+        for (DWORD code : {ERROR_SUCCESS, ERROR_ACCESS_DENIED}) {
+            inspectionError = code;
+            DWORD failed = ERROR_SUCCESS;
+            try { automation::ReadOptionalBytes(absent, bytes, 64); }
+            catch (const automation::IoError& e) { failed = e.code; }
+            REQUIRE(failed == (code ? code : ERROR_FILE_NOT_FOUND));
+        }
+        inspectedPath.clear();
         REQUIRE(Remove(changed, "managed") == ERROR_RETRY && dispositionCalls == 0);
         REQUIRE(automation::ReadBytes(changed) == "foreign");
         REQUIRE(Remove(changed, "different size") == ERROR_RETRY && dispositionCalls == 0);
@@ -88,14 +119,26 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(reader && Remove(locked, "managed") == ERROR_SHARING_VIOLATION);
         }
         REQUIRE(automation::ReadBytes(locked) == "managed");
-        shortRead = true; const DWORD readError = Remove(locked, "managed"); shortRead = false;
+        shortenAt = reads + 1; const DWORD readError = Remove(locked, "managed"); shortenAt = 0;
         REQUIRE(readError == ERROR_READ_FAULT && automation::ReadBytes(locked) == "managed");
         failRemoval = true; const DWORD deleteError = Remove(locked, "managed"); failRemoval = false;
         REQUIRE(deleteError == ERROR_ACCESS_DENIED && automation::ReadBytes(locked) == "managed");
 
         const std::string large(1024 * 1024 + 3, 'x');
         probePath = root + L"\\verified.json"; renamePath = root + L"\\replaced.json";
-        Write(probePath, large); probe = true;
+        Write(probePath, large);
+        auto mismatch = large;
+        mismatch[15 * 1024] ^= 1;
+        reads = 0;
+        REQUIRE(Remove(probePath, mismatch) == ERROR_RETRY && reads == 2);
+        mismatch = large;
+        mismatch.back() ^= 1;
+        reads = 0;
+        REQUIRE(Remove(probePath, mismatch) == ERROR_RETRY && reads == 69);
+        reads = 0; shortenAt = 69;
+        REQUIRE(Remove(probePath, large) == ERROR_READ_FAULT && reads == 69);
+        reads = shortenAt = 0;
+        probe = true;
         DWORD handlesBefore = 0, handlesAfter = 0;
         REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesBefore));
         size_t allocated = 0;
@@ -106,13 +149,14 @@ int wmain(int argc, wchar_t** argv) {
         }
         probe = false;
         REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfter) && handlesBefore == handlesAfter);
-        REQUIRE(writeBlocked && renameBlocked && allocated < large.size());
+        REQUIRE(writeBlocked && renameBlocked && reads == 69 && allocated < large.size());
         REQUIRE(GetFileAttributesW(probePath.c_str()) == INVALID_FILE_ATTRIBUTES);
         REQUIRE(GetFileAttributesW(renamePath.c_str()) == INVALID_FILE_ATTRIBUTES);
         const auto empty = root + L"\\empty.json"; Write(empty, "");
+        REQUIRE(automation::ReadOptionalBytes(empty, bytes, 0) && bytes.empty());
         REQUIRE(Remove(empty, {}) == 0 && GetFileAttributesW(empty.c_str()) == INVALID_FILE_ATTRIBUTES);
         REQUIRE(Remove(empty, {}) == ERROR_FILE_NOT_FOUND);
-        printf("PASS verified file removal: concurrent write/rename blocked, content/size mismatch, locked file, short read, delete failure, empty file and handle lifetime; 1 MiB comparison allocated %zu bytes\n", allocated);
+        printf("PASS verified file removal: concurrent write/rename blocked, content/size mismatch, locked file, short read, delete failure, empty file and handle lifetime; optional read races, 1 MiB comparison (69 reads) allocated %zu bytes\n", allocated);
         return 0;
     } catch (...) { puts("FAIL unexpected file test exception"); return 20; }
 }

@@ -7,13 +7,7 @@
 namespace setup {
 namespace update_package {
 using automation::Json;
-inline bool Exists(const std::wstring& path) {
-    automation::CheckPlainPath(path);
-    if (GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES) return true;
-    const auto code=GetLastError();
-    if (code==ERROR_FILE_NOT_FOUND || code==ERROR_PATH_NOT_FOUND) return false;
-    throw automation::IoError(code);
-}
+inline constexpr size_t StateLimit=4096;
 inline std::string_view Asset(WORD id) {
     const auto bytes=updates::ResourceBytes(nullptr,id,8*1024*1024);
     if (bytes.empty()) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
@@ -37,8 +31,9 @@ inline Json ParseState(const std::string& raw) {
 }
 }
 bool PendingUpdate(const Paths& paths) noexcept try {
-    const auto path=update_package::State(paths);
-    return update_package::Exists(path) && update_package::ParseState(automation::ReadBytes(path,4096)).At(L"pending").Bool();
+    using namespace update_package;
+    std::string bytes;
+    return automation::ReadOptionalBytes(State(paths),bytes,StateLimit) && ParseState(bytes).At(L"pending").Bool();
 } catch (...) { return false; }
 
 bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated) noexcept try {
@@ -63,21 +58,21 @@ bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated) noex
         }
         if (!updates::ReadTime(L"Desktop")) updates::SetTime(L"Desktop",1);
     }
-    const bool hadState=Exists(path);
-    std::string previous=hadState?automation::ReadBytes(path,4096):std::string{};
+    std::string previous;
+    const bool hadState=automation::ReadOptionalBytes(path,previous,StateLimit);
     auto state=hadState?ParseState(previous):Json::Object();
-    auto hashes=hadState?state.At(L"files"):Json::Object();
+    auto& hashes=state[L"files"];
+    if (!hadState) hashes=Json::Object();
     const auto registration=Join(Join(root,automation::contract::RegistryFolder),std::wstring(updates::CheckerId)+L".json");
     const auto directory=updates::Directory(root);
     const auto manifest=Join(directory,L"companion.json");
-    const bool registered=Exists(registration);
+    const bool registered=automation::CheckPathUnderRoot(registration,root)!=INVALID_FILE_ATTRIBUTES;
     // Removing an installed program is an explicit opt-out. Disabled records keep their overrides.
     const bool removed=hadState && !state.At(L"pending").Bool() && !registered;
-    state[L"id"]=Json(updates::CheckerId);
-    state[L"files"]=hashes;
+    if (!hadState) state[L"id"]=Json(updates::CheckerId);
     auto save=[&](bool pending) {
         state[L"pending"]=Json(pending);
-        auto bytes=automation::WriteJson(state);
+        auto bytes=automation::WriteBoundedJson(state,StateLimit,"update-state-too-large");
         if (bytes==previous) return true;
         if (!PublishManaged(path,bytes,previous.empty()?nullptr:&previous)) return false;
         previous=std::move(bytes);
@@ -91,17 +86,29 @@ bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated) noex
             if (!hadState || !automation::SamePath(automation::ParseJson(record).At(L"manifestPath").String(),manifest))
                 throw automation::Invalid("update-id-conflict");
         }
-        automation::CheckPathUnderRoot(directory,root);
-        if (!CreateDirectoryW(directory.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)
-            throw automation::IoError(GetLastError());
         // Only the read-only resources in this process are immutable. Always check disk bytes.
         static const EmbeddedAsset assets[]={
             {updates::CheckerFile,113},{L"companion.json",114},{L"companion.ui.json",115}
         };
+        // The three names and digests add under 512 bytes. For large records, check
+        // every prefix in installation order. "false" takes one more byte than "true".
+        if (hadState && automation::JsonSize(state)>StateLimit/2) {
+            auto projected=state;
+            projected[L"pending"]=Json(false);
+            auto& files=projected[L"files"];
+            for (const auto& asset:assets) {
+                files[asset.leaf]=Json(asset.digest);
+                if (automation::JsonSize(projected)>StateLimit) return false;
+            }
+        }
+        const auto attrs=automation::CheckPathUnderRoot(directory,root);
+        if (attrs==INVALID_FILE_ATTRIBUTES) {
+            if (!CreateDirectoryW(directory.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)
+                throw automation::IoError(GetLastError());
+        } else if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) throw automation::IoError(ERROR_DIRECTORY);
         for (const auto& asset:assets) {
             const auto file=Join(directory,asset.leaf);
-            automation::CheckPathUnderRoot(file,root);
-            const bool exists=Exists(file);
+            const bool exists=automation::CheckPathUnderRoot(file,root)!=INVALID_FILE_ATTRIBUTES;
             if (exists && hashes.Has(asset.leaf) && hashes.At(asset.leaf).String()==asset.digest) {
                 automation::Handle pin(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,nullptr));
@@ -115,7 +122,7 @@ bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated) noex
                     throw automation::Invalid("update-file-conflict");
                 if (!PublishManaged(file,asset.bytes,exists?&old:nullptr)) throw automation::IoError(ERROR_WRITE_FAULT);
             }
-            state[L"files"][asset.leaf]=Json(asset.digest);
+            hashes[asset.leaf]=Json(asset.digest);
         }
         if (removed) return save(false);
         bool committed=false;

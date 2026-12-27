@@ -30,8 +30,11 @@ std::wstring ParentPath(const std::wstring& path);
 std::wstring Quote(const std::wstring& value);
 void CheckPlainPath(const std::wstring& path); // Reject existing reparse points; no writes.
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory);
-void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root); // Strict descendant, with the same reparse checks.
+// Strict descendant. Return the checked leaf attributes, or INVALID_FILE_ATTRIBUTES if absent.
+DWORD CheckPathUnderRoot(const std::wstring& path, const std::wstring& root);
 std::string ReadBytes(const std::wstring& path, size_t maximum = contract::JsonBytes);
+// False only when absent during path validation. Later open/read failures still throw.
+bool ReadOptionalBytes(const std::wstring& path, std::string& bytes, size_t maximum);
 // Hold the same read-only handle from the first byte through a local verification pass.
 std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum = contract::JsonBytes);
 // Only for per-attempt, disposable data. Persistent results also require a flush.

@@ -358,6 +358,7 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
             REQUIRE(!reply.At(L"pendingUpdate").Bool() && !reply.At(L"checkerFailed").Bool());
             REQUIRE(measure("local", [&] { return call(SETUP_LOCAL_UPDATE,local)==0 && commit==1; }));
+            REQUIRE(measure("absent", [&] { return !setup::PendingUpdate(paths); }));
             local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
             REQUIRE(automation::ReadBytes(paths.settingsLink)==link && automation::ReadBytes(paths.codexEnvFile)==env);
@@ -702,6 +703,54 @@ int wmain(int argc, wchar_t** argv) {
                 checker.config.At(L"channel").String()==L"important");
             REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(checkReg)==first);
             REQUIRE(measure("checker", [&] { return setup::ProvisionUpdate(paths,nullptr,true); }));
+            REQUIRE(measure("pending", [&] { return !setup::PendingUpdate(paths); }));
+            {
+                const auto statePath=setup::Join(paths.defaultDirectory,L"update-install.json");
+                const auto originalState=automation::ReadBytes(statePath,4096);
+                // A partial install may fit when read but overflow after adding three digests.
+                auto padded=automation::ParseJson(originalState);
+                padded[L"padding"]=Json(L"");
+                const auto used=automation::JsonSize(padded);
+                REQUIRE(used<4096);
+                padded[L"padding"]=Json(std::wstring(4096-used,L'x'));
+                const auto exact=automation::WriteJson(padded);
+                REQUIRE(exact.size()==4096);
+                padded[L"files"]=Json::Object();
+                padded[L"padding"].text.push_back(L'x');
+                const auto partial=automation::WriteJson(padded);
+                REQUIRE(partial.size()<4096);
+                Put(statePath,partial);
+                REQUIRE(!setup::ProvisionUpdate(paths,nullptr,true));
+                REQUIRE(automation::ReadBytes(statePath,4096)==partial && automation::ReadBytes(checkReg)==first);
+                // The final state fits, but adding the first digest before replacing the
+                // longer UTF-8 value would make a retry record too large.
+                auto partialState=automation::ParseJson(originalState);
+                partialState[L"files"].object.erase(updates::CheckerFile);
+                partialState[L"files"][L"companion.json"]=Json(std::wstring(63,L'中'));
+                partialState[L"padding"]=Json(L"");
+                const auto partialSize=automation::JsonSize(partialState);
+                REQUIRE(partialSize<4096);
+                partialState[L"padding"]=Json(std::wstring(4096-partialSize,L'x'));
+                const auto mixed=automation::WriteJson(partialState);
+                REQUIRE(mixed.size()==4096);
+                Put(statePath,mixed);
+                REQUIRE(!setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(statePath,4096)==mixed);
+                Put(statePath,"");
+                REQUIRE(!setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(statePath).empty());
+                Put(statePath,exact);
+                REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(statePath,4096)==exact);
+                Put(statePath,originalState);
+
+                // A file blocking the registry directory is not a deliberate uninstall.
+                auto obstructed=paths;
+                obstructed.defaultDirectory=setup::Join(root,L"blocked");
+                REQUIRE(CreateDirectoryW(obstructed.defaultDirectory.c_str(),nullptr));
+                const auto obstacle=setup::Join(obstructed.defaultDirectory,automation::contract::RegistryFolder);
+                Put(obstacle,"keep");
+                Put(setup::Join(obstructed.defaultDirectory,L"update-install.json"),originalState);
+                REQUIRE(!setup::ProvisionUpdate(obstructed,nullptr,true) && automation::ReadBytes(obstacle)=="keep");
+                REQUIRE(GetFileAttributesW(updates::Directory(obstructed.defaultDirectory).c_str())==INVALID_FILE_ATTRIBUTES);
+            }
             {
                 // A matching recorded digest is not sufficient. Even the very last byte must match.
                 const auto file=updates::Image(paths.defaultDirectory);

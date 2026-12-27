@@ -107,6 +107,7 @@ DWORD CheckPlainComponents(std::wstring full) {
             if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) throw IoError(error);
         } else if (a & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
         if (end == full.npos) return a;
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) throw IoError(ERROR_DIRECTORY);
         p = end + 1;
     }
 }
@@ -125,7 +126,7 @@ void CheckEntryPaths(const std::wstring& target, const std::wstring& directory) 
     if (dir == INVALID_FILE_ATTRIBUTES || !(dir & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("working-directory-missing");
     if (dir & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
 }
-void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
+DWORD CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
     auto full = FullPath(path);
     if (root.empty()) throw Invalid("outside-test-root");
     const auto separator = root.back() == L'\\' ? root.size() - 1 : root.size();
@@ -134,10 +135,11 @@ void CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
         const auto candidate = full.substr(0, root.size());
         if (!SamePath(root, candidate) || !SameRootDirectory(root, candidate)) throw Invalid("outside-test-root");
     }
-    CheckPlainComponents(std::move(full));
+    return CheckPlainComponents(std::move(full));
 }
-static std::string ReadPlainBytes(const std::wstring& path, Handle& f, size_t maximum, DWORD flags) {
-    CheckPlainPath(path);
+static std::string ReadPlainBytes(const std::wstring& path, Handle& f, size_t maximum, DWORD flags, bool optional = false) {
+    const auto attributes = CheckPlainComponents(FullPath(path));
+    if (optional && attributes == INVALID_FILE_ATTRIBUTES) return {};
     f.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | flags, nullptr));
     if (!f) throw IoError(GetLastError());
@@ -156,6 +158,11 @@ std::string ReadBytes(const std::wstring& path, size_t maximum) {
     Handle file;
     return ReadPlainBytes(path, file, maximum, 0);
 }
+bool ReadOptionalBytes(const std::wstring& path, std::string& bytes, size_t maximum) {
+    Handle file;
+    bytes = ReadPlainBytes(path, file, maximum, 0, true);
+    return static_cast<bool>(file);
+}
 std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum) {
     return ReadPlainBytes(path, lock, maximum, FILE_FLAG_OPEN_NO_RECALL);
 }
@@ -168,6 +175,19 @@ void WriteTemporaryBytes(HANDLE file, const std::string& bytes) {
 void WriteBytes(HANDLE file, const std::string& bytes) {
     WriteTemporaryBytes(file, bytes);
     if (!FlushFileBuffers(file)) throw IoError(GetLastError());
+}
+// Reserve the larger stack frame only during a large comparison. No heap allocation on rollback.
+template<size_t Block>
+__declspec(noinline) static void CompareBlocks(HANDLE file, std::string_view expected) {
+    char buffer[Block];
+    for (size_t offset = 0; offset < expected.size();) {
+        const DWORD count = static_cast<DWORD>(std::min(sizeof(buffer), expected.size() - offset));
+        DWORD got = 0;
+        if (!ReadFile(file, buffer, count, &got, nullptr)) throw IoError(GetLastError());
+        if (got != count) throw IoError(ERROR_READ_FAULT);
+        if (memcmp(buffer, expected.data() + offset, count)) throw IoError(ERROR_RETRY);
+        offset += count;
+    }
 }
 void CheckFileContents(HANDLE file, std::string_view expected, const FileRevision* revision) {
     if (revision) {
@@ -185,16 +205,10 @@ void CheckFileContents(HANDLE file, std::string_view expected, const FileRevisio
     if (!GetFileInformationByHandle(file, &info)) throw IoError(GetLastError());
     if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
         || info.nFileSizeHigh || info.nFileSizeLow != expected.size()) throw IoError(ERROR_RETRY);
-    // Compare in bounded stack space instead of allocating a second complete snapshot.
-    char buffer[4096];
-    for (size_t offset = 0; offset < expected.size();) {
-        const DWORD count = static_cast<DWORD>(std::min(sizeof(buffer), expected.size() - offset));
-        DWORD got = 0;
-        if (!ReadFile(file, buffer, count, &got, nullptr)) throw IoError(GetLastError());
-        if (got != count) throw IoError(ERROR_READ_FAULT);
-        if (memcmp(buffer, expected.data() + offset, count)) throw IoError(ERROR_RETRY);
-        offset += count;
-    }
+    // Leave room for locals within the 16 KiB stack frame budget.
+    constexpr size_t largeBlock = 15 * 1024;
+    if (expected.size() >= largeBlock) CompareBlocks<largeBlock>(file, expected);
+    else CompareBlocks<4096>(file, expected);
 }
 void RemoveUnchangedFile(const std::wstring& path, std::string_view expected, const FileRevision* revision) {
     CheckPlainPath(path);
