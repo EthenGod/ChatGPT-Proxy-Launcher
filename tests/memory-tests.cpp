@@ -201,6 +201,20 @@ static std::string ReferenceString(const std::wstring& text) {
     return bytes;
 }
 
+static int StringBoundaries(GuardedInput& pages, const std::wstring& text) {
+    using namespace automation;
+    const auto wire = ReferenceString(text);
+    REQUIRE(WriteJson(Json(text)) == wire && ParseJson(wire).text == text);
+    for (const bool atEnd : {false, true}) {
+        for (size_t n = 0; n <= wire.size(); ++n) {
+            const auto input = pages.Place(std::string_view(wire).substr(0, n), atEnd);
+            if (n + 1 >= wire.size()) REQUIRE(ParseJson(input).text == text);
+            else try { ParseJson(input); REQUIRE(false); } catch (const Invalid&) {}
+        }
+    }
+    return 0;
+}
+
 static int JsonBoundaries() {
     using namespace automation;
     GuardedInput pages;
@@ -236,15 +250,93 @@ static int JsonBoundaries() {
         const std::wstring prefix(start, L'x');
         for (const auto& suffix : {L"中😀", L"é\"\\\\\n", L"😀\t🌐", L"\\\"\\\\\\\"😀", L"\"\r"}) {
             const auto text = prefix + suffix + prefix;
+            REQUIRE(StringBoundaries(pages, text) == 0);
+        }
+    }
+    // Runs at the end of a string are even on the wire. The extra escape
+    // before a literal quote makes them odd, including across 16-byte blocks.
+    for (const int count : {7, 8, 9, 15, 16, 17, 31, 32, 33}) {
+        const std::wstring run(count, L'\\');
+        REQUIRE(StringBoundaries(pages, run) == 0);
+        REQUIRE(StringBoundaries(pages, run + L"\"tail") == 0);
+    }
+    // Long non-ASCII strings count UTF-16 units before asking Windows to
+    // decode. Include every SIMD alignment and split the last code point.
+    for (size_t pad = 240; pad <= 271; ++pad) {
+        const auto text = std::wstring(pad, L'z') + L"é中文😀";
+        const auto wire = ReferenceString(text);
+        for (const bool atEnd : {false, true}) {
+            REQUIRE(ParseJson(pages.Place(wire, atEnd)).text == text);
+            for (size_t missing = 1; missing <= 3; ++missing) {
+                const auto bad = wire.substr(0, wire.size() - 2 - missing) + "\"";
+                try { ParseJson(pages.Place(bad, atEnd)); REQUIRE(false); }
+                catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-utf8"); }
+            }
+        }
+    }
+    // Commas inside a string can trigger the early encoding check. Both
+    // paths must return identical values and retain UTF-8 error priority.
+    for (size_t commas = 255; commas <= 257; ++commas) {
+        const auto text = std::wstring(commas, L',') + L"😀中";
+        const auto token = ReferenceString(text);
+        const auto wire = std::string(4096 - token.size(), ' ') + token;
+        for (const bool atEnd : {false, true}) {
+            REQUIRE(ParseJson(pages.Place(wire, atEnd)).text == text);
+            auto bad = wire;
+            bad.front() = '!';
+            bad.back() = '\x80';
+            try { ParseJson(pages.Place(bad, atEnd)); REQUIRE(false); }
+            catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-utf8"); }
+        }
+    }
+    // The reader only borrows the input for the duration of the call.
+    for (const bool atEnd : {false, true}) {
+        Json saved;
+        {
+            GuardedInput temporary;
+            const std::string encoded = R"({"transient-username":"中文\\ab\t😀","time":12345678901234567890})";
+            const auto input = temporary.Place(encoded, atEnd);
+            saved = ParseJson(input);
+            REQUIRE(input == encoded);
+            temporary.Place(std::string(encoded.size(), '!'), atEnd);
+        }
+        REQUIRE(saved.At(L"transient-username").text == L"中文\\ab\t😀");
+        REQUIRE(saved.At(L"time").text == L"12345678901234567890");
+        REQUIRE(SameJson(ParseJson(WriteJson(saved)), saved));
+    }
+    // A bad final byte must be rejected before an array of small values
+    // can expand to a multi-megabyte tree.
+    std::string values = "[";
+    for (size_t i = 0; i < 32766; ++i) values += "0,";
+    values += "0]\xff";
+    size_t requested = 0;
+    {
+        memory_fault::Scope count;
+        try { ParseJson(values); REQUIRE(false); }
+        catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-utf8"); }
+        requested = memory_fault::bytes;
+    }
+    REQUIRE(requested < 128 * 1024);
+    values.pop_back();
+    REQUIRE(ParseJson(values).array.size() == 32767);
+    for (size_t bytes = 4092; bytes <= 4100; ++bytes) {
+        const std::string prefix(bytes - 2, ' ');
+        REQUIRE(ParseJson(prefix + "\"\\t中文\\\\尾部😀\"").text == L"\t中文\\尾部😀");
+        try { ParseJson(prefix + "!\xff"); REQUIRE(false); }
+        catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-utf8"); }
+        try { ParseJson(prefix + "!]"); REQUIRE(false); }
+        catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-number"); }
+    }
+    for (const auto ch : {'\\', '"', '\r', '\n', '\t'}) {
+        for (size_t prefix = 0; prefix <= 24; ++prefix) {
+            const auto text = std::wstring(prefix, L'x') + static_cast<wchar_t>(ch) +
+                std::wstring(257, L'y') + std::wstring(1024, ch) + L"末";
             const auto wire = ReferenceString(text);
             REQUIRE(WriteJson(Json(text)) == wire && ParseJson(wire).text == text);
-            for (const bool atEnd : {false, true}) {
-                for (size_t n = 0; n <= wire.size(); ++n) {
-                    const auto input = pages.Place(std::string_view(wire).substr(0, n), atEnd);
-                    if (n + 1 >= wire.size()) REQUIRE(ParseJson(input).text == text);
-                    else try { ParseJson(input); REQUIRE(false); } catch (const Invalid&) {}
-                }
-            }
+            auto malformed = wire;
+            malformed[97] = '\x1f';
+            try { ParseJson(malformed); REQUIRE(false); }
+            catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-json-string"); }
         }
     }
     for (const auto bytes : {"\xc0\xaf", "\xff", "\xed\xa0\x80", "\xf0\x90\x80", "\xf4\x90\x80\x80"}) {

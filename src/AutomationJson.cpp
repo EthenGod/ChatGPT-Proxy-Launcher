@@ -142,6 +142,21 @@ std::string Utf8(const std::wstring& text) {
     return out;
 }
 namespace {
+// Skip only complete ASCII blocks. The first unexamined block may begin
+// with more ASCII, but never inside a valid multi-byte character.
+size_t AsciiBlocks(std::string_view bytes) {
+    size_t i = 0;
+    for (; bytes.size() - i >= 64; i += 64) {
+        const auto* src = reinterpret_cast<const __m128i*>(bytes.data() + i);
+        const auto a = _mm_or_si128(_mm_loadu_si128(src), _mm_loadu_si128(src + 1));
+        const auto b = _mm_or_si128(_mm_loadu_si128(src + 2), _mm_loadu_si128(src + 3));
+        if (_mm_movemask_epi8(_mm_or_si128(a, b))) return i;
+    }
+    for (; bytes.size() - i >= 16; i += 16)
+        if (_mm_movemask_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes.data() + i)))) return i;
+    for (; i < bytes.size(); ++i) if (static_cast<unsigned char>(bytes[i]) >= 128) return i;
+    return i;
+}
 // The Windows x64 target has SSE2. Stop at any escape, quote or control byte. UTF-8 continuation
 // bytes cannot match these delimiters. Only load complete blocks.
 size_t PlainEnd(std::string_view input, size_t pos, bool& ascii) {
@@ -169,8 +184,46 @@ size_t PlainEnd(std::string_view input, size_t pos, bool& ascii) {
     }
     return pos;
 }
-std::wstring PlainText(std::string_view text, bool ascii) {
-    if (!ascii) return FromUtf8(text);
+// Count each non-continuation byte once and every four-byte lead once
+// more for its surrogate pair. This only chooses the destination size.
+// Windows still validates the complete token, including all continuations.
+std::wstring WideText(std::string_view text) {
+    if (text.size() < 256) return FromUtf8(text);
+    auto sums = _mm_setzero_si128();
+    size_t i = 0;
+    for (; text.size() - i >= 16; i += 16) {
+        const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + i));
+        // Signed bytes -128..-65 are the 0x80..0xbf continuations.
+        const auto lead = _mm_cmpgt_epi8(v, _mm_set1_epi8(-65));
+        const auto high = _mm_set1_epi8(-16); // 0xf0
+        const auto pair = _mm_cmpeq_epi8(_mm_and_si128(v, high), high);
+        const auto units = _mm_sub_epi8(_mm_setzero_si128(), _mm_add_epi8(lead, pair));
+        sums = _mm_add_epi64(sums, _mm_sad_epu8(units, _mm_setzero_si128()));
+    }
+    size_t length = _mm_cvtsi128_si64(_mm_add_epi64(sums, _mm_srli_si128(sums, 8)));
+    for (; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        length += ((c & 0xc0) != 0x80) + (c >= 0xf0);
+    }
+    if (!length || length > text.size()) throw Invalid("invalid-utf8");
+    std::wstring out(length, L'\0');
+    const auto n = static_cast<int>(length);
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), out.data(), n) != n)
+        throw Invalid("invalid-utf8");
+    return out;
+}
+std::wstring PlainText(std::string_view bytes, size_t length, bool ascii) {
+    // Most keys fit in one block. Only load it if all sixteen bytes are
+    // inside the input. Only the validated prefix belongs to this token.
+    if (ascii && length < 16 && bytes.size() >= 16) {
+        wchar_t small[16];
+        const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes.data()));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(small), _mm_unpacklo_epi8(v, _mm_setzero_si128()));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(small + 8), _mm_unpackhi_epi8(v, _mm_setzero_si128()));
+        return std::wstring(small, length);
+    }
+    const auto text = bytes.substr(0, length);
+    if (!ascii) return WideText(text);
     std::wstring out(text.size(), L'\0');
     size_t i = 0;
     for (; text.size() - i >= 16; i += 16) {
@@ -184,6 +237,12 @@ std::wstring PlainText(std::string_view text, bool ascii) {
 class Reader {
     std::string_view s;
     size_t p = 0;
+    void CheckEncoding() const {
+        const size_t skip = AsciiBlocks(s);
+        if (skip < s.size() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                s.data() + skip, static_cast<int>(s.size() - skip), nullptr, 0))
+            throw Invalid("invalid-utf8");
+    }
     char Peek() const { return p < s.size() ? s[p] : 0; }
     char Take() { if (p == s.size()) throw Invalid("incomplete-json"); return s[p++]; }
     void Space() {
@@ -207,9 +266,9 @@ class Reader {
         bool ascii;
         p = PlainEnd(s, p, ascii);
         if (Peek() == '"') {
-            const auto text = s.substr(start, p - start);
+            const auto n = p - start;
             ++p;
-            return PlainText(text, ascii);
+            return PlainText(s.substr(start), n, ascii);
         }
         if (Peek() != '\\') throw Invalid(p == s.size() ? "incomplete-json" : "invalid-json-string");
 
@@ -222,11 +281,17 @@ class Reader {
             stop = s.find('"', stop);
             if (stop == s.npos) break;
             size_t slash = stop;
+            while (slash - start >= 16 && s[slash - 1] == '\\') {
+                const auto run = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + slash - 16));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi8(run, _mm_set1_epi8('\\'))) != 0xffff) break;
+                slash -= 16;
+            }
             while (slash > start && s[slash - 1] == '\\') --slash;
             if ((stop - slash) % 2 == 0) break;
             ++stop;
         }
-        auto out = FromUtf8(s.substr(start, stop - start));
+        const auto token = s.substr(start, stop - start);
+        auto out = PlainText(s.substr(start), token.size(), ascii && AsciiBlocks(token.substr(prefix)) == token.size() - prefix);
         size_t used = prefix;
         bool unicodeEscape = false;
         for (size_t i = prefix; i < out.size();) {
@@ -245,6 +310,19 @@ class Reader {
                 if (!c) throw Invalid("nul-string");
             }
             out[used++] = c;
+            // Check one block periodically on the scalar path. Do not load a
+            // full vector for every single slash in escape-heavy text.
+            if ((i & 7) == 0 && out.size() - i >= 8 && out[i] != L'\\') {
+                do {
+                    const auto units = _mm_loadu_si128(reinterpret_cast<const __m128i*>(out.data() + i));
+                    const auto control = _mm_cmpeq_epi16(_mm_subs_epu16(units, _mm_set1_epi16(31)), _mm_setzero_si128());
+                    const auto slash = _mm_cmpeq_epi16(units, _mm_set1_epi16('\\'));
+                    if (_mm_movemask_epi8(_mm_or_si128(control, slash))) break;
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(out.data() + used), units);
+                    i += 8;
+                    used += 8;
+                } while (out.size() - i >= 8);
+            }
         }
         if (stop == s.npos) throw Invalid("incomplete-json");
         out.resize(used);
@@ -295,17 +373,28 @@ class Reader {
         }
         Json j;
         j.type = Json::Type::Number;
-        j.text = PlainText(s.substr(start, p - start), true);
+        j.text = PlainText(s.substr(start), p - start, true);
         return j;
     }
 public:
     explicit Reader(std::string_view text) : s(text) {}
     Json Read() {
         if (s.substr(0, 3) == "\xef\xbb\xbf") p += 3;
-        auto value = Value(0);
-        Space();
-        if (p != s.size()) throw Invalid("json-trailing-data");
-        return value;
+        // Each extra sibling requires a comma. Reject a bad tail before a
+        // large list expands. Commas in strings only cause an extra check.
+        // All strings still pass through the strict decoder on either path.
+        const bool precheck = s.size() >= 4096 && std::count(s.begin(), s.end(), ',') >= 256;
+        if (precheck) CheckEncoding();
+        try {
+            auto value = Value(0);
+            Space();
+            if (p != s.size()) throw Invalid("json-trailing-data");
+            return value;
+        } catch (const Invalid&) {
+            // Retain the protocol's encoding error even outside string literals.
+            if (!precheck) CheckEncoding();
+            throw;
+        }
     }
 };
 // Compare parsed values directly. Object keys are sorted by Members. Number
@@ -493,7 +582,14 @@ public:
                 EscapeControl(p, c);
                 p += 6;
             } else {
-                if (c == '\\' || c == '"') *this += '\\';
+                if (c == '\\' || c == '"') {
+                    do {
+                        Require(2);
+                        *p++ = '\\';
+                        *p++ = static_cast<char>(value[i++]);
+                    } while (i < value.size() && (value[i] == '\\' || value[i] == '"'));
+                    continue;
+                }
                 *this += static_cast<char>(c);
             }
             ++i;
@@ -537,13 +633,7 @@ void Append(Output& out, const Json& j, unsigned depth) {
 Json ParseJson(std::string_view bytes, size_t maximum) {
     if (bytes.empty() || bytes.size() > maximum) throw Invalid("invalid-json-size");
     if (bytes.size() > INT_MAX) throw Invalid("text-too-large");
-    try { return Reader(bytes).Read(); }
-    catch (const Invalid&) {
-        // Retain the protocol's encoding error even outside string literals.
-        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0))
-            throw Invalid("invalid-utf8");
-        throw;
-    }
+    return Reader(bytes).Read();
 }
 bool SameJson(const Json& a, const Json& b) { return Equal(a, b, 0); }
 size_t JsonSize(const Json& value) {
