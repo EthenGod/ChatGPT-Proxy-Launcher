@@ -378,6 +378,8 @@ ChatGPTProxyLauncher.exe --launcher-chain --result <新文件绝对路径> --fee
 
 本入口退出码为：0 表示 ChatGPT 创建成功且全链无失败；10 表示 ChatGPT 创建成功但存在失败、跳过或预算耗尽；20 表示请求无效；50 表示 ChatGPT 创建失败；70 表示结果输出失败。`chainStatus` 为 `completed`、`partial`、`skipped-busy` 或 `not-started`。普通启动保留旧返回码，不受此接口影响。
 
+桌面应用已创建，但派发抛出异常且无法生成逐项结果时，启动器尝试写入最小结果。`chatgpt.processCreated` 为 `true`，`chainStatus` 为 `partial`，`entries` 为空，退出码为 10。写入失败仍返回 70。不要把这个空数组当作全部成功。
+
 扩展最终状态为 `ready`、`already-running`、`completed`、`started-unverified`、`failed`、`timeout-running`、`tracking-unknown`、`skipped-dependency`、`skipped-budget` 或 `disabled`。`disabled` 是主动停用，不单独导致退出码 10。`code` 进一步说明 `invalid-graph`、`runtime-missing` 或 `tracking-unavailable` 这类原因。
 
 ## 7. 对外发现与兼容

@@ -325,12 +325,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
             chain::NotifyLaunch(invocation.options,notice::Stage::Result,invocation.writeError);
         return status;
     } catch (...) {
-        int status=0;
-        if (explicitChain) try {
-            auto report=automation::Json::Object(); report[L"entries"]=automation::Json::Array();
-            report[L"exitCode"]=automation::Json::Number(10); report[L"chainStatus"]=automation::Json(L"partial");
-            status=invocation.Finish(0,&report);
-        } catch (...) { status=70; invocation.writeError=ERROR_NOT_ENOUGH_MEMORY; }
+        const int status=explicitChain ? invocation.Finish(0) : 0;
         chain::NotifyLaunch(invocation.options,notice::Stage::Chain,ERROR_GEN_FAILURE,nullptr,invocation.writeError);
         return status;
     }

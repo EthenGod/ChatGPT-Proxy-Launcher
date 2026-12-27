@@ -173,6 +173,14 @@ int Invocation::Info() noexcept {
 }
 int Invocation::Finish(DWORD nativeError, Json* report) noexcept {
     try {
+        if (!nativeError && !report) {
+            // Dispatch itself may have run out of memory. Use the same reserved
+            // handle and durable write as a regular report, without allocating.
+            static_assert(automation::contract::ChainProtocol == 1);
+            output.WriteLiteral(R"({"chainStatus":"partial","chatgpt":{"nativeError":0,"processCreated":true},)"
+                                R"("entries":[],"exitCode":10,"operation":"chain-run","schemaVersion":1})");
+            return 10;
+        }
         // The caller owns the report. Enrich it in place, retaining entries on a failed write.
         std::optional<Json> local;
         if (!report) report=&local.emplace(Json::Object());

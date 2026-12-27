@@ -183,13 +183,13 @@ bool ReadOptionalBytes(const std::wstring& path, std::string& bytes, size_t maxi
 std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum) {
     return ReadPlainBytes(path, lock, maximum, FILE_FLAG_OPEN_NO_RECALL);
 }
-void WriteTemporaryBytes(HANDLE file, const std::string& bytes) {
+void WriteTemporaryBytes(HANDLE file, std::string_view bytes) {
     DWORD written = 0;
     if (bytes.size() > MAXDWORD) throw Invalid("output-too-large");
     if (!WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) throw IoError(GetLastError());
     if (written != bytes.size()) throw IoError(ERROR_WRITE_FAULT);
 }
-void WriteBytes(HANDLE file, const std::string& bytes) {
+void WriteBytes(HANDLE file, std::string_view bytes) {
     WriteTemporaryBytes(file, bytes);
     if (!FlushFileBuffers(file)) throw IoError(GetLastError());
 }

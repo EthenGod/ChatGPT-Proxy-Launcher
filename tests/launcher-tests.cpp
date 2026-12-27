@@ -753,20 +753,33 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
     }
     for (unsigned failure = 1; failure <= 2; ++failure) {
         companionFailure = failure;
-        const int chainError = failure == 2 ? 70 : 10;
         const auto output = outputDir + L"\\failure-" + std::to_wstring(failure) + L".json";
         for (unsigned explicitChain = 0; explicitChain <= 1; ++explicitChain) {
             std::wstring tail = explicitChain ? L"--launcher-chain --result \"" + output + L"\" --feedback quiet --" : L"--test";
             int code = -1;
             { memory_fault::Scope fault; code = wWinMain(nullptr, nullptr, tail.data(), 0); }
-            const int expected = explicitChain ? chainError : 0;
+            const int expected = explicitChain ? 10 : 0;
             if (code != expected) printf("Failure case %u, explicit chain %u: expected %d, got %d\n", failure, explicitChain, expected, code);
             REQUIRE(code == expected);
+            if (explicitChain) {
+                const auto result = automation::ParseJson(automation::ReadBytes(output));
+                REQUIRE(result.At(L"schemaVersion").Integer(1, 1) == automation::contract::ChainProtocol);
+                REQUIRE(result.At(L"operation").String() == L"chain-run" && result.At(L"exitCode").Integer(0, 255) == code);
+                REQUIRE(result.At(L"chainStatus").String() == L"partial" &&
+                        result.At(L"entries").type == automation::Json::Type::Array && result.At(L"entries").array.empty());
+                REQUIRE(result.At(L"chatgpt").At(L"processCreated").Bool() &&
+                        result.At(L"chatgpt").At(L"nativeError").Integer(0, MAXDWORD) == 0);
+            }
             REQUIRE(liveAllocations == 0);
         }
     }
     companionFailure = 0;
-    puts("PASS launcher allocation failure boundary: ordinary launch retains success; explicit mode returns 10 or 70 without termination");
+    {
+        chain::Invocation missing;
+        memory_fault::Scope fault(0);
+        REQUIRE(missing.Finish(0) == 70 && missing.writeError == ERROR_INVALID_HANDLE && !memory_fault::calls);
+    }
+    puts("PASS launcher allocation failure: client success retained, partial result flushed without heap, missing output returns 70");
     fakePackages = false; fakeCreate = false; createSuccess = false;
     return 0;
 }

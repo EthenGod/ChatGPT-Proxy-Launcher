@@ -47,8 +47,8 @@ bool ReadOptionalBytes(const std::wstring& path, std::string& bytes, size_t maxi
 // Hold the same read-only handle from the first byte through a local verification pass.
 std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maximum = contract::JsonBytes);
 // Only for per-attempt, disposable data. Persistent results also require a flush.
-void WriteTemporaryBytes(HANDLE file, const std::string& bytes);
-void WriteBytes(HANDLE file, const std::string& bytes);
+void WriteTemporaryBytes(HANDLE file, std::string_view bytes);
+void WriteBytes(HANDLE file, std::string_view bytes);
 DWORD TokenUserSid(HANDLE token, std::wstring& user);
 DWORD CurrentUserSid(std::wstring& user);
 // On success or ERROR_ALREADY_EXISTS the caller owns the open, unowned mutex handle.
@@ -63,6 +63,11 @@ class ResultFile {
 public:
     void Reserve(const std::wstring& path);
     void Write(const Json& result);
+    // A fixed response can still be flushed when there is no memory for a JSON tree.
+    template<size_t N> void WriteLiteral(const char (&json)[N]) {
+        if (!file) throw IoError(ERROR_INVALID_HANDLE);
+        WriteBytes(file.value, {json, N - 1});
+    }
     bool Ready() const { return static_cast<bool>(file); }
 };
 class UserLock {
