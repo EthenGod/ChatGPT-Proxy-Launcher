@@ -18,14 +18,16 @@ static notice::Report lastNotice;
 static bool rejectJob = false, rejectJobQuery = false;
 static unsigned taskExitReads = 0, jobChecks = 0, stableWaits = 0, memberWaits = 0;
 static bool rejectMemberList = false;
-enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting };
+enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting, LateFirst, LateExit };
 static Family familySample = Family::Actual;
 static unsigned accountingReads = 0;
+static ULONGLONG contextDelay = 0;
 enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory };
 static Handoff handoff = Handoff::Normal;
 static bool measuringReady = false, rejectExistingWait = false;
 static BOOL WINAPI TestExitCode(HANDLE process, LPDWORD result) {
     ++taskExitReads;
+    if (familySample == Family::LateExit) contextDelay = 3050;
     return GetExitCodeProcess(process, result);
 }
 static DWORD WINAPI TestWaitMany(DWORD n, const HANDLE* handles, BOOL all, DWORD ms) {
@@ -55,8 +57,11 @@ static void WINAPI TestTaskFree(void* value) {
     if (value == failedFolderBuffer) failedFolderBuffer = nullptr;
     CoTaskMemFree(value);
 }
-static bool slowContext = false;
-static ULONGLONG contextDelay = 0;
+static bool slowContext = false, lateWake = false;
+static void WINAPI TestSleep(DWORD ms) {
+    if (lateWake) contextDelay = automation::contract::BudgetDefaultMs - 500;
+    else Sleep(ms);
+}
 namespace chain {
 static ReadyReply TestReply(const std::string& bytes, const ReplyIdentity& identity) {
     auto reply = ParseReadyReply(bytes, identity);
@@ -127,7 +132,9 @@ static BOOL WINAPI TestQueryJob(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID valu
     if (familySample != Family::Actual) {
         if (kind == JobObjectBasicAccountingInformation && size >= sizeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)) {
             auto* info = static_cast<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION*>(value);
-            info->ActiveProcesses = ++accountingReads == 1 ? 1 : 0;
+            ++accountingReads;
+            info->ActiveProcesses = accountingReads == 1 && familySample != Family::LateFirst && familySample != Family::LateExit ? 1 : 0;
+            if (familySample == Family::LateFirst) contextDelay = 3050;
             if (familySample == Family::LateAccounting && accountingReads == 2) contextDelay = 3050;
             return TRUE;
         }
@@ -215,6 +222,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #define ParseReadyReply TestReply
 #define GetEnvironmentStringsW TestEnvironmentStrings
 #define FreeEnvironmentStringsW TestFreeEnvironment
+#define Sleep TestSleep
 #define GetTickCount64 TestTickCount
 #define GetTempPathW TestTempPath
 #define CreateProcessW TestCreateProcess
@@ -237,6 +245,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #undef GetEnvironmentStringsW
 #undef FreeEnvironmentStringsW
 #undef GetTickCount64
+#undef Sleep
 #undef GetTempPathW
 #undef CreateProcessW
 #undef WaitForSingleObject
@@ -630,15 +639,27 @@ static int ContextBenchmark(const std::wstring& base, const std::wstring& self) 
         dispatchAllocations, dispatchBytes, times[2], times.front(), times.back());
     return 0;
 }
-static int TerminalFailure(const std::wstring& base, const std::wstring& self, bool tracked, bool useDefault = false) {
+enum class FailureCase { NoTracking, LastAttempt, DefaultTimeout, NoRetryBudget, ShortRetryWindow };
+static int TerminalFailure(const std::wstring& base, const std::wstring& self, FailureCase test) {
+    const bool tracked = test != FailureCase::NoTracking;
+    const bool brief = test == FailureCase::ShortRetryWindow;
+    const bool limited = test == FailureCase::NoRetryBudget || brief;
     const auto eventName = L"Local\\CGL.terminal." + std::to_wstring(GetCurrentProcessId()) + L"." +
         std::to_wstring(GetTickCount64());
     Handle released(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()));
     REQUIRE(released && GetLastError() != ERROR_ALREADY_EXISTS);
-    Case item(base, tracked ? L"last-attempt" : L"no-retry", self, L"declined", tracked);
-    if (useDefault) item.document[L"readiness"].object.erase(L"timeoutMs");
+    Case item(base, limited ? (brief ? L"short-window" : L"no-budget") : (tracked ? L"last-attempt" : L"no-retry"),
+              self, L"declined", tracked, limited ? 2 : 1);
+    if (test == FailureCase::DefaultTimeout) item.document[L"readiness"].object.erase(L"timeoutMs");
+    if (limited) item.document[L"retry"][L"delayMs"] = Json::Number(3000);
     item.document[L"config"][L"release"] = Json(eventName);
     item.Save(); item.Register();
+    if (limited) {
+        // Budget for the next cleanup, delay and observation is either gone or about to expire.
+        auto policy = automation::ParseJson(R"({"schemaVersion":1,"budgetMs":3500,"feedback":"quiet"})");
+        if (brief) policy[L"budgetMs"] = Json::Number(5000);
+        Write(Join(item.paths.defaultDirectory, L"companion-policy.json"), policy);
+    }
     LARGE_INTEGER frequency{}, start{}, end{};
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
@@ -649,13 +670,14 @@ static int TerminalFailure(const std::wstring& base, const std::wstring& self, b
     Handle child(OpenProcess(SYNCHRONIZE, FALSE, pid));
     const bool running = child && WaitForSingleObject(child.value, 0) == WAIT_TIMEOUT;
     REQUIRE(SetEvent(released.value) && running && WaitForSingleObject(child.value, 3000) == WAIT_OBJECT_0);
-    printf("TERMINAL tracked=%d ms=%.3f\n", int(tracked), (end.QuadPart - start.QuadPart) * 1e3 / frequency.QuadPart);
+    printf("TERMINAL tracked=%d limited=%d ms=%.3f\n", int(tracked), int(limited), (end.QuadPart - start.QuadPart) * 1e3 / frequency.QuadPart);
     REQUIRE(entry.At(L"status").String() == L"failed" && entry.At(L"code").String() == L"fixture-failure");
     REQUIRE(entry.At(L"attempts").Integer(1, 3) == 1);
     return 0;
 }
 static int DrainBenchmark(const std::wstring& base, const std::wstring& self) {
-    REQUIRE(!TerminalFailure(base, self, true, true));
+    REQUIRE(!TerminalFailure(base, self, FailureCase::NoRetryBudget));
+    REQUIRE(!TerminalFailure(base, self, FailureCase::DefaultTimeout));
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     for (bool fallback : {false, true}) {
@@ -1017,9 +1039,24 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(firstTry.At(L"runId").String() == secondTry.At(L"runId").String());
         REQUIRE(automation::SameJson(firstTry.At(L"input"), secondTry.At(L"input")));
         REQUIRE(automation::SameJson(firstTry.At(L"args"), secondTry.At(L"args")));
-        Case permanent(base, L"permanent", self, L"permanent", true, 3); permanent.Register(); r = permanent.Run();
+        Case slowWake(base, L"late-retry", self, L"retry", true, 2);
+        slowWake.Register();
+        lateWake = true;
+        r = slowWake.Run();
+        lateWake = false;
+        REQUIRE(contextDelay == automation::contract::BudgetDefaultMs - 500);
+        contextDelay = 0;
+        REQUIRE(Last(r).At(L"code").String() == L"fixture-failure" && Last(r).At(L"attempts").Integer(1, 3) == 1);
+        REQUIRE(GetFileAttributesW(Join(slowWake.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        Case permanent(base, L"permanent", self, L"permanent", true, 3); permanent.Register();
+        jobChecks = 0;
+        rejectJobQuery = true;
+        r = permanent.Run();
+        rejectJobQuery = false;
+        REQUIRE(!jobChecks && Last(r).At(L"code").String() == L"fixture-failure");
         REQUIRE(Last(r).At(L"status").String() == L"failed" && Last(r).At(L"attempts").Integer(1, 3) == 1);
-        REQUIRE(!TerminalFailure(base, self, false) && !TerminalFailure(base, self, true));
+        for (const auto test : {FailureCase::NoTracking, FailureCase::LastAttempt, FailureCase::NoRetryBudget, FailureCase::ShortRetryWindow})
+            REQUIRE(!TerminalFailure(base, self, test));
         Case residual(base, L"child-alive", self, L"child-alive", true, 3); residual.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); residual.Save(); residual.Register(); r = residual.Run();
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
         Case taskChild(base, L"task-child", self, L"task-child", true, 2); taskChild.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); taskChild.Save(); taskChild.Register();
@@ -1046,6 +1083,20 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(!memberWaits && accountingReads == 2);
                 REQUIRE(Last(r).At(L"status").String() == L"completed");
             }
+            REQUIRE(Last(r).At(L"attempts").Integer(1, 3) == 1);
+        }
+        for (auto test : {Family::LateFirst, Family::LateExit}) {
+            const bool tracked = test == Family::LateFirst;
+            Case changed(base, tracked ? L"late-first-accounting" : L"late-exit-code", self, L"task", tracked, tracked ? 2 : 1);
+            changed.Register();
+            familySample = test;
+            accountingReads = 0;
+            r = changed.Run();
+            familySample = Family::Actual;
+            contextDelay = 0;
+            REQUIRE(accountingReads == (tracked ? 1u : 0u));
+            REQUIRE(Last(r).At(L"status").String() == L"timeout-running");
+            REQUIRE(Last(r).At(L"code").String() == L"ready-timeout");
             REQUIRE(Last(r).At(L"attempts").Integer(1, 3) == 1);
         }
         Case late(base, L"late", self, L"late", true, 2); late.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); late.Save(); late.Register(); r = late.Run();
@@ -1288,6 +1339,17 @@ int wmain(int argc, wchar_t** argv) {
             doc[L"settings"].array[1][L"key"]=Json(L"requestElevation"); REQUIRE(reject());
             puts("PASS six setting types, hidden defaults, invalid values, cycles, collisions, no elevation or switch injection");
         }
+        Case slowStart(base, L"slow-start", self, L"ready");
+        slowStart.Register();
+        Write(Join(slowStart.paths.defaultDirectory, L"companion-policy.json"),
+              automation::ParseJson(R"({"schemaVersion":1,"budgetMs":2300,"feedback":"quiet"})"));
+        slowContext = true;
+        r = slowStart.Run();
+        slowContext = false;
+        REQUIRE(contextDelay == 1500);
+        contextDelay = 0;
+        REQUIRE(Last(r).At(L"status").String() == L"skipped-budget");
+        REQUIRE(GetFileAttributesW(Join(slowStart.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
         Case budget(base, L"budget", self, L"timeout"); budget.document[L"id"] = Json(L"org.example.a"); budget.Save(); budget.Register();
         budget.manifest = Join(budget.package, L"second.json"); budget.document[L"id"] = Json(L"org.example.b"); budget.Save(); budget.Register();
         Write(Join(budget.paths.defaultDirectory, L"companion-policy.json"), automation::ParseJson("{\"schemaVersion\":1,\"budgetMs\":1000,\"feedback\":\"quiet\"}"));

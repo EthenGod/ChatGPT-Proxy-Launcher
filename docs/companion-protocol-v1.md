@@ -319,7 +319,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 `companion-policy.json` 为 `{ "schemaVersion":1, "budgetMs":60000, "feedback":"notify" }`。预算允许 1000–120000 ms；反馈为 `notify` 或 `quiet`。仅在文件不存在时采用示例默认值。文件损坏或无法读取时，禁用规范注册图并报告 `invalid-policy`。整份配置通过校验后才生效，不使用部分字段。旧目录仍按默认预算运行。此文件最多 4 KiB，拒绝未知字段、重复键或不支持的版本。v1 可由用户按示例编辑，未来图形入口使用同一结构。
 
-每项超时默认 15000 ms，上限 30000 ms。重试间隔默认 1000 ms，范围 250–5000 ms。全链最多 32 个注册项。总预算覆盖旧目录派发、注册图读取、就绪观察及重试间隔；每项有效等待时间取其超时与剩余总预算的较小值。旧目录不等就绪。准备好路径、参数和环境后，创建进程前再检查剩余预算。如果此时已到期，报告一次 `skipped-budget` 并停止派发。启动单个程序返回的超时错误记为该项启动失败。
+每项超时默认 15000 ms，上限 30000 ms。重试间隔默认 1000 ms，范围 250–5000 ms。全链最多 32 个注册项。总预算覆盖旧目录派发、注册图读取、就绪观察及重试间隔；每项有效等待时间取其超时与剩余总预算的较小值。旧目录不等就绪。准备好路径、参数和环境后，创建进程前再检查剩余预算。已到期或信号型任务已放不下 1 秒观察期时，报告 `skipped-budget`。启动单个程序返回的超时错误记为该项启动失败。
 
 超过 32 个注册文件时停止读取注册图并报告 `entry-limit`，不能按目录枚举顺序截取部分项。没有待启动项时不创建上下文；显式结果入口返回空 `entries`。
 
@@ -336,7 +336,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 入口不存在、宿主缺失、配置无效、能力不支持、权限不足均不重试。创建进程前的暂时资源错误可按小范围错误码白名单重试；不得把全部 Windows 错误视为暂时故障。
 
-已收到有效的 `failed` 回执，且不允许重试或已经是最后一次尝试时，直接报告 `failed` 和回执中的错误码。程序可以继续做自己的清理。启动器不等它退出，也不放行依赖它的程序。
+收到有效的 `failed` 回执后，若不允许重试、次数用完，或总预算放不下重试间隔和下一次观察，直接报告 `failed` 和原错误码。若等待进程族退出期间总预算先不足，也保留原错误。单次超时先到仍按超时处理。等待重试间隔后再次检查预算。启动器不会结束原程序，也不放行依赖它的程序。
 
 超时后仍有进程运行，标记 `timeout-running`。不能结束它再重试。进程状态无法读取时，标记 `tracking-unknown`，也不重试。无回执且进程族已退出，可按声明和上限重试；退出码 0 本身不能替代 signal 回执。
 
@@ -346,7 +346,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 允许重试的入口在进程创建时加入独立 Job Object。使用 `PROC_THREAD_ATTRIBUTE_JOB_LIST`，避免先运行再附加导致漏掉早期子进程。不设置 `KILL_ON_JOB_CLOSE`、终止限制或允许脱离的标志。关闭启动器不终止扩展。[创建时附加 Job 的接口](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)、[Job Object 行为](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
-根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。成员等待或轮询结束后再次核对时间。等待超时或到期后才确认进程族已空时，不能放行依赖项或重试。跟踪创建或附加失败时报告错误。
+根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。读取退出码、首次计数和后续等待结束后都核对时间。到期后才确认退出或进程族已空时，不能放行依赖项或重试。跟踪创建或附加失败时报告错误。
 
 已有实例可能不在包装进程的 Job 里。启动器核对该实例的进程、启动时间、用户和会话。包装进程先退出，不缩短稳定观察时间。已交接的回执迟到、无法核对进程，或包装进程退出后仍无法读取回执时，不发起第二次启动。
 

@@ -318,10 +318,16 @@ bool MatchInstance(const ReadyReply& reply, const std::wstring& userSid, Handle&
     return stamp == reply.processCreated && Sid(existing.value) == userSid;
 } catch (const automation::IoError&) { return false; }
 
+// The delay and the next stability check both have to fit in the chain.
+// This cutoff is independent of the current attempt's own timeout.
+ULONGLONG RetryCutoff(const Entry& e, ULONGLONG end) noexcept {
+    const ULONGLONG reserve = e.delay + (e.signal ? rules::StabilityMs : 0);
+    return end > reserve ? end - reserve : 0;
+}
 AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG globalDeadline,
                       bool checker, PendingChecker* pending) {
     const auto began = GetTickCount64();
-    const auto deadline = std::min(globalDeadline, began + e.timeout);
+    auto deadline = std::min(globalDeadline, began + e.timeout);
     const auto token = Random(), attemptId = Random();
     AttemptFiles local;
     auto& files=pending?pending->files:local;
@@ -378,7 +384,8 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         // Pin verification, deployment discovery or slow temporary storage may
         // consume the remaining time after the initial schedule check.
         if (checker && now + CheckerReserveMs >= deadline) return {L"completed", L"", false, true, true};
-        if (now >= deadline) return {L"skipped-budget", L"budget-exhausted", false, true};
+        if (now >= deadline || (e.signal && now + rules::StabilityMs >= globalDeadline))
+            return {L"skipped-budget", L"budget-exhausted", false, true};
         if (!CreateProcessW(program->c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
             const DWORD error = GetLastError(); return {L"failed", L"create-process-" + std::to_wstring(error), Transient(error), true};
         }
@@ -395,8 +402,10 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
     bool exited = false, taskSucceeded = false, triedMembers = false;
     std::wstring code;
     bool changed = false;
+    bool cappedForRetry = false;
     const auto timeout = [&]() -> AttemptResult {
-        if (taskSucceeded) return {L"timeout-running", L"task-left-children"};
+        if (cappedForRetry) return {L"failed", std::move(code)};
+        if (taskSucceeded && triedMembers) return {L"timeout-running", L"task-left-children"};
         return {L"timeout-running", code.empty() ? L"ready-timeout" : code};
     };
     ULONGLONG observedAt = 0;
@@ -418,13 +427,20 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             if (auto reply = ReadReply(files.reply, identity, exited)) {
                 // A late, authenticated handoff cannot establish readiness or
                 // allow another launch, even when the wrapper has already exited.
-                if (GetTickCount64() >= deadline) return timeout();
+                const auto received = GetTickCount64();
+                if (received >= deadline) return timeout();
                 if (reply->kind == ReplyKind::Failed) {
                     code = std::move(reply->errorCode);
                     // A final, authenticated failure is decisive. Wait for the family
                     // only if another attempt could still be authorized.
-                    retryable = reply->retryable && e.safe && attempt < e.attempts;
-                    failed = true;
+                    const auto cutoff = RetryCutoff(e, globalDeadline);
+                    if (!reply->retryable || !e.safe || attempt >= e.attempts || received >= cutoff)
+                        return {L"failed", std::move(code)};
+                    // Stop waiting for cleanup when even an immediate exit could
+                    // no longer lead to a retry. Do not claim that the Job is empty.
+                    cappedForRetry = cutoff < deadline;
+                    deadline = std::min(deadline, cutoff);
+                    retryable = failed = true;
                 } else {
                     if (reply->kind == ReplyKind::AlreadyRunning && !MatchInstance(*reply, run.security.user, existing))
                         return {L"tracking-unknown", L"process-query-failed"};
@@ -448,15 +464,13 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         if (e.signal && exited && !acknowledged && !failed) { failed = true; retryable = true; code = L"exited-before-ready"; }
         // A confirmed external instance can outlive its wrapper's empty Job.
         const bool empty = exited && !acknowledged && (!job || EmptyJob(job.value));
-        // A fallback sleep or accounting query can return after the deadline.
-        // Late evidence must never release a dependent or authorize a retry.
+        // Even the first exit-code or accounting query may return late.
         const auto now = GetTickCount64();
-        if (triedMembers && now >= deadline) return timeout();
         if (acknowledged && now - observedAt >= rules::StabilityMs && now <= deadline)
             return {existing ? L"already-running" : L"ready", L""};
-        if (taskSucceeded && empty) return {L"completed", L"", false, true};
-        if (failed && (!retryable || empty)) return {L"failed", code, retryable, empty};
         if (now >= deadline) return timeout();
+        if (taskSucceeded && empty) return {L"completed", L"", false, true};
+        if (failed && (!retryable || empty)) return {L"failed", std::move(code), retryable, empty};
         HANDLE waits[2]{}; DWORD count = 0;
         if (!exited) waits[count++] = process.value;
         if (watch.value != INVALID_HANDLE_VALUE) waits[count++] = watch.value;
@@ -647,8 +661,10 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                             try { outcome = Attempt(e, execution, attempt, deadline, trusted, overlap ? &pending : nullptr); }
                             catch (const Invalid& ex) { outcome = {std::string_view(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
-                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
+                            if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts ||
+                                GetTickCount64() >= RetryCutoff(e, deadline)) break;
                             Sleep(e.delay);
+                            if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
                         }
                         record(outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
