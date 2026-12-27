@@ -35,13 +35,12 @@ static unsigned companionCalls = 0;
 static unsigned companionFailure = 0;
 static bool testCompanion = false;
 static DWORD companionStartCode = 0;
-void companions::Run(PCWSTR, Start) noexcept { ++companionCalls; }
 automation::Json chain::Run(RunOptions&, PCWSTR, companions::Start start) {
     if (companionFailure) {
         if (companionFailure == 2) memory_fault::remaining = 0;
         throw std::bad_alloc();
     }
-    if (testCompanion) companionStartCode = start(L"C:\\Fixture\\companion.exe", L"", nullptr, -1);
+    if (testCompanion) companionStartCode = start(L"C:\\Fixture\\companion.exe", L"", nullptr, -1, nullptr);
     ++companionCalls; auto result = automation::Json::Object(); result[L"entries"] = automation::Json::Array();
     result[L"chainStatus"] = automation::Json(L"completed"); result[L"exitCode"] = automation::Json::Number(0); return result;
 }
@@ -863,6 +862,9 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(wcslen(command) == 32766);
     REQUIRE(BuildCommand(executable, (boundary + L"x").c_str(), command, 32768) == ERROR_FILENAME_EXCED_RANGE);
     REQUIRE(BuildCommand(executable, L"", command, wcslen(executable) + 3) == 0);
+    const wchar_t slice[] = {L'测', L'试', L' ', L'"', L'a', L'"', L'X'};
+    REQUIRE(BuildCommand(executable, std::wstring_view(slice, 6), command, 32768) == 0);
+    REQUIRE(command == std::wstring(L"\"") + executable + L"\" 测试 \"a\"");
     REQUIRE(StartApplication(L"missing.exe", L"") == ERROR_BAD_PATHNAME);
     fakeCreate = true;
     allocationCalls = 0; failAllocation = 1;

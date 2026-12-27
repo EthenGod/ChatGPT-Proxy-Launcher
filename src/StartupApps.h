@@ -3,11 +3,14 @@
 #include <windows.h>
 #include <cwchar>
 #include <string>
+#include <string_view>
 
 namespace companions {
 inline constexpr wchar_t Root[] = L"ChatGPTProxyLauncher";
 inline constexpr wchar_t Folder[] = L"StartupApps";
 inline constexpr wchar_t DisabledFolder[] = L".cgl-disabled";
+inline constexpr wchar_t BatchPath[] = L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH";
+inline constexpr wchar_t BatchCommand[] = L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\"";
 enum class Kind { Unknown, Exe, Link, Batch, PowerShell, Wsh, Python, PythonWindow, Node, Jar, Count };
 struct Format { PCWSTR ext; Kind kind; };
 inline constexpr Format Formats[] = {
@@ -83,10 +86,15 @@ inline std::wstring FindHost(Kind kind) {
     auto host = std::wstring(system) + suffix;
     return HostFile(host) ? host : std::wstring{};
 }
-using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show);
-using Observe = void (*)(PCWSTR entry, DWORD error);
-using Allow = bool (*)(PCWSTR target);
+// RunFolder never retains the callbacks or the environment after Start returns.
+using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show, PWSTR environment);
+struct Observer {
+    virtual bool Allow(std::wstring_view target) = 0;
+    virtual void Report(PCWSTR entry, DWORD error) = 0;
+protected:
+    ~Observer() = default;
+};
 bool HasEntries(const std::wstring& folder);
-void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start, Observe observe, ULONGLONG deadline, Allow allow = nullptr);
-void Run(PCWSTR chatExecutable, Start start) noexcept;
+void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start,
+    Observer* observer = nullptr, ULONGLONG deadline = MAXULONGLONG);
 }

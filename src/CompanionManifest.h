@@ -3,6 +3,8 @@
 #include "AutomationIO.h"
 #include "SetupCore.h"
 #include "StartupApps.h"
+#include <algorithm>
+#include <array>
 
 namespace chain {
 using automation::Json;
@@ -21,6 +23,43 @@ struct Entry {
     std::vector<DWORD> exitCodes{0};
 };
 struct Record { std::wstring id, path, error; Entry entry; Json json; };
+// Borrow the validated paths for one directory scan. Ordinal case folding
+// preserves the UTF-16 length. A bit can reject a miss, never establish a hit.
+class ActiveTargets {
+    struct Path { PCWSTR text; int size; };
+    std::array<Path, automation::contract::Entries> targets;
+    size_t count = 0;
+    unsigned long long lengths = 0;
+    bool sorted = false;
+    static unsigned long long Bit(size_t size) { return 1ull << (size % 64); }
+    static bool Less(Path a, Path b) {
+        if (a.size != b.size) return a.size < b.size;
+        return CompareStringOrdinal(a.text, a.size, b.text, b.size, TRUE) == CSTR_LESS_THAN;
+    }
+public:
+    ActiveTargets() = default;
+    ActiveTargets(const ActiveTargets&) = delete;
+    ActiveTargets& operator=(const ActiveTargets&) = delete;
+    void Add(const std::wstring& target) {
+        if (count == targets.size()) throw automation::Invalid("entry-limit");
+        targets[count++] = {target.c_str(), static_cast<int>(target.size())};
+        lengths |= Bit(target.size());
+        sorted = false;
+    }
+    void Add(std::wstring&&) = delete;
+    bool Contains(std::wstring_view target) {
+        if (!(lengths & Bit(target.size()))) return false;
+        const auto end = targets.begin() + count;
+        if (!sorted && count > 1) {
+            if (!std::is_sorted(targets.begin(), end, Less)) std::sort(targets.begin(), end, Less);
+            sorted = true;
+        }
+        const Path key{target.data(), static_cast<int>(target.size())};
+        const auto match = std::lower_bound(targets.begin(), end, key, Less);
+        return match != end && match->size == key.size
+            && CompareStringOrdinal(match->text, match->size, key.text, key.size, TRUE) == CSTR_EQUAL;
+    }
+};
 struct Policy {
     DWORD budget = automation::contract::BudgetDefaultMs;
     bool notify = true;

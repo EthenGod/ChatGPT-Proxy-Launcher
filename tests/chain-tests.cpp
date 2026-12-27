@@ -224,7 +224,7 @@ static int Fixture(int argc, wchar_t** argv) {
     Sleep(1300); return 0;
 }
 static std::wstring legacyAfter,releaseChecker;
-static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int) {
+static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int, PWSTR) {
     ++legacyCalls;
     if (!releaseChecker.empty()) Write(releaseChecker,Json::Object(),true);
     return legacyAfter.empty() || GetFileAttributesW(legacyAfter.c_str()) != INVALID_FILE_ATTRIBUTES ? ERROR_SUCCESS : ERROR_NOT_READY;
@@ -265,7 +265,119 @@ static ULONGLONG CpuTime() {
     FILETIME born{}, end{}, kernel{}, user{}; GetProcessTimes(GetCurrentProcess(), &born, &end, &kernel, &user);
     return (static_cast<ULONGLONG>(kernel.dwHighDateTime) << 32) + kernel.dwLowDateTime + (static_cast<ULONGLONG>(user.dwHighDateTime) << 32) + user.dwLowDateTime;
 }
+static int TargetIndexTests() {
+    std::array<std::wstring, automation::contract::Entries> paths;
+    chain::ActiveTargets index;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        paths[i] = L"C:\\目录\\É😀\\" + std::to_wstring((i * 17) % paths.size())
+            + std::wstring((i % 3) * 64, L'x') + L".exe";
+        index.Add(paths[i]);
+        for (size_t j = 0; j <= i; ++j) {
+            auto target = paths[j];
+            target[0] = L'c';
+            target[6] = L'é';
+            for (size_t attempt = 0; attempt < 3; ++attempt) {
+                const bool expected = std::any_of(paths.begin(), paths.begin() + i + 1,
+                    [&](const auto& path) { return automation::SamePath(path, target); });
+                {
+                    memory_fault::Scope fail(0);
+                    REQUIRE(index.Contains(target) == expected);
+                }
+                if (!attempt) target.back() = L'q';
+                else if (attempt == 1) target.append(64, L'x'); // Same length mask as the preceding query.
+            }
+        }
+    }
+    try { index.Add(paths[0]); REQUIRE(false); }
+    catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "entry-limit"); }
+    REQUIRE(index.Contains(paths[0]));
+    puts("PASS target index: mixed lengths, ordinal case, mask collisions, unordered inserts and capacity");
+    return 0;
+}
+static int ConflictBenchmark(size_t registered, size_t ordinary, bool sameLength = false) {
+    std::vector<chain::Record> entries(registered);
+    for (size_t i = 0; i < registered; ++i) {
+        entries[i].entry.enabled = true;
+        entries[i].entry.target = L"C:\\Sample\\附加程序\\Tools\\Tool-" + std::to_wstring(1000 + i) + L".exe";
+    }
+    std::vector<std::wstring> targets;
+    for (size_t i = 0; i < ordinary; ++i) {
+        if ((i + 1) % 8 == 0) targets.push_back(L"c:\\sample\\附加程序\\TOOLS\\tool-" + std::to_wstring(1000 + i % registered) + L".EXE");
+        else if (sameLength) targets.push_back(L"C:\\Sample\\附加程序\\Tools\\Tool-" + std::to_wstring(2000 + i) + L".exe");
+        else targets.push_back(L"C:\\Sample\\StartupApps\\Ordinary-" + std::to_wstring(i) + L".exe");
+    }
+    std::array<double, 21> elapsed{};
+    LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+    const size_t rounds = ordinary >= 64 ? 12 : 1000;
+    Json output = Json::Array();
+    size_t calls = 0, bytes = 0;
+    for (auto& time : elapsed) {
+        LARGE_INTEGER first{}, last{};
+        size_t skipped = 0;
+        QueryPerformanceCounter(&first);
+        {
+            memory_fault::Scope count;
+            for (size_t i = 0; i < rounds; ++i) {
+                chain::LegacyObserver observer(output, entries, true);
+                for (const auto& target : targets) if (!observer.Allow(target)) ++skipped;
+            }
+            calls = memory_fault::calls / rounds;
+            bytes = memory_fault::bytes / rounds;
+        }
+        QueryPerformanceCounter(&last);
+        REQUIRE(skipped == ordinary / 8 * rounds);
+        time = (last.QuadPart - first.QuadPart) * 1e6 / frequency.QuadPart / rounds;
+    }
+    std::sort(elapsed.begin(), elapsed.end());
+    printf("CONFLICT %zu registered x %zu ordinary%s: median=%.3f us, %zu allocations, %zu bytes (includes index, excludes file I/O)\n",
+        registered, ordinary, sameLength ? " (same length)" : "", elapsed[elapsed.size()/2], calls, bytes);
+    return 0;
+}
+// Real directory and lock, simulated ordinary CreateProcess successes. This also
+// accounts for environment preparation, filtering and the launcher's result.
+static int OrdinaryBenchmark(const std::wstring& base, bool batch) {
+    chain::RunOptions options{Join(base, batch ? L"scripts" : L"ordinary"), L"", 0, false};
+    REQUIRE(CreateDirectoryW(options.root.c_str(), nullptr));
+    const auto folder = Join(options.root, companions::Folder);
+    REQUIRE(CreateDirectoryW(folder.c_str(), nullptr));
+    constexpr unsigned count = 256;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto path = Join(folder, L"Sample-" + std::to_wstring(i) + (batch ? L".cmd" : L".exe"));
+        Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        REQUIRE(file);
+    }
+    LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+    for (bool full : {false, true}) {
+        options.needResult = full;
+        chain::Run(options, L"ChatGPT.exe", Legacy);
+        std::array<double, 21> duration{};
+        size_t calls = 0, bytes = 0;
+        for (auto& elapsed : duration) {
+            legacyCalls = 0;
+            LARGE_INTEGER begin{}, end{};
+            QueryPerformanceCounter(&begin);
+            {
+                memory_fault::Scope measure;
+                const auto result = chain::Run(options, L"ChatGPT.exe", Legacy);
+                calls = memory_fault::calls;
+                bytes = memory_fault::bytes;
+                REQUIRE(result.At(L"exitCode").Integer(0, 255) == 0 && legacyCalls == count);
+                if (full) REQUIRE(result.At(L"entries").array.size() == count);
+            }
+            QueryPerformanceCounter(&end);
+            elapsed = (end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart;
+        }
+        std::sort(duration.begin(), duration.end());
+        printf("ORDINARY %s %s 256 files: median=%.3f us, %zu allocations, %zu bytes (includes file I/O, excludes CreateProcess)\n",
+            batch ? "batch" : "exe", full ? "explicit" : "automatic", duration[duration.size()/2], calls, bytes);
+    }
+    legacyCalls = 0;
+    return 0;
+}
 static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!ConflictBenchmark(1, 1) && !ConflictBenchmark(8, 8));
+    REQUIRE(!ConflictBenchmark(32, 256) && !ConflictBenchmark(32, 256, true));
+    REQUIRE(!OrdinaryBenchmark(base, false) && !OrdinaryBenchmark(base, true));
     Case item(base, L"registration", self, L"task");
     item.Register();
     auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
@@ -517,9 +629,34 @@ int wmain(int argc, wchar_t** argv) {
                 ++completedReports;
                 REQUIRE(report.At(L"exitCode").Integer(0, 255) == 0);
             }
-            REQUIRE(chain::legacyResults == nullptr && chain::activeRecords == nullptr);
         }
         REQUIRE(failedReports > 0 && completedReports > 0);
+        REQUIRE(chain::Run(emptyOptions, L"ChatGPT.exe", Legacy).At(L"exitCode").Integer(0, 255) == 0);
+        {
+            REQUIRE(!TargetIndexTests());
+            // Nested dispatches never share a report or a borrowed target. Failure
+            // to append an item must not leave the next dispatch attached to it.
+            std::vector<chain::Record> records(4);
+            for (size_t i = 0; i < records.size(); ++i) {
+                records[i].entry.target = L"C:\\工具\\App-" + std::to_wstring(i) + L".exe";
+                records[i].entry.enabled = i != 2;
+            }
+            records[1].error = L"invalid";
+            auto first = Json::Array(), second = Json::Array();
+            chain::LegacyObserver outer(first, records, true);
+            {
+                const std::vector<chain::Record> none;
+                chain::LegacyObserver inner(second, none, true);
+                memory_fault::Scope fail(0);
+                REQUIRE(inner.Allow(records[0].entry.target.c_str()));
+                REQUIRE(!outer.Allow(L"c:\\工具\\APP-0.EXE") && !outer.Allow(records[3].entry.target.c_str()));
+                REQUIRE(outer.Allow(records[1].entry.target.c_str()) && outer.Allow(records[2].entry.target.c_str()));
+                try { inner.Report(L"inner.exe", ERROR_ACCESS_DENIED); REQUIRE(false); } catch (const std::bad_alloc&) {}
+            }
+            outer.Report(L"outer.exe", ERROR_ALREADY_EXISTS);
+            REQUIRE(first.array.size() == 1 && first.array.front().At(L"id").String() == L"legacy:outer.exe");
+            REQUIRE(second.array.empty());
+        }
         REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfterFaults));
         if (handlesBeforeFaults != handlesAfterFaults) printf("Fault-loop handles: %lu -> %lu\n", handlesBeforeFaults, handlesAfterFaults);
         REQUIRE(handlesBeforeFaults == handlesAfterFaults);
@@ -817,12 +954,23 @@ int wmain(int argc, wchar_t** argv) {
         graph.manifest = Join(graph.package, L"b.json"); graph.document[L"id"] = Json(L"org.example.b"); graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"capture-b"));
         graph.document[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.a\",\"minimumVersion\":\"1.0.0\"}]"); graph.Save(); graph.Register();
         r = graph.Run(); REQUIRE(r.At(L"entries").array.size() == 2 && r.At(L"entries").array[0].At(L"id").String() == L"org.example.a" && Last(r).At(L"status").String() == L"completed");
+        // Each isolated child creates its capture exclusively. Give the second run fresh destinations.
+        aDoc[L"config"][L"capture"] = Json(Join(graph.root, L"ordinary-a"));
+        Write(aFile, aDoc, true);
+        graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"ordinary-b"));
+        graph.Save();
+        chain::RunOptions ordinary{graph.paths.defaultDirectory, self, 0, false};
+        const auto completed = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(completed.At(L"exitCode").Integer(0, 255) == 0 && completed.At(L"entries").array.empty());
         aDoc[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.b\"}]"); Write(aFile, aDoc, true);
         r = graph.Run(); REQUIRE(r.At(L"exitCode").Integer(0, 255) == 10 && Last(r).At(L"code").String() == L"invalid-graph");
         aDoc.object.erase(L"dependsOn"); Write(aFile, aDoc, true);
         config[L"id"] = Json(L"org.example.a");
         REQUIRE(graph.Call(L"companion-configure", config).At(L"exitCode").Integer(0, 255) == 10);
         r = graph.Run(); REQUIRE(Last(r).At(L"status").String() == L"skipped-dependency");
+        const auto unavailable = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(unavailable.At(L"exitCode").Integer(0, 255) == 10 && unavailable.At(L"entries").array.size() == 1);
+        REQUIRE(Last(unavailable).At(L"code").String() == L"dependency-unavailable");
         config[L"id"] = Json(L"org.example.b");
         Write(Join(Join(graph.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.b.json"), Json::Object(), true);
         REQUIRE(graph.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
@@ -831,6 +979,12 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(automation::ReadBytes(Join(Join(graph.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.b.json")) == automation::WriteJson(Json::Object()));
         Case duplicate(base, L"legacy-duplicate", self, L"task"); duplicate.Register(); REQUIRE(setup::AddCompanionProgram(duplicate.paths, Join(duplicate.package, L"Addon.exe")));
         r = duplicate.Run(); REQUIRE(legacyCalls == 0 && Last(r).At(L"code").String() == L"legacy-entry-conflict" && r.At(L"entries").array[0].At(L"status").String() == L"completed");
+        duplicate.document[L"config"][L"capture"] = Json(Join(duplicate.root, L"ordinary"));
+        duplicate.Save();
+        ordinary.root = duplicate.paths.defaultDirectory;
+        const auto conflict = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(!legacyCalls && conflict.At(L"exitCode").Integer(0, 255) == 10 && conflict.At(L"entries").array.size() == 1);
+        REQUIRE(Last(conflict).At(L"code").String() == L"legacy-entry-conflict");
         REQUIRE(duplicate.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
         {
             automation::UserLock lock; REQUIRE(lock.Acquire(Join(duplicate.paths.defaultDirectory, L"chain-start")) == 0);

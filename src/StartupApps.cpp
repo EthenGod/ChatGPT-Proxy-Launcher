@@ -2,7 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "StartupApps.h"
-#include "NativeMemory.h"
+#include "ProcessEnvironment.h"
 #include "AutomationContract.h"
 #include <shlobj.h>
 #include <wrl/client.h>
@@ -25,11 +25,39 @@ struct Apartment {
     ~Apartment() { if (SUCCEEDED(hr)) CoUninitialize(); }
 };
 using automation::contract::Guard;
-struct ChildGuard {
-    bool set = false;
-    ~ChildGuard() { if (set) SetEnvironmentVariableW(Guard, nullptr); }
+// Keep the batch variable private to cmd.exe. Reuse the sorted block only
+// inside this scan, replacing precisely the value before its terminating NUL.
+class BatchEnvironment {
+    std::vector<wchar_t> block;
+    size_t offset = 0, length = 0;
+public:
+    std::vector<wchar_t>& For(PCWSTR path) {
+        const auto size = wcslen(path);
+        if (block.empty()) {
+            auto initial = native::Environment({{Guard, L"1"}, {BatchPath, path}});
+            constexpr size_t key = _countof(BatchPath) - 1;
+            for (PCWSTR p = initial.data(); *p; p += wcslen(p) + 1) {
+                if (wcslen(p) != key + 1 + size || p[key] != L'=' ||
+                    CompareStringOrdinal(p, key, BatchPath, key, TRUE) != CSTR_EQUAL) continue;
+                offset = p - initial.data() + key + 1;
+                length = size;
+                block = std::move(initial);
+                return block;
+            }
+            throw automation::IoError(ERROR_ENVVAR_NOT_FOUND);
+        }
+        const auto value = block.begin() + offset;
+        if (size > length) block.insert(value, size - length, L'\0');
+        else if (size < length) block.erase(value, value + (length - size));
+        std::copy_n(path, size, block.data() + offset);
+        length = size;
+        return block;
+    }
 };
-struct HostCache {
+struct Dispatch {
+    BatchEnvironment batch;
+    std::vector<wchar_t> common;
+    std::wstring parent, tail;
     struct Item { bool lookedUp = false; std::wstring path; } items[static_cast<size_t>(Kind::Count)];
     const std::wstring& Get(Kind kind) {
         auto& item = items[static_cast<size_t>(kind)];
@@ -37,40 +65,39 @@ struct HostCache {
         return item.path;
     }
 };
-DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start, HostCache& hosts) {
-    if (kind == Kind::Exe) return start(target, args, cwd, show);
-    const auto& host = hosts.Get(kind);
+DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start,
+    Dispatch& state) {
+    // Shell callbacks may reenter. Set the guard only in child environments.
+    auto& common = state.common;
+    if (kind != Kind::Batch && common.empty()) common = native::Environment({{Guard, L"1"}});
+    if (kind == Kind::Exe) return start(target, args, cwd, show, common.data());
+    const auto& host = state.Get(kind);
     if (host.empty()) return ERROR_MOD_NOT_FOUND;
-    std::wstring parent;
     if (!cwd) {
+        auto& parent = state.parent;
         const auto split = wcsrchr(target, L'\\') - target;
         parent.assign(target, split == 2 ? 3 : static_cast<size_t>(split));
         cwd = parent.c_str();
     }
-    if (kind != Kind::Batch) {
-        PCWSTR prefix = kind == Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
-            kind == Kind::Jar ? L"-jar " : kind == Kind::Wsh ? L"//Nologo " : L"";
-        std::wstring tail = std::wstring(prefix) + L"\"" + target + L"\"";
-        if (*args) { tail += L' '; tail += args; }
-        return start(host.c_str(), tail.c_str(), cwd, show);
-    } else {
-        // Fixed command only. Expand the quoted path once, with delayed expansion and AutoRun off.
-        // Never append a shortcut's user-supplied argument tail to cmd /c.
-        constexpr wchar_t var[] = L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH";
-        if (SetEnvironmentVariableW(var, target)) {
-            const DWORD result = start(host.c_str(), L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\"", cwd, show);
-            SetEnvironmentVariableW(var, nullptr);
-            return result;
-        }
-        return GetLastError();
+    if (kind == Kind::Batch) {
+        // Keep the command fixed. Never append a shortcut's argument tail to cmd /c.
+        return start(host.c_str(), BatchCommand, cwd, show, state.batch.For(target).data());
     }
+    PCWSTR prefix = kind == Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
+        kind == Kind::Jar ? L"-jar " : kind == Kind::Wsh ? L"//Nologo " : L"";
+    auto& tail = state.tail;
+    tail = prefix;
+    tail += L'"'; tail += target; tail += L'"';
+    if (*args) { tail += L' '; tail += args; }
+    return start(host.c_str(), tail.c_str(), cwd, show, common.data());
 }
-void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe observe = nullptr, ULONGLONG deadline = MAXULONGLONG, Allow allow = nullptr) {
+}
+void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* observer, ULONGLONG deadline) {
     if (!LocalPath(folder.c_str())) return;
     wchar_t flag[2];
     if (GetEnvironmentVariableW(Guard, flag, 2)) return;
     const DWORD attrs = GetFileAttributesW(folder.c_str());
-    auto unreadable=[&] { if (observe) observe(L"StartupApps",ERROR_READ_FAULT); };
+    auto unreadable=[&] { if (observer) observer->Report(L"StartupApps",ERROR_READ_FAULT); };
     if (attrs==INVALID_FILE_ATTRIBUTES) {
         const auto error=GetLastError();
         if (error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND) unreadable();
@@ -78,27 +105,28 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
     }
     if (!(attrs&FILE_ATTRIBUTE_DIRECTORY) || (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) { unreadable(); return; }
     WIN32_FIND_DATAW file{};
-    Search search{FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &file, FindExSearchNameMatch, nullptr, 0)};
+    std::wstring path = folder + L"\\*";
+    Search search{FindFirstFileExW(path.c_str(), FindExInfoBasic, &file, FindExSearchNameMatch, nullptr, 0)};
     if (search.h==INVALID_HANDLE_VALUE) {
         if (GetLastError()!=ERROR_FILE_NOT_FOUND) unreadable();
         return;
     }
     Apartment com;
-    ChildGuard guard;
-    HostCache hosts;
+    Dispatch state;
     // Allocate shortcut buffers once, and only when there is a shortcut to read.
     std::vector<wchar_t> buffers;
     do {
-        if (GetTickCount64() >= deadline) { if (observe) observe(L"budget", ERROR_TIMEOUT); return; }
+        if (GetTickCount64() >= deadline) { if (observer) observer->Report(L"budget", ERROR_TIMEOUT); return; }
         if (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         auto kind = FileKind(file.cFileName);
         if (kind == Kind::Unknown) continue;
-        const std::wstring path = folder + L"\\" + file.cFileName;
+        path.resize(folder.size() + 1);
+        path += file.cFileName;
         PCWSTR exe = path.c_str(), args = L"", directory = nullptr;
         int show = -1;
         const bool fromShortcut = kind == Kind::Link;
         if (fromShortcut) {
-            auto broken=[&] { if (observe) observe(path.c_str(),ERROR_BAD_FORMAT); };
+            auto broken=[&] { if (observer) observer->Report(path.c_str(),ERROR_BAD_FORMAT); };
             if (!com.Ready()) { broken(); continue; }
             ComPtr<IShellLinkW> shortcut; ComPtr<IPersistFile> persist;
             if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shortcut)))
@@ -114,26 +142,26 @@ void Dispatch(const std::wstring& folder, PCWSTR chat, Start start, Observe obse
             exe = target; args = tail; directory = *cwd ? cwd : nullptr; kind = FileKind(target);
         }
         if (!_wcsicmp(exe, chat) || !ValidTarget(exe, args, directory ? directory : L"")) continue;
-        if (allow && !allow(exe)) { if (observe) observe(path.c_str(), ERROR_ALREADY_EXISTS); continue; }
+        if (observer && !observer->Allow(fromShortcut ? std::wstring_view(exe) : std::wstring_view(path))) {
+            observer->Report(path.c_str(), ERROR_ALREADY_EXISTS);
+            continue;
+        }
         // CreateProcess validates EXEs, but for scripts it only validates the interpreter.
         if (fromShortcut && kind != Kind::Exe) {
             const DWORD targetAttrs = GetFileAttributesW(exe);
             if (targetAttrs == INVALID_FILE_ATTRIBUTES || (targetAttrs & FILE_ATTRIBUTE_DIRECTORY)) {
                 const auto reason=targetAttrs==INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_FILE_NOT_FOUND;
-                if (observe) observe(path.c_str(),reason);
+                if (observer) observer->Report(path.c_str(),reason);
                 continue;
             }
         }
-        // Descendants must not run the companion list again, including renamed copies of this launcher.
-        if (!guard.set && !(guard.set = SetEnvironmentVariableW(Guard, L"1") != FALSE)) {
-            if (observe) observe(path.c_str(),GetLastError());
-            return;
-        }
-        const DWORD error = StartTarget(kind, exe, args, directory, show, start, hosts);
-        if (observe) observe(path.c_str(), error); // A broken entry does not block the next one.
+        DWORD error;
+        if (!fromShortcut && kind != Kind::Exe) directory = folder.c_str();
+        try { error = StartTarget(kind, exe, args, directory, show, start, state); }
+        catch (const automation::IoError& ex) { error = ex.code; }
+        if (observer) observer->Report(path.c_str(), error); // A broken entry does not block the next one.
     } while (FindNextFileW(search.h, &file));
     if (GetLastError()!=ERROR_NO_MORE_FILES) unreadable();
-}
 }
 bool HasEntries(const std::wstring& folder) {
     if (!LocalPath(folder.c_str())) return false;
@@ -146,17 +174,5 @@ bool HasEntries(const std::wstring& folder) {
         if (!(file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && FileKind(file.cFileName) != Kind::Unknown) return true;
     } while (FindNextFileW(search.h, &file));
     return false;
-}
-void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observe observe, ULONGLONG deadline, Allow allow) {
-    Dispatch(folder, chat, start, observe, deadline, allow);
-}
-void Run(PCWSTR chat, Start start) noexcept {
-    try {
-        PWSTR raw = nullptr;
-        const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &raw);
-        native::TaskPtr<wchar_t> local(raw);
-        if (SUCCEEDED(hr) && local)
-            Dispatch(std::wstring(local.get()) + L"\\" + Root + L"\\" + Folder, chat, start);
-    } catch (...) {} // Optional programs never change the outcome of launching ChatGPT.
 }
 }

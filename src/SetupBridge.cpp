@@ -234,7 +234,6 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             }
             continue;
         }
-        if (entry.enabled && dispatchable) activeTargets.push_back(entry.target);
         std::wstring arguments;
         for (const auto& argument : entry.arguments) {
             if (!arguments.empty()) arguments += L' ';
@@ -246,6 +245,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         list.Add(record.id, entry.name, entry.target, arguments, status, std::move(source),
             setup::programs::RegistrationRevision(record.json), verification, key);
         if (index < list.entries.array.size()) list.entries.array[index][L"display"] = std::move(display);
+        if (entry.enabled && dispatchable) activeTargets.push_back(std::move(entry.target));
     }
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
@@ -673,12 +673,18 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
         return;
     }
     struct Search { HANDLE value; ~Search() { FindClose(value); } } guard{search};
+    chain::ActiveTargets active;
+    if (enabled && !list.incomplete) for (const auto& target : activeTargets) active.Add(target);
+    std::wstring path = folder;
+    if (path.empty() || path.back() != L'\\') path += L'\\';
+    const auto prefix = path.size();
     size_t count = 0;
     do {
         const auto kind = companions::FileKind(data.cFileName);
         if (kind == companions::Kind::Unknown || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
         if (++count > 256) { list.incomplete = true; return; }
-        const auto path = setup::Join(folder, data.cFileName);
+        path.resize(prefix);
+        path += data.cFileName;
         setup::Link link;
         setup::LinkIcon icon;
         const bool shortcut = kind == companions::Kind::Link;
@@ -686,9 +692,7 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
         const auto& target = shortcut ? link.target : path;
         const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
         if (!valid && !shortcut) continue;
-        if (enabled && valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
-            return automation::SamePath(active, target);
-        })) continue;
+        if (enabled && valid && active.Contains(target)) continue;
         bool available = valid;
         if (valid && shortcut) {
             const auto drive = setup::ui::ClassifyProgramDrive(target);

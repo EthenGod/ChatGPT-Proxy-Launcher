@@ -108,39 +108,42 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity) {
     return lastError;
 }
 
-static size_t CommandCapacity(PCWSTR executable, PCWSTR arguments) {
-    const size_t pathLength = wcslen(executable), argumentLength = wcslen(arguments);
+static size_t CommandCapacity(std::wstring_view executable, std::wstring_view arguments) {
+    const size_t pathLength = executable.size(), argumentLength = arguments.size();
     if (!pathLength || pathLength > 32767 || argumentLength > 32767) return 0;
     const size_t required = pathLength + argumentLength + (argumentLength ? 4 : 3);
     return required <= 32767 ? required : 0;
 }
 
-static DWORD BuildCommand(PCWSTR executable, PCWSTR arguments, wchar_t* command, size_t capacity) {
+static DWORD BuildCommand(std::wstring_view executable, std::wstring_view arguments, wchar_t* command, size_t capacity) {
     const size_t required = CommandCapacity(executable, arguments);
     if (!required || required > capacity) return ERROR_FILENAME_EXCED_RANGE;
-    const size_t pathLength = wcslen(executable), argumentLength = wcslen(arguments);
+    const size_t pathLength = executable.size(), argumentLength = arguments.size();
     // Explicit application path plus a quoted argv[0]. Preserve the argument tail exactly.
     command[0] = L'"';
-    CopyMemory(command + 1, executable, pathLength * sizeof(wchar_t));
+    CopyMemory(command + 1, executable.data(), pathLength * sizeof(wchar_t));
     command[pathLength + 1] = L'"';
     size_t offset = pathLength + 2;
-    if (argumentLength) command[offset++] = L' ';
-    CopyMemory(command + offset, arguments, (argumentLength + 1) * sizeof(wchar_t));
+    if (argumentLength) {
+        command[offset++] = L' ';
+        CopyMemory(command + offset, arguments.data(), argumentLength * sizeof(wchar_t));
+    }
+    command[offset + argumentLength] = L'\0';
     return ERROR_SUCCESS;
 }
 
 static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment,
                                   PCWSTR alias = nullptr) {
-    const size_t required = CommandCapacity(executable, arguments);
+    const std::wstring_view image(executable), tail(arguments);
+    const size_t required = CommandCapacity(image, tail);
     if (!required) return ERROR_FILENAME_EXCED_RANGE;
-    const size_t length = wcslen(executable);
     PCWSTR separator = wcsrchr(executable, L'\\');
     if (!separator) return ERROR_BAD_PATHNAME;
     // Command and optional working directory share one short-lived allocation.
-    Buffer storage((required + (cwd ? 0 : length + 1)) * sizeof(wchar_t));
+    Buffer storage((required + (cwd ? 0 : image.size() + 1)) * sizeof(wchar_t));
     if (!storage.get()) return ERROR_NOT_ENOUGH_MEMORY;
     PWSTR command = static_cast<PWSTR>(storage.get());
-    DWORD result = BuildCommand(executable, arguments, command, required);
+    DWORD result = BuildCommand(image, tail, command, required);
     if (result) return result;
     if (!cwd) {
         PWSTR directory = command + required;
@@ -163,8 +166,8 @@ static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cw
     return ERROR_SUCCESS;
 }
 
-static DWORD StartApplication(PCWSTR executable, PCWSTR arguments, PCWSTR cwd = nullptr, int show = -1) {
-    return StartWithEnvironment(executable, arguments, cwd, show, nullptr);
+static DWORD StartApplication(PCWSTR executable, PCWSTR arguments, PCWSTR cwd = nullptr, int show = -1, PWSTR environment = nullptr) {
+    return StartWithEnvironment(executable, arguments, cwd, show, environment);
 }
 
 static std::wstring_view NodeProxyName(std::wstring_view key) noexcept {

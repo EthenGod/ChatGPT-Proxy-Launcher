@@ -84,8 +84,8 @@ bool EmptyJob(HANDLE job) {
     if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr)) throw Invalid("tracking-unknown");
     return info.ActiveProcesses == 0;
 }
-Json Item(const std::wstring& id, const wchar_t* status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
-    auto j = Json::Object(); j[L"id"] = Json(id); j[L"status"] = Json(status); j[L"code"] = Json(code);
+Json Item(std::wstring id, const wchar_t* status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
+    auto j = Json::Object(); j[L"id"] = Json(std::move(id)); j[L"status"] = Json(status); j[L"code"] = Json(code);
     j[L"attempts"] = Json::Number(attempts); j[L"elapsedMs"] = Json::Number(static_cast<long long>(elapsed)); return j;
 }
 // The update worker has a five-second watchdog. Leave room for process startup.
@@ -198,11 +198,17 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
                 program = found->second;
             }
             if (program.empty()) return {L"failed", L"runtime-missing", false, true};
-            const wchar_t* prefix = e.kind == companions::Kind::PowerShell ? L"-NoLogo -NoProfile -File " : e.kind == companions::Kind::Wsh ? L"//Nologo " : e.kind == companions::Kind::Jar ? L"-jar " : L"";
-            tail = prefix + automation::Quote(e.target);
+            if (e.kind == companions::Kind::Batch) tail = companions::BatchCommand;
+            else {
+                const auto prefix = e.kind == companions::Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
+                    e.kind == companions::Kind::Wsh ? L"//Nologo " : e.kind == companions::Kind::Jar ? L"-jar " : L"";
+                tail = prefix + automation::Quote(e.target);
+            }
         }
-        if (e.kind == companions::Kind::Batch) { tail = L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\""; }
-        else for (const auto& arg : e.arguments) { if (!tail.empty()) tail += L' '; tail += automation::Quote(arg); }
+        if (e.kind != companions::Kind::Batch) for (const auto& arg : e.arguments) {
+            if (!tail.empty()) tail += L' ';
+            tail += automation::Quote(arg);
+        }
         std::wstring command = automation::Quote(program) + (tail.empty() ? L"" : L" " + tail);
         if (command.size() + 1 > 32767) throw Invalid("command-too-long");
         automation::CheckEntryPaths(e.target, e.directory);
@@ -224,7 +230,7 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
             {L"CGL_RUN_ID", runId},
             {L"CGL_ENTRY_ID", e.id},
             {L"CGL_ATTEMPT", std::to_wstring(attempt)},
-            {L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH", e.target, e.kind == companions::Kind::Batch}
+            {companions::BatchPath, e.target, e.kind == companions::Kind::Batch}
         });
         PROCESS_INFORMATION pi{};
         const auto now = GetTickCount64();
@@ -309,15 +315,7 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
         }
     }
 }
-thread_local Json* legacyResults = nullptr;
-thread_local const std::vector<Record>* activeRecords = nullptr;
-bool AllowLegacy(PCWSTR target) {
-    if (activeRecords) for (const auto& r : *activeRecords)
-        if (r.error.empty() && r.entry.enabled && automation::SamePath(r.entry.target, target)) return false;
-    return true;
-}
-void LegacyResult(PCWSTR file, DWORD error) {
-    if (!legacyResults) return;
+Json LegacyItem(PCWSTR file, DWORD error) {
     PCWSTR leaf = wcsrchr(file, L'\\'); leaf = leaf ? leaf + 1 : file;
     const auto status=error==ERROR_TIMEOUT ? L"skipped-budget" : error ? L"failed" : L"started-unverified";
     PCWSTR code=L"";
@@ -333,9 +331,30 @@ void LegacyResult(PCWSTR file, DWORD error) {
     case ERROR_READ_FAULT: code=L"legacy-read-failed"; break;
     default: code=L"start-failed";
     }
-    legacyResults->array.push_back(Item(L"legacy:"+std::wstring(leaf),status,code,
-        error==ERROR_ALREADY_EXISTS || error==ERROR_BAD_FORMAT || error==ERROR_TIMEOUT || error==ERROR_READ_FAULT ? 0 : 1));
+    std::wstring id = L"legacy:";
+    id += leaf;
+    return Item(std::move(id),status,code,
+        error==ERROR_ALREADY_EXISTS || error==ERROR_BAD_FORMAT || error==ERROR_TIMEOUT || error==ERROR_READ_FAULT ? 0 : 1);
 }
+
+// One observer belongs to one synchronous dispatch. It borrows the validated
+// targets until RunFolder returns. A registry read has at most rules::Entries rows.
+class LegacyObserver final : public companions::Observer {
+    Json& items;
+    ActiveTargets active;
+    const bool full;
+public:
+    LegacyObserver(Json& output, const std::vector<Record>& records, bool needResult) : items(output), full(needResult) {
+        for (const auto& r : records) {
+            if (!r.error.empty() || !r.entry.enabled) continue;
+            active.Add(r.entry.target);
+        }
+    }
+    bool Allow(std::wstring_view target) override { return !active.Contains(target); }
+    void Report(PCWSTR file, DWORD error) override {
+        if (full || error) items.array.push_back(LegacyItem(file, error));
+    }
+};
 bool Succeeded(const Json& item) { return rules::ItemSucceeded(item.At(L"status").String()); }
 }
 std::wstring RootDirectory() {
@@ -353,8 +372,6 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         report[L"exitCode"]=Json::Number(exitCode);
     };
     auto interrupted=[&](PCWSTR code) {
-        legacyResults=nullptr;
-        activeRecords=nullptr;
         report[L"chainStatus"]=Json(L"partial");
         report[L"exitCode"]=Json::Number(10);
         auto& list=report[L"entries"];
@@ -431,17 +448,26 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                 deployment = DeploymentInfo(options.root);
                 runId = Random();
             };
-            items.array.reserve(records.size());
+            if (options.needResult) items.array.reserve(records.size());
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;
-                Json result;
-                if (!r.error.empty()) result = Item(r.id, L"failed", r.error);
-                else if (!e.enabled) result = Item(r.id, L"disabled");
+                // Notifications only use failures. Prerequisites still consume every
+                // status. A pending checker keeps its slot until Collect resolves it.
+                const auto record = [&](PCWSTR status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
+                    success[i] = rules::DependencyReady(status);
+                    if (options.needResult || !rules::ItemSucceeded(status))
+                        items.array.push_back(Item(r.id, status, code, tries, elapsed));
+                };
+                if (!r.error.empty()) record(L"failed", r.error);
+                else if (!e.enabled) record(L"disabled");
                 else {
                     bool dependencies = true;
                     for (const auto& d : e.dependencies) {
                         const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
-                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) dependencies = false;
+                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) {
+                            dependencies = false;
+                            break;
+                        }
                     }
                     const bool builtIn=e.id==updates::CheckerId &&
                         automation::SamePath(e.target,updates::Image(options.root));
@@ -457,10 +483,10 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                             if (!defer) trusted=updates::Pinned(options.root,pin);
                         }
                     } catch (...) { trusted=false; }
-                    if (!dependencies) result = Item(r.id, L"skipped-dependency", L"dependency-unavailable");
-                    else if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) result=Item(r.id,L"completed");
-                    else if (builtIn && !trusted) result=Item(r.id,L"failed",L"invalid-manifest");
-                    else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) result = Item(r.id, L"skipped-budget", L"budget-exhausted");
+                    if (!dependencies) record(L"skipped-dependency", L"dependency-unavailable");
+                    else if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) record(L"completed");
+                    else if (builtIn && !trusted) record(L"failed",L"invalid-manifest");
+                    else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {
                         prepare();
                         const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
@@ -472,23 +498,22 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
                             ++tries;
                             try { outcome = Attempt(e, execution, deployment, runId, attempt, deadline, hosts, trusted, overlap ? &pending : nullptr); }
-                            catch (const Invalid& ex) { outcome = {std::string(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
+                            catch (const Invalid& ex) { outcome = {std::string_view(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
                             if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts || GetTickCount64() + e.delay + (e.signal ? rules::StabilityMs : 0) >= deadline) break;
                             Sleep(e.delay);
                         }
-                        result = Item(r.id, outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
+                        record(outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
                 }
-                success[i] = rules::DependencyReady(result.At(L"status").String());
-                items.array.push_back(std::move(result));
             }
         }
         catch (const Invalid& ex) { interrupted(automation::FromUtf8(ex.what()).c_str()); }
         catch (...) { interrupted(L"chain-read-failed"); }
-        legacyResults = &items; activeRecords = &records;
-        try { companions::RunFolder(legacy, chat, legacyStart, LegacyResult, endOfChain, AllowLegacy); } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
-        legacyResults = nullptr; activeRecords = nullptr;
+        try {
+            LegacyObserver observer(items, records, options.needResult);
+            companions::RunFolder(legacy, chat, legacyStart, &observer, endOfChain);
+        } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
         if (pending.process && pending.index<items.array.size() && items.array[pending.index].At(L"status").text==L"pending")
             items.array[pending.index]=pending.Collect();
         if (std::any_of(items.array.begin(), items.array.end(), [](const Json& item) { return !Succeeded(item); })) {
