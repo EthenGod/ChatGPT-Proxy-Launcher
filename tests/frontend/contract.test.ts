@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseSnapshot } from '../../frontend/src/platform/types'
 import { languageItems, resolveLanguage, translator } from '../../frontend/src/i18n'
 import catalogs from 'virtual:setup-locales'
 import registry from '../../locales/languages.json'
+import fallback from '../../locales/zh-CN.json'
 import fixture from '../fixtures/setup-snapshot.json'
 
 describe('native snapshot contract', () => {
@@ -32,10 +34,13 @@ describe('native snapshot contract', () => {
     expect(cloudCodex).toBe(false)
     expect(parseSnapshot({ ...fixture, options: legacy }).options.cloudCodex).toBe(true)
   })
-  it('keeps the shared cancel action but excludes native notice and downloader messages', () => {
+  it('ships all web messages and leaves native reports and downloads to their owners', () => {
+    expect(fallback.strings).toEqual(catalogs.find(catalog => catalog.locale === fallback.locale)?.strings)
     for (const { locale, strings } of catalogs) {
-      expect(Object.keys(strings).some(key => key.startsWith('notice.') ||
-        (key.startsWith('download.') && key !== 'download.cancel'))).toBe(false)
+      const raw = JSON.parse(readFileSync(new URL(`../../locales/${locale}.json`, import.meta.url), 'utf8'))
+      const expected = Object.entries(raw.strings).filter(([key]) =>
+        key === 'download.cancel' || !/^(?:notice|error|startup|download)\./.test(key))
+      expect(strings).toEqual(Object.fromEntries(expected))
       expect(translator(locale)('download.cancel')).toBeTruthy()
       expect(translator(locale)('setup.notice.startupconflict')).toBeTruthy()
     }

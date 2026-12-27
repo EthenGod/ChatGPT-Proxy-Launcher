@@ -44,6 +44,10 @@ $header = [IO.File]::ReadAllText((Join-Path $fixture 'work\LocalizationData.h'))
 if ($header.Contains('"ui.save.failed"') -or !$header.Contains('"ui.detect.fixture"')) { throw 'Incorrect native and frontend catalog split' }
 if (!$header.Contains('L"Fermer"') -or !$header.Contains('L"fr-FR"')) { throw 'Community language was not generated' }
 $chinese = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $directory 'zh-CN.json')))
+# The web bundle deliberately omits these messages. The native side supplies the text.
+foreach ($key in $chinese.strings.PSObject.Properties.Name) {
+    if ($key -cmatch '^(error|startup)\.' -and !$header.Contains('"' + $key + '"')) { throw "Native report missing: $key" }
+}
 $fallbackText = $chinese.strings.'setup.option.startup'
 $frenchTable = [regex]::Match($header, '(?s)const wchar_t\* Text3\[\] = \{(.*?)\};').Groups[1].Value
 if (!$frenchTable.Contains($fallbackText)) { throw 'Native Chinese fallback missing' }

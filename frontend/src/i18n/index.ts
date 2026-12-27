@@ -1,8 +1,8 @@
 import zh from '../../../locales/zh-CN.json'
 import registeredCatalogs from 'virtual:setup-locales'
+import type { MessageKey } from './messageKeys'
+export type { MessageKey }
 
-export type MessageKey = Exclude<keyof typeof zh.strings, `notice.${string}` | `download.${string}`> | 'download.cancel'
-type Key = MessageKey
 const catalogs = new Map(registeredCatalogs.map(catalog => [catalog.locale, catalog]))
 export const languageItems = Array.from(catalogs, ([value, catalog]) => ({ value, label: catalog.nativeName }))
 
@@ -17,7 +17,7 @@ export function resolveLanguage(preference: string, system = navigator.language)
 
 export function translator(language: string) {
   const strings = catalogs.get(language)?.strings ?? zh.strings
-  return (key: Key, values?: Record<string, string>): string => {
+  return (key: MessageKey, values?: Record<string, string>): string => {
     const text = strings[key] || zh.strings[key]
     return values ? text.replace(/\{([^{}]+)\}/g, (match, name: string) => values[name] ?? match) : text
   }

@@ -256,6 +256,7 @@ $files = @(
     'frontend/src/features/setup/useSetupValidation.ts'
     'frontend/src/i18n/catalogs.d.ts'
     'frontend/src/i18n/index.ts'
+    'frontend/src/i18n/messageKeys.ts'
     'frontend/src/main.tsx'
     'frontend/src/platform/desktop.ts'
     'frontend/src/platform/mock.ts'
