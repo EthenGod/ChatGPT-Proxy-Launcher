@@ -308,6 +308,7 @@ $files = @(
     'tests/mcp-proxy-tests.ps1'
     'tests/memory-tests.cpp'
     'tests/json-benchmark.h'
+    'tests/GuardedInput.h'
     'tests/MemoryFault.h'
     'tests/preview-download.ps1'
     'tests/probe-tls-route.py'

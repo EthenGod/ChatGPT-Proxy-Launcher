@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/ProxyDetection.cpp"
+#include "GuardedInput.h"
 #include <stdio.h>
 #include <cstring>
 #include <map>
@@ -70,23 +71,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     REQUIRE(PortNumber("65535") == 65535 && !PortNumber("65536") && !PortNumber("-1"));
-    // End the view immediately before an inaccessible page. An accidental
+    // Place each end against an inaccessible page. An accidental
     // extra vector load cannot hide in unused std::string capacity here.
     {
-        SYSTEM_INFO system{};
-        GetSystemInfo(&system);
-        const size_t page = system.dwPageSize;
-        struct Pages {
-            char* start;
-            ~Pages() { if (start) VirtualFree(start, 0, MEM_RELEASE); }
-        } pages{static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE, PAGE_NOACCESS))};
-        REQUIRE(pages.start && VirtualAlloc(pages.start, page, MEM_COMMIT, PAGE_READWRITE));
+        GuardedInput pages;
         for (size_t n = 0; n < 48; ++n) {
             const auto input = "port: 7878\n  list:\n  " + std::string(256 + n, 'x');
-            REQUIRE(input.size() <= page);
-            auto* start = pages.start + page - input.size();
-            std::memcpy(start, input.data(), input.size());
-            REQUIRE(ConfigPort({start, input.size()}, L"http") == 7878);
+            REQUIRE(ConfigPort(pages.Place(input, true), L"http") == 7878);
+            REQUIRE(ConfigPort(pages.Place(input, false), L"http") == 7878);
         }
     }
     // Cross every 16-byte boundary, including the final overlap and a last line without LF.

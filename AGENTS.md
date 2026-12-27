@@ -32,7 +32,7 @@
 - `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。
 - `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言。`frontend/src/i18n/messageKeys.ts` 统一前端打包和键名类型，排除原生错误、自启报告、通知和下载专用文本。保留共用的 `download.cancel`。`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 核对三语页面、开发文档链接、章节锚点和 PowerShell/JSON 示例。新增文件要更新 `tools/release-sources.ps1`。目录变化时同步[项目地图](docs/developer-guide.md#项目地图)，保留可点击的目录链接。
-- `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。线程和内存审查见 `docs/memory-thread-review.md`。
+- `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。`tests/GuardedInput.h` 为 JSON 和代理解析测试提供两端不可访问的内存页。线程和内存审查见 `docs/memory-thread-review.md`。
 - 测试：根目录运行 `cmd /c tests\test-build.cmd`；包含 C++、C ABI、前端、Rust、后台对照及交付检查，只启动隔离测试子进程，不启动 ChatGPT。`tests/delivery-tests.ps1` 检查源码清单、正式 feature、EXE 配对、静态运行库及可选的本地 ZIP；GUI 生命周期另用 `tests/ui-prototype-tests.ps1 -Functional`。
 - 静态分析用 `cmd /c tests\analyze.cmd`。完整构建测试后，运行 `tests/performance-tests.ps1` 复测启动、调度、代理检测、编码和配置器。按模块单测和窗口实测见[性能复测入口](docs/performance-review.md#复测入口)。
 - `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。远程级别按发布标签解析出的提交号读取。隔离样本见 `tests/update-tests.cpp`。

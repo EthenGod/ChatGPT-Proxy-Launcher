@@ -737,8 +737,7 @@ void DeliverPrograms(const setup::Paths& paths, bool isolated, SetupBridgeBuffer
     });
     response[L"entries"] = std::move(list.entries);
     response[L"incomplete"] = Json(list.incomplete);
-    // The list already budgeted the UTF-8 response. Reuse the estimate to
-    // avoid growing the scratch buffer. Deliver still enforces the byte limit.
+    // Try the counted list budget directly. Deliver still enforces the byte limit.
     Deliver(response, output, MaxResponseBytes - remaining);
 }
 setup::Options ParseOptions(const Json& value) {

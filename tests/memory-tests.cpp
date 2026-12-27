@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <type_traits>
 #include "MemoryFault.h"
+#include "GuardedInput.h"
 #include "json-benchmark.h"
 #include "../src/SetupTypeIcons.h"
 #include <atomic>
@@ -181,6 +182,82 @@ static int TypeIcons() {
     return 0;
 }
 
+// Independent byte reference: let Windows encode the text, then quote
+// literal ASCII bytes. No production sizing, block scan or writer is used.
+static std::string ReferenceString(const std::wstring& text) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string bytes = "\"";
+    for (const unsigned char c : automation::Utf8(text)) {
+        if (c < 32) {
+            bytes += "\\u00";
+            bytes += hex[c >> 4];
+            bytes += hex[c & 15];
+        } else {
+            if (c == '"' || c == '\\') bytes += '\\';
+            bytes += static_cast<char>(c);
+        }
+    }
+    bytes += "\"\n";
+    return bytes;
+}
+
+static int JsonBoundaries() {
+    using namespace automation;
+    GuardedInput pages;
+    for (size_t start = 0; start < 32; ++start) {
+        // Every UTF-16 code unit as data, with all surrogate halves in valid
+        // pairs. Vary alignment at the 8- and 16-unit block boundaries.
+        std::wstring raw(start, L'a');
+        for (size_t c = start; c <= 0xffff; c += 32) {
+            if (c >= 0xd800 && c <= 0xdbff) {
+                raw += static_cast<wchar_t>(c);
+                raw += static_cast<wchar_t>(c + 0x400);
+            } else if (c < 0xdc00 || c > 0xdfff) raw += static_cast<wchar_t>(c);
+        }
+        raw += L"末尾😀\n\"\\\\\t";
+        const auto expected = ReferenceString(raw);
+        const Json value(raw);
+        REQUIRE(JsonSize(value) == expected.size() && WriteJson(value) == expected);
+        for (size_t hint : {size_t{1}, expected.size() / 2, expected.size() - 1, expected.size(), expected.size() + 9, SIZE_MAX}) {
+            auto output = WriteJsonBuffer(value, expected.size() + 9, hint);
+            REQUIRE(output.bytes && output.size == expected.size());
+            REQUIRE(!std::memcmp(output.bytes.get(), expected.data(), output.size));
+        }
+        if (raw.find(L'\0') == raw.npos) REQUIRE(ParseJson(expected).text == raw);
+        else try { ParseJson(expected); REQUIRE(false); }
+        catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "nul-string"); }
+
+        for (const wchar_t bad : {wchar_t(0xd800), wchar_t(0xdc00)}) {
+            const Json invalid(std::wstring(start, L'x') + bad + L"中\"\\\nabcdefgh");
+            try { JsonSize(invalid); REQUIRE(false); } catch (const Invalid&) {}
+            try { WriteJsonBuffer(invalid, 256, 256); REQUIRE(false); } catch (const Invalid&) {}
+            try { WriteJsonBuffer(invalid, 4, 4); REQUIRE(false); } catch (const Invalid&) {}
+        }
+        const std::wstring prefix(start, L'x');
+        for (const auto& suffix : {L"中😀", L"é\"\\\\\n", L"😀\t🌐", L"\\\"\\\\\\\"😀", L"\"\r"}) {
+            const auto text = prefix + suffix + prefix;
+            const auto wire = ReferenceString(text);
+            REQUIRE(WriteJson(Json(text)) == wire && ParseJson(wire).text == text);
+            for (const bool atEnd : {false, true}) {
+                for (size_t n = 0; n <= wire.size(); ++n) {
+                    const auto input = pages.Place(std::string_view(wire).substr(0, n), atEnd);
+                    if (n + 1 >= wire.size()) REQUIRE(ParseJson(input).text == text);
+                    else try { ParseJson(input); REQUIRE(false); } catch (const Invalid&) {}
+                }
+            }
+        }
+    }
+    for (const auto bytes : {"\xc0\xaf", "\xff", "\xed\xa0\x80", "\xf0\x90\x80", "\xf4\x90\x80\x80"}) {
+        for (const auto& prefix : {"", "\"", "\"escaped\\n", "{\"x\":123}"}) {
+            try { ParseJson(std::string(prefix) + bytes + '"'); REQUIRE(false); }
+            catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "invalid-utf8"); }
+        }
+    }
+    REQUIRE(ParseJson("\xef\xbb\xbf\"\\ud83d\\ude00\"").text == L"😀");
+    puts("PASS UTF-8 bytes, all UTF-16 code units, truncated inputs, escaping and size hint recovery");
+    return 0;
+}
+
 static int JsonOutput() {
     using namespace automation;
     // Parsed equivalence is exact, including numeric spelling, types and array order.
@@ -240,23 +317,31 @@ static int JsonOutput() {
     try { SameJson(nested, nested); REQUIRE(false); } catch (const Invalid&) {}
     const Json payload(std::wstring(24000, L'a'));
     const auto size = JsonSize(payload);
-    for (int failAt = 0; failAt < 2; ++failAt) {
-        try {
-            memory_fault::Scope fail(failAt);
-            WriteBoundedJson(payload, size, "limit");
-            REQUIRE(false);
-        } catch (const std::bad_alloc&) {}
-        try {
-            memory_fault::Scope fail(failAt);
-            WriteJsonBuffer(payload, size, size);
-            REQUIRE(false);
-        } catch (const std::bad_alloc&) {}
-    }
+    try {
+        memory_fault::Scope fail(0);
+        WriteBoundedJson(payload, size, "limit");
+        REQUIRE(false);
+    } catch (const std::bad_alloc&) {}
+    try {
+        memory_fault::Scope fail(0);
+        WriteJsonBuffer(payload, size, size);
+        REQUIRE(false);
+    } catch (const std::bad_alloc&) {}
+    try {
+        memory_fault::Scope fail(1);
+        WriteJsonBuffer(payload, size, size - 1); // First estimate fits in memory. Retry allocation fails.
+        REQUIRE(false);
+    } catch (const std::bad_alloc&) {}
     {
         memory_fault::Scope count;
         auto result = WriteJsonBuffer(payload, size, size);
-        REQUIRE(result.bytes && result.size == size && memory_fault::calls == 2);
+        REQUIRE(result.bytes && result.size == size && memory_fault::calls == 1);
     }
+    {
+        memory_fault::Scope count;
+        REQUIRE(WriteBoundedJson(payload, size, "limit").size() == size && memory_fault::calls == 1);
+    }
+    REQUIRE(WriteJsonBuffer(payload, size, 1).size == size);
     puts("PASS JSON exact comparison, allocation-free sizes, bounded buffers and failure recovery");
     return 0;
 }
@@ -265,6 +350,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && !std::strcmp(argv[1], "--benchmark-json")) return json_benchmark::Measure();
     if (argc != 1) return 2;
     REQUIRE(TypeIcons() == 0);
+    REQUIRE(JsonBoundaries() == 0);
     REQUIRE(JsonOutput() == 0);
     REQUIRE(JsonStorage() == 0);
     REQUIRE(TextAllocations() == 0);

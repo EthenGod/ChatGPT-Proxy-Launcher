@@ -52,7 +52,22 @@ inline int Measure() {
     }
     auto registration = ParseJson(R"({"program":"fixture","enabled":true,"overrides":{"config":{}}})");
     registration[L"overrides"][L"config"][L"data"] = Json(std::wstring(24 * 1024, L'x'));
-    const auto other = ParseJson(WriteJson(registration));
+    const auto document = WriteJson(registration);
+    const auto other = ParseJson(document);
+    const auto list = WriteJson(response);
+    std::wstring escapes, mixed;
+    for (int i = 0; i < 2048; ++i) {
+        escapes += L"\n中\\文\t😀\"";
+        mixed += L"中📡文";
+    }
+    const Json dense(std::move(escapes)), unicode(std::move(mixed));
+    const auto wire = WriteJson(dense);
+    Run("parse-dense", 15, [&] { return ParseJson(wire).text.size(); });
+    Run("write-dense", 20, [&] { return WriteJson(dense).size(); });
+    Run("write-mixed", 50, [&] { return WriteJson(unicode).size(); });
+    Run("parse-192", 10, [&] { return ParseJson(list).At(L"entries").array.size(); });
+    Run("parse-24KiB", 100, [&] { return ParseJson(document).At(L"overrides").At(L"config").At(L"data").text.size(); });
+    Run("bound-24KiB", 100, [&] { return WriteBoundedJson(registration, contract::JsonBytes, "limit").size(); });
     Run("compare-24KiB", 500, [&] { return SameJson(registration, other); });
     Run("write-24KiB", 500, [&] { return WriteJson(registration).size(); });
     Run("write-192", 50, [&] { return WriteJson(response).size(); });
