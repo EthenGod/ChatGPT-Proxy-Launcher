@@ -10,14 +10,31 @@
 #include <utility>
 
 namespace automation {
-std::wstring Quote(const std::wstring& value) {
-    if (!value.empty() && value.find_first_of(L" \t\r\n\"") == value.npos) return value;
-    std::wstring out = L"\""; size_t slashes = 0;
-    for (const auto c : value) {
-        if (c == L'\\') { ++slashes; continue; }
-        out.append(c == L'"' ? slashes * 2 + 1 : slashes, L'\\'); slashes = 0; out += c;
+void AppendQuoted(std::wstring& out, std::wstring_view value) {
+    if (!value.empty() && value.find_first_of(L" \t\r\n\"") == value.npos) {
+        out.append(value);
+        return;
     }
-    out.append(slashes * 2, L'\\'); return out + L'"';
+    if (out.empty()) out.reserve(value.size() + 2);
+    out.push_back(L'"');
+    // Copy runs verbatim. Only backslashes immediately before a literal or
+    // closing quote need doubling. A literal quote itself needs one more.
+    for (;;) {
+        const auto quote = value.find(L'"');
+        const auto run = value.substr(0, quote);
+        out.append(run);
+        size_t slash = run.size();
+        while (slash && run[slash - 1] == L'\\') --slash;
+        out.append(run.size() - slash + (quote != value.npos), L'\\');
+        out.push_back(L'"');
+        if (quote == value.npos) return;
+        value.remove_prefix(quote + 1);
+    }
+}
+std::wstring Quote(const std::wstring& value) {
+    std::wstring out;
+    AppendQuoted(out, value);
+    return out;
 }
 bool SamePath(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 std::wstring ParentPath(const std::wstring& path) { const auto n = path.find_last_of(L'\\'); return path.substr(0, n == 2 ? 3 : n); }
@@ -227,25 +244,32 @@ void ResultFile::Reserve(const std::wstring& input) {
     if (!file) throw IoError(GetLastError());
 }
 void ResultFile::Write(const Json& result) { WriteBytes(file.value, WriteJson(result)); }
-DWORD CurrentUserSid(std::wstring& user) {
-    Handle token;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return GetLastError();
-    DWORD size = 0; GetTokenInformation(token.value, TokenUser, nullptr, 0, &size);
-    if (!size) return GetLastError();
-    std::vector<BYTE> storage(size);
-    if (!GetTokenInformation(token.value, TokenUser, storage.data(), size, &size)) return GetLastError();
+DWORD TokenUserSid(HANDLE token, std::wstring& user) {
+    // TOKEN_USER points to the SID in the remainder of the returned buffer.
+    struct { TOKEN_USER info; BYTE sid[SECURITY_MAX_SID_SIZE]; } storage;
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, &storage, sizeof(storage), &size)) return GetLastError();
+    if (size < sizeof(TOKEN_USER) || !storage.info.User.Sid) return ERROR_INVALID_SID;
     LPWSTR sid = nullptr;
-    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage.data())->User.Sid, &sid)) return GetLastError();
+    if (!ConvertSidToStringSidW(storage.info.User.Sid, &sid)) return GetLastError();
     native::LocalPtr<wchar_t> ownedSid(sid);
     user.assign(sid);
     return ERROR_SUCCESS;
+}
+DWORD CurrentUserSid(std::wstring& user) {
+    return TokenUserSid(GetCurrentProcessToken(), user);
 }
 DWORD OpenUserMutex(const std::wstring& suffix, HANDLE& mutex) {
     mutex = nullptr;
     std::wstring user;
     if (const DWORD error = CurrentUserSid(user)) return error;
-    const auto name = L"Global\\Community.ChatGPTLauncher." + user + L"." + suffix;
-    const auto dacl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + user + L")";
+    std::wstring name, dacl;
+    constexpr wchar_t prefix[] = L"Global\\Community.ChatGPTLauncher.", access[] = L"D:P(A;;GA;;;SY)(A;;GA;;;";
+    name.reserve(_countof(prefix) + user.size() + suffix.size());
+    name.append(prefix).append(user).push_back(L'.');
+    name.append(suffix);
+    dacl.reserve(_countof(access) + user.size());
+    dacl.append(access).append(user).push_back(L')');
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(), SDDL_REVISION_1, &sd, nullptr)) return GetLastError();
     native::LocalPtr<void> ownedDescriptor(sd);

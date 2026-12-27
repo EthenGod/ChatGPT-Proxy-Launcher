@@ -36,7 +36,10 @@ $cases = @(
     New-BenchmarkCase Json memory @('--benchmark-json')
     New-BenchmarkCase Programs setup-bridge-actions @($work, $launcher, '--benchmark-programs')
     New-BenchmarkCase Updates setup-bridge-actions @($work, $launcher, '--benchmark-updates')
-    if ($IncludeWait) { New-BenchmarkCase Chain chain @($work, '--benchmark') }
+    if ($IncludeWait) {
+        New-BenchmarkCase Chain chain @($work, '--benchmark-drain')
+        New-BenchmarkCase Chain chain @($work, '--benchmark')
+    }
 )
 foreach ($case in $cases) {
     if (!(Test-Path -LiteralPath $case.Program -PathType Leaf) -or

@@ -126,6 +126,7 @@ $files = @(
     'src/AutomationIO.h'
     'src/AutomationJson.cpp'
     'src/AutomationJson.h'
+    'src/JsonFields.h'
     'src/ChatGPTLauncherSetup.cpp'
     'src/ChatGPTProxyLauncher.cpp'
     'src/CloudProxy.h'

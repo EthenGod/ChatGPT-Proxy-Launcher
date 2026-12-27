@@ -344,7 +344,9 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 允许重试的入口在进程创建时加入独立 Job Object。使用 `PROC_THREAD_ATTRIBUTE_JOB_LIST`，避免先运行再附加导致漏掉早期子进程。不设置 `KILL_ON_JOB_CLOSE`、终止限制或允许脱离的标志。关闭启动器不终止扩展。[创建时附加 Job 的接口](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)、[Job Object 行为](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
-进程族是否为空通过 Job 的 `ActiveProcesses` 计数确认，不把等待 Job 句柄当作普通“所有进程退出”检测。根进程已退出但进程族尚未归零时，最多每 250 ms 复查一次，并受截止时间约束。跟踪创建或附加失败时报告错误，不悄悄改成不跟踪的重试。
+根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。成员等待超时后不再放行依赖项或重试。跟踪创建或附加失败时报告错误。
+
+已有实例可能不在包装进程的 Job 里。启动器核对该实例的进程、启动时间、用户和会话。包装进程先退出，不缩短稳定观察时间。已交接的回执迟到、无法核对进程，或包装进程退出后仍无法读取回执时，不发起第二次启动。
 
 Job 不能追踪所有服务、WMI 或外部代理代为创建的进程。声明 `safe=true` 的扩展不得通过这些途径脱离跟踪后再请求重试。需要这类行为的扩展只能尝试一次，并自行去重。[跟踪范围与例外](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 

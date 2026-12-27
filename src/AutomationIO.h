@@ -27,6 +27,8 @@ struct IoError { DWORD code; explicit IoError(DWORD value) : code(value ? value 
 bool SamePath(const std::wstring& a, const std::wstring& b);
 std::wstring FullPath(const std::wstring& path);
 std::wstring ParentPath(const std::wstring& path);
+// The input must not point into out. Escape one Windows argv item and append it.
+void AppendQuoted(std::wstring& out, std::wstring_view value);
 std::wstring Quote(const std::wstring& value);
 // Reject existing reparse points. Only a missing leaf/path returns INVALID_FILE_ATTRIBUTES.
 DWORD CheckPlainPath(const std::wstring& path);
@@ -41,6 +43,7 @@ std::string ReadLockedBytes(const std::wstring& path, Handle& lock, size_t maxim
 // Only for per-attempt, disposable data. Persistent results also require a flush.
 void WriteTemporaryBytes(HANDLE file, const std::string& bytes);
 void WriteBytes(HANDLE file, const std::string& bytes);
+DWORD TokenUserSid(HANDLE token, std::wstring& user);
 DWORD CurrentUserSid(std::wstring& user);
 // On success or ERROR_ALREADY_EXISTS the caller owns the open, unowned mutex handle.
 DWORD OpenUserMutex(const std::wstring& suffix, HANDLE& mutex);

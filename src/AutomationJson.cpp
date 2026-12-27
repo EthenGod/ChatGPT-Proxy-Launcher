@@ -2,7 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include "AutomationJson.h"
+#include "JsonFields.h"
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -478,7 +478,7 @@ size_t ExtraBytes(std::wstring_view text) {
     if (pending) throw Invalid("invalid-unicode");
     return extra;
 }
-void AppendString(ByteCount& out, const std::wstring& value) {
+void AppendString(ByteCount& out, std::wstring_view value) {
     if (value.size() > INT_MAX) throw Invalid("text-too-large");
     out.size += 2 + value.size() + ExtraBytes<true>(value);
 }
@@ -548,7 +548,7 @@ private:
         }
     }
 public:
-    void String(const std::wstring& value) {
+    void String(std::wstring_view value) {
         if (value.size() > INT_MAX) throw Invalid("text-too-large");
         *this += '"';
         for (size_t i = 0; i < value.size();) {
@@ -598,7 +598,7 @@ public:
     }
     char* Finish() { *this += '\n'; return p; }
 };
-void AppendString(Writer& out, const std::wstring& value) { out.String(value); }
+void AppendString(Writer& out, std::wstring_view value) { out.String(value); }
 template<class Output>
 void Append(Output& out, const Json& j, unsigned depth) {
     if (depth > contract::OutputDepth) throw Invalid("json-too-deep");
@@ -629,6 +629,38 @@ void Append(Output& out, const Json& j, unsigned depth) {
         break;
     }
 }
+// Match the normal object's sorted keys, string escaping and depth limits.
+// Size and output make the same walk over the immutable fields.
+template<class Output>
+void Append(Output& out, JsonFields fields, unsigned depth) {
+    if (depth > contract::OutputDepth) throw Invalid("json-too-deep");
+    out += '{';
+    const JsonField* previous = nullptr;
+    for (size_t i = 0; i < fields.count; ++i) {
+        const auto& field = fields.data[i];
+        if (!field.present) continue;
+        if (previous) {
+            if (previous->name >= field.name) throw Invalid("unordered-json-fields");
+            out += ',';
+        }
+        previous = &field;
+        AppendString(out, field.name);
+        out += ':';
+        if (depth == contract::OutputDepth) throw Invalid("json-too-deep");
+        if (const auto text = std::get_if<std::wstring_view>(&field.value)) AppendString(out, *text);
+        else if (const auto item = std::get_if<JsonField::Value>(&field.value)) Append(out, item->get(), depth + 1);
+        else if (const auto list = std::get_if<JsonField::Strings>(&field.value)) {
+            if (depth + 1 >= contract::OutputDepth && !list->get().empty()) throw Invalid("json-too-deep");
+            out += '[';
+            for (size_t k = 0; k < list->get().size(); ++k) {
+                if (k) out += ',';
+                AppendString(out, list->get()[k]);
+            }
+            out += ']';
+        } else Append(out, std::get<JsonFields>(field.value), depth + 1);
+    }
+    out += '}';
+}
 }
 Json ParseJson(std::string_view bytes, size_t maximum) {
     if (bytes.empty() || bytes.size() > maximum) throw Invalid("invalid-json-size");
@@ -636,24 +668,34 @@ Json ParseJson(std::string_view bytes, size_t maximum) {
     return Reader(bytes).Read();
 }
 bool SameJson(const Json& a, const Json& b) { return Equal(a, b, 0); }
-size_t JsonSize(const Json& value) {
+template<class Value>
+static size_t EncodedSize(const Value& value) {
     ByteCount count;
     Append(count, value, 0);
     count += '\n';
     return count.size;
 }
-static size_t WriteTo(const Json& value, char* data, size_t size) {
+size_t JsonSize(const Json& value) { return EncodedSize(value); }
+template<class Value>
+static size_t WriteTo(const Value& value, char* data, size_t size) {
     Writer writer(data, size);
     try { Append(writer, value, 0); return writer.Finish() - data; }
     catch (const TooSmall&) { return 0; }
 }
 std::string WriteJson(const Json& value) { return WriteBoundedJson(value, INT_MAX, "text-too-large"); }
-std::string WriteBoundedJson(const Json& value, size_t maximum, const char* tooLarge) {
-    const auto size = JsonSize(value);
+template<class Value>
+static std::string EncodeBounded(const Value& value, size_t maximum, const char* tooLarge) {
+    const auto size = EncodedSize(value);
     if (size > maximum || size > INT_MAX) throw Invalid(tooLarge);
     std::string bytes(size, '\0');
     if (WriteTo(value, bytes.data(), size) != size) throw Invalid("incorrect-json-size");
     return bytes;
+}
+std::string WriteBoundedJson(const Json& value, size_t maximum, const char* tooLarge) {
+    return EncodeBounded(value, maximum, tooLarge);
+}
+std::string WriteBoundedObject(JsonFields fields, size_t maximum, const char* tooLarge) {
+    return EncodeBounded(fields, maximum, tooLarge);
 }
 JsonBuffer WriteJsonBuffer(const Json& value, size_t maximum, size_t hint) {
     // Try the already counted list budget up to 1 MiB. Discard a short buffer

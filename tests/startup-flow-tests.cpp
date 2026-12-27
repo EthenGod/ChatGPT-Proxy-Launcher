@@ -14,7 +14,7 @@
 #include "MemoryFault.h"
 
 namespace {
-std::wstring home, self;
+std::wstring home, self, appDirectory;
 automation::Handle child;
 LARGE_INTEGER beforeCreate{}, afterCreate{};
 bool notified = false;
@@ -34,7 +34,11 @@ LONG WINAPI PackagePath(PCWSTR, UINT32* size, PWSTR buffer) {
 }
 BOOL WINAPI StartFixture(PCWSTR app, PWSTR command, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
     BOOL inherit, DWORD flags, LPVOID environment, PCWSTR cwd, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION pi) {
-    if (inherit || child || !environment || self != app) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (inherit || child || !environment || !(flags & CREATE_UNICODE_ENVIRONMENT) ||
+        !app || self != app || !cwd || appDirectory != cwd) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
     QueryPerformanceCounter(&beforeCreate);
     if (!CreateProcessW(self.c_str(), command, nullptr, nullptr, FALSE, flags | CREATE_NO_WINDOW, environment, cwd, startup, pi))
         return FALSE;
@@ -134,7 +138,8 @@ void Measure(HANDLE signal, bool registered, bool benchmark) {
 }
 int wmain(int argc, wchar_t** argv) try {
     if (argc == 3 && !wcscmp(argv[2], L"--launch-child"))
-        return IsValue(L"HTTPS_PROXY", L"http://proxy.invalid:3128") && IsValue(L"NODE_USE_ENV_PROXY", L"1") ? 0 : 1;
+        return !wcscmp(argv[1], L"--proxy-server=http://proxy.invalid:3128") &&
+            IsValue(L"HTTPS_PROXY", L"http://proxy.invalid:3128") && IsValue(L"NODE_USE_ENV_PROXY", L"1") ? 0 : 1;
     if (argc == 3 && !wcscmp(argv[1], L"--entry-child")) {
         Check(IsValue(L"CGL_ENTRY_ID", L"org.example.startup") && IsValue(automation::contract::Guard, L"1"));
         Check(std::wstring_view(argv[2]).find(L"Local\\LauncherFlow") == 0);
@@ -151,7 +156,8 @@ int wmain(int argc, wchar_t** argv) try {
     const auto id = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     home = chain::Join(automation::FullPath(argv[1]), L"flow-" + id);
     automation::CheckPlainPath(home);
-    Check(CreateDirectoryW(home.c_str(), nullptr) && CreateDirectoryW((home + L"\\app").c_str(), nullptr));
+    appDirectory = home + L"\\app";
+    Check(CreateDirectoryW(home.c_str(), nullptr) && CreateDirectoryW(appDirectory.c_str(), nullptr));
     Check(SetEnvironmentVariableW(L"TMP", home.c_str()) && SetEnvironmentVariableW(L"TEMP", home.c_str()));
     NewFile(home + L"\\app\\ChatGPT.exe");
     const auto name = L"Local\\LauncherFlow" + id;

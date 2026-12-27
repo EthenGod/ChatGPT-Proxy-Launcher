@@ -51,7 +51,7 @@
 - `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
 - [更新与启动修复](docs/developer-guide.md#启动检查与修复)由 `src/UpdateCheck.h`、`src/SetupUpdate.h`、`src/UpdateSchedule.h` 和 `src/LauncherUpdate.cpp` 负责。完整构建通过 `tools/build-update.cmd` 静态链接 `frontend/repair`。`src/UpdateRepair.h` 接收 Rust 校验后的配置变更。配置器的更新入口见 `SetupUpdates.tsx`。离线样本见 `tests/update-tests.cpp`。隔离窗口用 `tests/ui-update-checks.js` 验证菜单和保存。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
-- `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁；GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
+- `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁。`src/JsonFields.h` 定义链式上下文即时编码的只读字段。GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。
 - `src/AutomationContract.h` 集中公共协议版本、能力和限制；`DeploymentDiscovery.*` 统一两个 EXE 的只读发现和版本判断；`CompanionProtocol.*` 只解析回执，完整校验后才交给进程逻辑。
 - `src/CompanionSettings.h` 校验 v2 清单的可编辑字段和条件，按键合并配置或替换固定位置的参数。设置授权快照为 `src/VerifiedSettings.json`。
 - `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和失败通知策略。
