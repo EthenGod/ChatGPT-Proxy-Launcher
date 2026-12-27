@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#define CGL_COUNT_WORKER_ALLOCATIONS
 #include "MemoryFault.h"
+#undef CGL_COUNT_WORKER_ALLOCATIONS
 #include "SetupBridgeFixture.h"
 #include "../src/SetupCommandLine.h"
+#include "../src/DeploymentDiscovery.h"
 #include "../src/SetupBridge.h"
 #include "../src/SetupProgramIcons.h"
 #include <shlobj.h>
@@ -12,6 +15,7 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <atomic>
 
 static int syntheticCommit = -1;
 static bool failAfterCommit = false;
@@ -45,6 +49,13 @@ Result BridgeTestApply(const Paths& paths, const Options& options, Payload paylo
     return result;
 }
 }
+static std::atomic<bool> rejectShortcutApartment{false};
+static std::atomic<unsigned> rejectedApartments{0};
+static HRESULT WINAPI TestApartment(LPVOID reserved,DWORD flags) {
+    if (rejectShortcutApartment) { ++rejectedApartments; return RPC_E_CHANGED_MODE; }
+    return CoInitializeEx(reserved,flags);
+}
+#define CoInitializeEx TestApartment
 #define Apply BridgeTestApply
 #define GetPaths UnexpectedSystemPaths
 #define ClassifyProgramDrive TestProgramDrive
@@ -54,6 +65,7 @@ Result BridgeTestApply(const Paths& paths, const Options& options, Payload paylo
 #undef ClassifyProgramDrive
 #undef GetPaths
 #undef Apply
+#undef CoInitializeEx
 
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL actions line %d: %s\n", __LINE__, #x); return 20; } } while (0)
 static void Put(const std::wstring& path, const std::string& bytes) {
@@ -76,14 +88,52 @@ static void PutTestIcon(const std::wstring& path) {
     Put(path, bytes);
 }
 static bool SaveTestLink(const std::wstring& path, const std::wstring& target, const std::wstring& icon,
-    const std::wstring& arguments = {}, const std::wstring& directory = {}) {
+    const std::wstring& arguments = {}, const std::wstring& directory = {}, PCWSTR marker = nullptr) {
     Microsoft::WRL::ComPtr<IShellLinkW> link;
     Microsoft::WRL::ComPtr<IPersistFile> file;
     return SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))
         && SUCCEEDED(link->SetPath(target.c_str())) && SUCCEEDED(link->SetArguments(arguments.c_str()))
         && SUCCEEDED(link->SetWorkingDirectory(directory.c_str()))
+        && (!marker || SUCCEEDED(link->SetDescription(marker)))
         && (icon.empty() || SUCCEEDED(link->SetIconLocation(icon.c_str(), 0)))
         && SUCCEEDED(link.As(&file)) && SUCCEEDED(file->Save(path.c_str(), TRUE));
+}
+static int CheckShortcutGroup(const std::wstring& root, const std::wstring& target, const std::wstring& icon) {
+    const auto folder=setup::Join(root,L"mixed-links");
+    REQUIRE(CreateDirectoryW(folder.c_str(),nullptr));
+    // A full group plus a short tail. Different arguments expose reordered or stale reads.
+    for (size_t i=0;i<ShortcutGroup::Limit+3;++i) {
+        const auto number=std::to_wstring(1000+i);
+        const auto path=setup::Join(folder,number+L".lnk");
+        if (i==5) Put(path,"broken");
+        else REQUIRE(SaveTestLink(path,target,(i % 2) ? icon : L"",number,root));
+    }
+    Put(setup::Join(folder,L"zz-last.cmd"),"");
+    ProgramList serial, parallel;
+    rejectShortcutApartment=true;
+    ListFolder(folder,{},serial,true);
+    rejectShortcutApartment=false;
+    ListFolder(folder,{},parallel,true);
+    REQUIRE(!serial.incomplete && !parallel.incomplete && parallel.entries.array.size()==ShortcutGroup::Limit+4);
+    REQUIRE(automation::SameJson(serial.entries,parallel.entries));
+    for (size_t i=0;i<parallel.entries.array.size();++i) {
+        const auto& row=parallel.entries.array[i];
+        const auto& name=row.At(L"name").String();
+        if (name==L"zz-last.cmd") continue;
+        if (name==L"1005.lnk") {
+            REQUIRE(row.At(L"status").String()==L"unavailable" && row.At(L"arguments").String().empty());
+            continue;
+        }
+        const auto& args=row.At(L"arguments").String();
+        REQUIRE(args+L".lnk"==name && row.At(L"status").String()==L"ordinary");
+        const auto& source=parallel.icons.at(i);
+        REQUIRE(source.target==target && source.shortcut.path==((std::stoi(args) % 2) ? icon : L""));
+    }
+    ProgramList filtered;
+    ListFolder(folder,{target},filtered,true);
+    REQUIRE(!filtered.incomplete && filtered.entries.array.size()==2);
+    printf("PASS shortcut group order, broken link, duplicate filtering, COM fallback attempts %u\n", rejectedApartments.load());
+    return 0;
 }
 static uint32_t CallAction(uint32_t action, const Json& request, const std::string* paths, Json& reply, uint32_t& commit) {
     const auto input = automation::WriteJson(request);
@@ -91,6 +141,7 @@ static uint32_t CallAction(uint32_t action, const Json& request, const std::stri
     const auto code = setup_bridge_action(action, reinterpret_cast<const uint8_t*>(input.data()), input.size(),
         paths ? reinterpret_cast<const uint8_t*>(paths->data()) : nullptr, paths ? paths->size() : 0, 0, &buffer, &commit);
     memory_fault::armed = false;
+    memory_fault::countWorkers = false; // Exclude the test's response parser.
     reply = buffer.data ? automation::ParseJson({reinterpret_cast<char*>(buffer.data), buffer.length}, MaxResponseBytes) : Json{};
     memory_fault::watchedAllocation = buffer.data; memory_fault::watchedReleased = false;
     const bool hadBuffer = buffer.data != nullptr;
@@ -170,9 +221,10 @@ static bool SettingsPipe(bool wrongToken) {
     entry.id=L"test.local."+std::to_wstring(GetCurrentProcessId());
     entry.version=L"1.0.0";
     entry.kind=companions::Kind::Exe;
-    wchar_t image[32768]{};
-    if (!GetModuleFileNameW(nullptr,image,ARRAYSIZE(image))) return false;
-    entry.target=image;
+    entry.target.resize(32768);
+    const DWORD size = GetModuleFileNameW(nullptr, entry.target.data(), static_cast<DWORD>(entry.target.size()));
+    if (!size || size >= entry.target.size()) return false;
+    entry.target.resize(size);
     const auto name=L"\\\\.\\pipe\\ChatGPTLauncher."+sid+L"."+entry.id;
     automation::Handle server(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,4096,4096,500,nullptr));
@@ -224,12 +276,17 @@ int wmain(int argc, wchar_t** argv) {
         const bool measureUpdates = argc == 4 && !wcscmp(argv[3], L"--benchmark-updates");
         const bool measurePrograms = argc == 4 && !wcscmp(argv[3], L"--benchmark-programs");
         if (argc != 3 && !measureUpdates && !measurePrograms) return 2;
-        const auto measure = [measureUpdates, measurePrograms](const char* label, auto&& action) {
+        const auto measure = [measureUpdates, measurePrograms](const char* label, auto&& action, bool countWorkers = false) {
             if (!measureUpdates && !measurePrograms) return true;
             constexpr int runs = 12;
             std::array<long long, runs> times{};
             size_t calls = 0, bytes = 0;
+            ULONG64 before = 0, after = 0;
+            memory_fault::totalCalls = 0;
+            memory_fault::totalBytes = 0;
+            if (!QueryProcessCycleTime(GetCurrentProcess(), &before)) return false;
             for (auto& time : times) {
+                memory_fault::countWorkers = countWorkers;
                 const auto start = std::chrono::steady_clock::now();
                 memory_fault::Scope scope;
                 if (!action()) return false;
@@ -237,8 +294,14 @@ int wmain(int argc, wchar_t** argv) {
                 calls += memory_fault::calls;
                 bytes += memory_fault::bytes;
             }
+            if (!QueryProcessCycleTime(GetCurrentProcess(), &after)) return false;
+            if (countWorkers) {
+                calls = memory_fault::totalCalls.load();
+                bytes = memory_fault::totalBytes.load();
+            }
             std::sort(times.begin(), times.end());
-            printf("%s %s median_us=%lld allocations=%zu bytes=%zu\n", measurePrograms ? "PROGRAMS" : "UPDATE", label, times[runs/2], calls/runs, bytes/runs);
+            printf("%s %s median_us=%lld allocations=%zu bytes=%zu process_cycles=%llu\n",
+                measurePrograms ? "PROGRAMS" : "UPDATE", label, times[runs/2], calls/runs, bytes/runs, (after-before)/runs);
             return true;
         };
         const bool benchmark = !wcscmp(argv[1], L"--benchmark-verification");
@@ -301,6 +364,32 @@ int wmain(int argc, wchar_t** argv) {
                     for (unsigned i = 0; i < 16; ++i) if (!icons()) return false;
                     return true;
                 }));
+                // Real Shell links. Measure both reuse of an icon and a distinct target per row.
+                for (const bool distinct : {false, true}) {
+                    const auto fixture = setup::Join(root, distinct ? L"distinct" : L"links");
+                    REQUIRE(CreateDirectoryW(fixture.c_str(), nullptr));
+                    const auto linked = BridgeTestPaths(fixture);
+                    const auto locations = BridgeTestPathJson(linked);
+                    std::wstring shortcuts;
+                    REQUIRE(setup::EnsureCompanionFolder(linked, shortcuts));
+                    const auto first = setup::Join(shortcuts, L"sample-1000.lnk");
+                    const auto args = L"--probe \"中文 参数\" \"\"";
+                    for (int i = 0; i < 192; ++i) {
+                        const auto name = L"sample-" + std::to_wstring(1000 + i);
+                        const auto path = setup::Join(shortcuts, name + L".lnk");
+                        if (!i || distinct) {
+                            const auto target = setup::Join(fixture, name + L".exe");
+                            Put(target, "");
+                            REQUIRE(SaveTestLink(path, target, L"", args, fixture));
+                        } else REQUIRE(CopyFileW(first.c_str(), path.c_str(), TRUE));
+                    }
+                    const auto links = [&] {
+                        return CallAction(SETUP_LIST_PROGRAMS, Json::Object(), &locations, reply, commit) == 0 && !commit
+                            && !reply.At(L"incomplete").Bool() && reply.At(L"entries").array.size() == 192
+                            && reply.At(L"entries").array.back().At(L"arguments").String() == args;
+                    };
+                    REQUIRE(links() && measure(distinct ? "distinct-links-192" : "links-192", links, true));
+                }
             }
             return 0;
         }
@@ -358,6 +447,9 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
             REQUIRE(!reply.At(L"pendingUpdate").Bool() && !reply.At(L"checkerFailed").Bool());
             REQUIRE(measure("local", [&] { return call(SETUP_LOCAL_UPDATE,local)==0 && commit==1; }));
+            REQUIRE(measure("discovery", [&] {
+                return automation::ReadDeploymentInfo(paths.defaultDirectory,paths.settingsLink).At(L"state").String()==L"managed";
+            }));
             REQUIRE(measure("absent", [&] { return !setup::PendingUpdate(paths); }));
             local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
@@ -422,6 +514,39 @@ int wmain(int argc, wchar_t** argv) {
         const auto iconPath = setup::Join(root, L"custom.ico");
         PutTestIcon(iconPath);
         REQUIRE(SaveTestLink(shortcut, target, iconPath, options.extra, root));
+        REQUIRE(CheckShortcutGroup(root,target,iconPath)==0);
+        {
+            // The same buffer must not carry fields across a long, unreadable or newly changed link.
+            setup::LinkReader reader;
+            setup::Link value;
+            setup::LinkIcon icon;
+            const auto alternate=setup::Join(root,L"changed.lnk");
+            const auto tail=std::wstring(8192,L'x')+options.extra;
+            REQUIRE(SaveTestLink(alternate,target,iconPath,tail,root));
+            REQUIRE(reader.Read(alternate,value,true,&icon) && value.arguments==tail && icon.path==iconPath);
+            const auto unreadable=setup::Join(root,L"invalid.lnk");
+            Put(unreadable,"invalid");
+            REQUIRE(!reader.Read(unreadable,value,true,&icon));
+            REQUIRE(SaveTestLink(alternate,target,L""));
+            {
+                memory_fault::Scope count;
+                REQUIRE(reader.Read(alternate,value,true,&icon) && memory_fault::bytes<65536);
+            }
+            REQUIRE(value.target==target && value.arguments.empty() && value.directory.empty() && value.description.empty());
+            REQUIRE(icon.path.empty() && !icon.index);
+            REQUIRE(reader.Read(shortcut,value,true,&icon) && value.arguments==options.extra && icon.path==iconPath);
+        }
+        {
+            // The last usable MAX_PATH character triggers an unambiguous full-capacity reread.
+            const auto link=setup::Join(root,L"edge.lnk");
+            const auto name=std::wstring(setup::LauncherName);
+            const auto prefix=root.size()+name.size()+2;
+            REQUIRE(prefix<MAX_PATH-1);
+            const auto edge=setup::Join(setup::Join(root,std::wstring(MAX_PATH-1-prefix,L'q')),name);
+            REQUIRE(edge.size()==MAX_PATH-1 && SaveTestLink(link,edge,L"",L"",L"",setup::Marker));
+            const auto state=automation::ReadDeploymentInfo(paths.defaultDirectory,link);
+            REQUIRE(state.At(L"state").String()==L"missing" && automation::SamePath(state.At(L"launcherPath").String(),edge));
+        }
         CoUninitialize();
         auto pick = Json::Object(); pick[L"testSelection"] = Json(shortcut);
         REQUIRE(call(SETUP_ADD_PROGRAM, pick) == 0 && commit == 1);

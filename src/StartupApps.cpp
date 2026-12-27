@@ -25,6 +25,33 @@ struct Apartment {
     }
     ~Apartment() { if (SUCCEEDED(hr)) CoUninitialize(); }
 };
+// Keep a full Shell output window after the compacted path and directory.
+// A long field can grow the vector, so retain only offsets until the last read.
+template<class Link>
+bool ReadShortcut(Link* link, std::vector<wchar_t>& text, PCWSTR& target, PCWSTR& args, PCWSTR& directory) {
+    constexpr int capacity = 32768;
+    if (text.empty()) text.resize(capacity + 2 * MAX_PATH);
+    size_t used = 0;
+    auto read = [&](auto get) {
+        if (text.size() < used + capacity) text.resize(used + capacity);
+        auto field = text.data() + used;
+        *field = 0; // An absent property may leave the destination untouched.
+        if (FAILED(get(field))) return false;
+        const auto length = wcsnlen_s(field, capacity);
+        if (length == capacity) return false;
+        used += length + 1;
+        return true;
+    };
+    if (!read([&](PWSTR p) { return link->GetPath(p, capacity, nullptr, 0); }) || !text[0]) return false;
+    const auto cwd = used;
+    if (!read([&](PWSTR p) { return link->GetWorkingDirectory(p, capacity); })) return false;
+    const auto tail = used;
+    if (!read([&](PWSTR p) { return link->GetArguments(p, capacity); })) return false;
+    target = text.data();
+    directory = text[cwd] ? text.data() + cwd : nullptr;
+    args = text.data() + tail;
+    return true;
+}
 using automation::contract::Guard;
 // Keep the batch variable private to cmd.exe. Reuse the sorted block only
 // inside this scan, replacing precisely the value before its terminating NUL.
@@ -120,8 +147,7 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
     }
     Apartment com;
     Dispatch state;
-    // Allocate shortcut buffers once, and only when there is a shortcut to read.
-    std::vector<wchar_t> buffers;
+    std::vector<wchar_t> shortcutText;
     const auto exhausted = [&] { if (observer) observer->BudgetExhausted(); };
     do {
         if (GetTickCount64() >= deadline) return exhausted();
@@ -139,15 +165,10 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
             ComPtr<IShellLinkW> shortcut; ComPtr<IPersistFile> persist;
             if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shortcut)))
                 || FAILED(shortcut->QueryInterface(IID_PPV_ARGS(&persist)))
-                || FAILED(persist->Load(path.c_str(), STGM_READ))) { broken(); continue; }
-            constexpr int capacity = 32768;
-            if (buffers.empty()) buffers.resize(3 * capacity);
-            auto target = buffers.data(), tail = target + capacity, cwd = tail + capacity;
-            *target = *tail = *cwd = 0;
-            if (FAILED(shortcut->GetPath(target, capacity, nullptr, 0))
-                || FAILED(shortcut->GetArguments(tail, capacity)) || FAILED(shortcut->GetWorkingDirectory(cwd, capacity)) || !*target) { broken(); continue; }
+                || FAILED(persist->Load(path.c_str(), STGM_READ))
+                || !ReadShortcut(shortcut.Get(), shortcutText, exe, args, directory)) { broken(); continue; }
             if (FAILED(shortcut->GetShowCmd(&show))) show = -1;
-            exe = target; args = tail; directory = *cwd ? cwd : nullptr; kind = FileKind(target);
+            kind = FileKind(exe);
         }
         if (!_wcsicmp(exe, chat) || !ValidTarget(exe, args, directory ? directory : L"")) continue;
         if (observer && !observer->Allow(fromShortcut ? std::wstring_view(exe) : std::wstring_view(path))) {

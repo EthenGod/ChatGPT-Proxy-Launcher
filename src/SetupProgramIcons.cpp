@@ -71,10 +71,9 @@ std::wstring EncodeIcon(IWICImagingFactory* factory, HICON icon) {
     return encoded;
 }
 
-std::wstring LocalResource(const std::wstring& input, const std::wstring& item, const std::wstring& isolatedRoot) {
-    if (input.empty()) return {};
-    std::wstring path = input;
+std::wstring LocalResource(std::wstring path, const std::wstring& item, const std::wstring& isolatedRoot) {
     if (path.find(L'%') != path.npos) {
+        const auto input = std::move(path);
         const DWORD n = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
         if (!n || n > 32768) return {};
         path.resize(n);
@@ -125,6 +124,18 @@ struct IconTable {
         return icon ? EncodeIcon(factory.Get(), icon.get()) : std::wstring{};
     }
 
+    int Resource(const std::wstring& input, int index, const std::wstring& item, const std::wstring& isolatedRoot) {
+        if (input.empty()) return -1;
+        auto key = std::make_pair(input, index);
+        // Reuse only an exact absolute resource already resolved by this table.
+        // Reuse the image index, never permission to access the path again.
+        if (input.size() >= 3 && input[1] == L':' && input[2] == L'\\' && input.find(L'%') == input.npos) {
+            const auto found = indices.find(key);
+            if (found != indices.end()) return found->second;
+        }
+        return Lookup(LocalResource(std::move(key.first), item, isolatedRoot), index, false);
+    }
+
     int Lookup(const std::wstring& key, int index, bool type) {
         if (key.empty()) return -1;
         auto [slot, inserted] = indices.try_emplace({key, index}, -1);
@@ -154,11 +165,10 @@ automation::Json ProgramIcons(Json& rows, const std::vector<ProgramIconSource>& 
         if (source.builtin && row.Has(L"display")) continue;
         const auto& target = source.target.empty() ? item : source.target;
         table.budget -= indexBytes;
-        const auto custom = LocalResource(source.shortcut.path, item, isolatedRoot);
-        int index = table.Lookup(custom, source.shortcut.index, false);
+        int index = table.Resource(source.shortcut.path, source.shortcut.index, item, isolatedRoot);
         PCWSTR extension = PathFindExtensionW(target.c_str());
         if (index < 0 && !_wcsicmp(extension, L".exe")) {
-            index = table.Lookup(LocalResource(target, item, isolatedRoot), 0, false);
+            index = table.Resource(target, 0, item, isolatedRoot);
         }
         if (index < 0) {
             std::wstring type = extension;

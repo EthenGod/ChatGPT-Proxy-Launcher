@@ -47,13 +47,14 @@ void CheckLegacy(const setup::Paths& paths, const Entry& e) {
     WIN32_FIND_DATAW d{}; HANDLE h = FindFirstFileW(Join(folder, L"*").c_str(), &d);
     if (h == INVALID_HANDLE_VALUE) return;
     struct Find { HANDLE h; ~Find() { FindClose(h); } } find{h};
+    setup::LinkReader links;
     do {
         if (d.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         const auto file = Join(folder, d.cFileName);
         if (automation::SamePath(file, e.target)) throw Invalid("legacy-entry-conflict");
         if (companions::FileKind(file.c_str()) == companions::Kind::Link) {
             setup::Link link;
-            if (setup::ReadLink(file, link, true) && automation::SamePath(link.target, e.target)) throw Invalid("legacy-entry-conflict");
+            if (links.Read(file, link, true) && automation::SamePath(link.target, e.target)) throw Invalid("legacy-entry-conflict");
         }
     } while (FindNextFileW(h, &d));
 }

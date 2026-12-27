@@ -708,29 +708,38 @@ Result NormalizeDirectory(const std::wstring& input, std::wstring& output) {
     return {};
 }
 Result ReadLink(const std::wstring& path, Link& value, bool expandedTarget, LinkIcon* icon) {
+    return LinkReader{}.Read(path, value, expandedTarget, icon);
+}
+Result LinkReader::Read(const std::wstring& path, Link& value, bool expandedTarget, LinkIcon* icon) {
     ComPtr<IShellLinkW> link;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link));
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.link.read"));
     ComPtr<IPersistFile> persist;
     if (FAILED(hr = link->QueryInterface(IID_PPV_ARGS(&persist)))
         || FAILED(hr = persist->Load(path.c_str(), STGM_READ))) return Hr(hr, l10n::Format("error.link.readpath", {{"path", path}}));
-    std::vector<wchar_t> text(32768);
+    if (text.empty()) text.resize(Capacity);
+    text[0] = 0;
     Link read;
-    auto field = [&](HRESULT status, std::wstring& destination) {
+    auto field = [&](HRESULT status, std::wstring& destination, int limit = Capacity) {
         hr = status;
-        if (SUCCEEDED(hr)) destination = text.data();
+        if (FAILED(hr)) return false;
+        const auto length = wcsnlen_s(text.data(), limit);
+        if (length == static_cast<size_t>(limit)) {
+            hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            return false;
+        }
+        destination.assign(text.data(), length);
         text[0] = 0;
-        return SUCCEEDED(hr);
+        return true;
     };
-    if (!field(link->GetPath(text.data(), 32768, nullptr, expandedTarget ? 0 : SLGP_RAWPATH), read.target)
-        || !field(link->GetArguments(text.data(), 32768), read.arguments)
-        || !field(link->GetWorkingDirectory(text.data(), 32768), read.directory)
-        || !field(link->GetDescription(text.data(), 1024), read.description)) return Hr(hr, l10n::Text("error.link.readproperties"));
+    if (!field(link->GetPath(text.data(), Capacity, nullptr, expandedTarget ? 0 : SLGP_RAWPATH), read.target)
+        || !field(link->GetArguments(text.data(), Capacity), read.arguments)
+        || !field(link->GetWorkingDirectory(text.data(), Capacity), read.directory)
+        || !field(link->GetDescription(text.data(), 1024), read.description, 1024)) return Hr(hr, l10n::Text("error.link.readproperties"));
     if (icon) {
         *icon = {};
         int index = 0;
-        if (link->GetIconLocation(text.data(), static_cast<int>(text.size()), &index) == S_OK)
-            *icon = {text.data(), index};
+        if (link->GetIconLocation(text.data(), Capacity, &index) == S_OK && field(S_OK, icon->path)) icon->index = index;
     }
     value = std::move(read);
     return {};
@@ -739,8 +748,9 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     loaded = {};
     loaded.options.directory = paths.defaultDirectory;
     Link saved;
+    LinkReader links;
     if (Exists(paths.settingsLink)) {
-        Result result = ReadLink(paths.settingsLink, saved);
+        Result result = links.Read(paths.settingsLink, saved);
         if (!result) return result;
         if (!Owned(saved)) return Conflict(l10n::Text("error.settings.conflict"), Parent(paths.settingsLink));
         if (!Same(Join(Parent(saved.target), LauncherName), saved.target))
@@ -753,7 +763,7 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     for (const auto* path : {&paths.legacyStartupLink, &paths.startupLink}) {
         if (path->empty() || !Exists(*path)) continue;
         Link startup;
-        Result result = ReadLink(*path, startup);
+        Result result = links.Read(*path, startup);
         if (!result) return result;
         if (Owned(startup) && Same(startup.target, loaded.managedTarget)) {
             loaded.options.startup = true;
@@ -765,7 +775,7 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     // Presence of our link records the choice; do not import desktop arguments over saved settings.
     if (includeDesktop) for (const auto* path : {&paths.legacyDesktopLink, &paths.desktopLink}) {
         Link desktop;
-        if (!path->empty() && Exists(*path) && ReadLink(*path, desktop)
+        if (!path->empty() && Exists(*path) && links.Read(*path, desktop)
             && Owned(desktop) && Same(desktop.target, loaded.managedTarget))
             loaded.options.desktop = true;
     }

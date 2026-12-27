@@ -154,31 +154,13 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
     attachment[L"tag"] = Json(L"suite-v5");
     // Ephemeral test signer. Never import a production key or contact a real server.
     {
-        struct Signer {
-            BCRYPT_KEY_HANDLE handle{};
-            ~Signer() { if (handle) BCryptDestroyKey(handle); }
-        } signer;
-        REQUIRE(BCryptGenerateKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE,&signer.handle,256,0)>=0);
-        REQUIRE(BCryptFinalizeKeyPair(signer.handle,0)>=0);
-        BYTE exported[sizeof(BCRYPT_ECCKEY_BLOB)+64];
-        DWORD length{};
-        REQUIRE(BCryptExportKey(signer.handle,nullptr,BCRYPT_ECCPUBLIC_BLOB,exported,sizeof(exported),&length,0)>=0);
-        REQUIRE(length==sizeof(exported));
-        const auto hex=[](const BYTE* bytes) {
-            const auto digits=L"0123456789abcdef";
-            std::wstring value;
-            for (size_t i=0;i<64;++i) {
-                value+=digits[bytes[i]>>4];
-                value+=digits[bytes[i]&15];
-            }
-            return value;
-        };
+        const index_test::Key signer;
         auto options=feed::Settings{}.Encode();
         options[L"catalog"]=Json(L"Example/Reviewed");
         options[L"mode"]=Json(L"custom");
         options[L"url"]=Json(L"https://updates.example.com/v1/index.json");
         options[L"id"]=Json(id);
-        options[L"key"]=Json(hex(exported+sizeof(BCRYPT_ECCKEY_BLOB)));
+        options[L"key"]=Json(signer.point);
         const auto settings=feed::Parse(options,rules);
         const auto domain=feed::Endpoint(settings.Url());
         REQUIRE(domain.host==L"updates.example.com" && domain.path==L"/v1/index.json" && !settings.later);
@@ -200,18 +182,7 @@ static int CheckSources(const std::wstring& root, const std::wstring& isolated, 
         data[L"issuedAt"]=Json::Number(now-1);
         data[L"expiresAt"]=Json::Number(now+600);
         data[L"releases"].array[0][L"build"]=attachment;
-        const auto sign=[&](const Json& doc){
-            const auto bytes=WriteJson(doc);
-            BYTE digest[32],signature[64];
-            DWORD n=sizeof(digest);
-            github::Check(CryptHashCertificate2(L"SHA256",0,nullptr,reinterpret_cast<const BYTE*>(bytes.data()),
-                static_cast<DWORD>(bytes.size()),digest,&n)!=FALSE);
-            github::Check(BCryptSignHash(signer.handle,nullptr,digest,n,signature,sizeof(signature),&n,0)>=0 && n==64);
-            auto envelope=Json::Object();
-            envelope[L"document"]=Json(automation::FromUtf8(bytes));
-            envelope[L"signature"]=Json(hex(signature));
-            return WriteJson(envelope);
-        };
+        const auto sign=[&](const Json& doc){ return WriteJson(signer.SignPayload(doc)); };
         const auto packet=sign(data);
         const auto index=feed::Read(packet,settings,source,now);
         const auto mark=feed::Advance(index,Json{},now);

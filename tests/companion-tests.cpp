@@ -237,6 +237,68 @@ struct BudgetObserver final : companions::Observer {
     void Report(PCWSTR, DWORD error) override { errors.push_back(error); }
     void BudgetExhausted() override { ++exhausted; }
 };
+// Exercise the Shell buffer contract independently of filesystem path limits.
+struct LinkFields {
+    std::wstring target, cwd, args;
+    static HRESULT Copy(const std::wstring& value, PWSTR out, int capacity) {
+        if (capacity != 32768) return E_INVALIDARG;
+        if (value.empty()) return S_FALSE; // No output, including no NUL.
+        std::copy_n(value.c_str(), std::min(value.size() + 1, static_cast<size_t>(capacity)), out);
+        return S_OK;
+    }
+    HRESULT GetPath(PWSTR p, int n, WIN32_FIND_DATAW*, DWORD) { return Copy(target, p, n); }
+    HRESULT GetWorkingDirectory(PWSTR p, int n) { return Copy(cwd, p, n); }
+    HRESULT GetArguments(PWSTR p, int n) { return Copy(args, p, n); }
+};
+static DWORD NestedShortcut(PCWSTR host, PCWSTR args, PCWSTR cwd, int show, PWSTR environment) {
+    if (cwd) companions::RunFolder(cwd, L"ChatGPT.exe", Record);
+    return Record(host, args, cwd, show, environment);
+}
+static int ShortcutReads(const std::wstring& root) {
+    std::vector<wchar_t> text;
+    LinkFields link{L"C:\\a.exe", L"C:\\work", std::wstring(32767, L'长')};
+    PCWSTR target = nullptr, args = nullptr, cwd = nullptr;
+    auto read = [&] { return companions::ReadShortcut(&link, text, target, args, cwd); };
+    REQUIRE(read() && link.target == target && link.args == args && link.cwd == cwd);
+    REQUIRE(text.size() == 32768 + 2 * MAX_PATH);
+    link.target.assign(32767, L't');
+    link.cwd.assign(32767, L'd');
+    REQUIRE(read() && link.target == target && link.args == args && link.cwd == cwd);
+    for (auto field : {&link.target, &link.cwd, &link.args}) {
+        field->push_back(L'x'); // Full field with no terminator must be rejected.
+        REQUIRE(!read());
+        field->pop_back();
+    }
+    link = {};
+    REQUIRE(!read());
+    link.target = L"C:\\b.exe";
+    REQUIRE(read() && link.target == target && !cwd && !*args);
+
+    const auto outer = setup::Join(root, L"links"), inner = setup::Join(root, L"nested-links");
+    const auto a = setup::Join(root, L"较长名称.exe"), b = setup::Join(root, L"b.exe");
+    const auto tail = std::wstring(8192, L'x') + L" \"中文 参数\" \"\"";
+    REQUIRE(CreateDirectoryW(outer.c_str(), nullptr) && CreateDirectoryW(inner.c_str(), nullptr));
+    REQUIRE(Touch(a.c_str()) && Touch(b.c_str()));
+    REQUIRE(MakeShortcut(setup::Join(outer, L"long.lnk"), a, tail.c_str(), inner));
+    REQUIRE(MakeShortcut(setup::Join(outer, L"short.lnk"), b, L"", L""));
+    REQUIRE(MakeShortcut(setup::Join(inner, L"inner.lnk"), b, L"nested", L""));
+    REQUIRE(Touch(setup::Join(outer, L"broken.lnk").c_str()));
+    BudgetObserver observer;
+    companions::RunFolder(outer, L"ChatGPT.exe", NestedShortcut, &observer);
+    REQUIRE(observer.allowed == 2 && observer.errors.size() == 3 && !observer.exhausted);
+    REQUIRE(std::count(observer.errors.begin(), observer.errors.end(), DWORD{ERROR_BAD_FORMAT}) == 1);
+    REQUIRE(invocations.size() == 3);
+    unsigned matched = 0;
+    for (const auto& call : invocations) {
+        if (call.host == a && call.args == tail && call.cwd == inner) matched |= 1;
+        if (call.host == b && call.args.empty() && call.cwd.empty()) matched |= 2;
+        if (call.host == b && call.args == L"nested" && call.cwd.empty()) matched |= 4;
+    }
+    REQUIRE(matched == 7);
+    invocations.clear();
+    puts("PASS full-capacity shortcut fields, empty properties, broken links and nested shortcut dispatch");
+    return 0;
+}
 static unsigned budgetStarts = 0;
 static DWORD BudgetStart(PCWSTR, PCWSTR, PCWSTR, int, PWSTR) {
     return ++budgetStarts == 1 ? ERROR_TIMEOUT : ERROR_SUCCESS;
@@ -336,14 +398,16 @@ static int Suite(PCWSTR work, PCWSTR self, bool liveWsh) {
     printf("PASS companion EXE and shortcut launched isolated children; args, cwd, collision, filtering and recursion guard. Missing/empty folder checks: %.1f/%.1f us mean (500 calls; excludes known-folder lookup and process startup).\n", missingUs, emptyUs);
     REQUIRE(IsolatedEnvironment(root) == 0);
     REQUIRE(DispatchBudget(root) == 0);
+    REQUIRE(ShortcutReads(root) == 0);
     int result = Scripts(root, self);
     return result ? result : MoreFormats(root, self, liveWsh);
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 || (argc == 3 && !wcscmp(argv[2], L"--live-wsh"))) {
         if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
-        wchar_t self[32768]; DWORD n = GetModuleFileNameW(nullptr, self, 32768);
-        const int result = n && n < 32768 ? Suite(argv[1], self, argc == 3) : 2;
+        std::wstring self(32768, L'\0');
+        const DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+        const int result = n && n < self.size() ? Suite(argv[1], self.c_str(), argc == 3) : 2;
         CoUninitialize(); return result;
     }
     wchar_t guard[2]{};

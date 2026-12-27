@@ -75,6 +75,13 @@ Result ParseArguments(const std::wstring& arguments, Options& options);
 Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
     bool updateReceipt = false);
+// Only reuse storage within one scan. Never retain a Shell object, result or pointer into the buffer.
+class LinkReader {
+    static constexpr int Capacity = 32768;
+    std::vector<wchar_t> text;
+public:
+    Result Read(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
+};
 Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,

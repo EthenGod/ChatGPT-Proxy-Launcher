@@ -19,6 +19,9 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include <algorithm>
+#include <atomic>
+#include <future>
+#include <thread>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -662,6 +665,48 @@ Json OnlineRow(const setup::Paths& paths,const Json& request,bool isolated) {
     return Json::Object();
 }
 
+// Only large groups of consecutive shortcuts use a helper. Each reader owns
+// its Shell objects and buffer. List order and drive checks stay on the caller.
+struct ShortcutGroup {
+    static constexpr size_t Limit = 32;
+    struct Row {
+        std::wstring path, revision;
+        setup::Link link;
+        setup::LinkIcon icon;
+    };
+    std::vector<Row> rows;
+    setup::LinkReader local, helper;
+    void Read() {
+        const size_t size = rows.size();
+        const auto read = [&](setup::LinkReader& reader, size_t i) {
+            auto& row = rows[i];
+            reader.Read(row.path, row.link, true, &row.icon);
+        };
+        if (size < Limit || std::thread::hardware_concurrency() < 2) {
+            for (size_t i = 0; i < size; ++i) read(local, i);
+            return;
+        }
+        // Only the work index is shared. The future joins before returning or unwinding.
+        std::atomic<size_t> next{0};
+        const auto drain = [&](setup::LinkReader& reader) {
+            for (;;) {
+                const auto index = next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= size) return;
+                read(reader, index);
+            }
+        };
+        std::future<void> pending;
+        try {
+            pending = std::async(std::launch::async, [&] {
+                if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+                struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+                drain(helper);
+            });
+        } catch (const std::system_error&) {} // No worker available. Finish locally.
+        drain(local);
+        if (pending.valid()) pending.get();
+    }
+};
 void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list,
     bool enabled) {
     automation::CheckPlainPath(folder);
@@ -678,34 +723,49 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
     std::wstring path = folder;
     if (path.empty() || path.back() != L'\\') path += L'\\';
     const auto prefix = path.size();
+    ShortcutGroup shortcuts;
+    const auto flush = [&] {
+        if (shortcuts.rows.empty()) return;
+        shortcuts.Read();
+        for (auto& row : shortcuts.rows) {
+            auto& link = row.link;
+            const auto& target = link.target;
+            const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
+            if (enabled && valid && active.Contains(target)) continue;
+            bool available = valid;
+            if (valid) {
+                const auto drive = setup::ui::ClassifyProgramDrive(target);
+                if (drive == setup::ui::ProgramDrive::Missing) available = false;
+                else if (drive == setup::ui::ProgramDrive::Local) {
+                    const auto attrs = GetFileAttributesW(target.c_str());
+                    available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+                }
+            }
+            list.Add(row.path, row.path.substr(prefix), row.path, link.arguments,
+                !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
+                {available ? std::move(link.target) : std::wstring{}, std::move(row.icon)}, std::move(row.revision));
+        }
+        shortcuts.rows.clear();
+    };
     size_t count = 0;
     do {
         const auto kind = companions::FileKind(data.cFileName);
         if (kind == companions::Kind::Unknown || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
-        if (++count > 256) { list.incomplete = true; return; }
+        if (++count > 256) { flush(); list.incomplete = true; return; }
         path.resize(prefix);
         path += data.cFileName;
-        setup::Link link;
-        setup::LinkIcon icon;
-        const bool shortcut = kind == companions::Kind::Link;
-        if (shortcut) setup::ReadLink(path, link, true, &icon);
-        const auto& target = shortcut ? link.target : path;
-        const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
-        if (!valid && !shortcut) continue;
-        if (enabled && valid && active.Contains(target)) continue;
-        bool available = valid;
-        if (valid && shortcut) {
-            const auto drive = setup::ui::ClassifyProgramDrive(target);
-            if (drive == setup::ui::ProgramDrive::Missing) available = false;
-            else if (drive == setup::ui::ProgramDrive::Local) {
-                const auto attrs = GetFileAttributesW(target.c_str());
-                available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
-            }
+        if (kind == companions::Kind::Link) {
+            shortcuts.rows.push_back({path, setup::programs::FileRevision(data, enabled), {}, {}});
+            if (shortcuts.rows.size() == ShortcutGroup::Limit) flush();
+            continue;
         }
-        list.Add(path, data.cFileName, path, link.arguments, !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
-            {available && shortcut ? link.target : L"", std::move(icon)}, setup::programs::FileRevision(data, enabled));
+        flush();
+        if (!companions::ValidTarget(path.c_str(), L"", L"") || (enabled && active.Contains(path))) continue;
+        list.Add(path, data.cFileName, path, L"", enabled ? L"ordinary" : L"disabled", {}, setup::programs::FileRevision(data, enabled));
     } while (FindNextFileW(search, &data));
-    if (GetLastError() != ERROR_NO_MORE_FILES) list.incomplete = true;
+    const auto error = GetLastError();
+    flush();
+    if (error != ERROR_NO_MORE_FILES) list.incomplete = true;
 }
 void DeliverPrograms(const setup::Paths& paths, bool isolated, SetupBridgeBuffer& output) {
     ProgramList list;
