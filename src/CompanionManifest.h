@@ -31,11 +31,13 @@ class ActiveTargets {
     size_t count = 0;
     unsigned long long lengths = 0;
     bool sorted = false;
+    size_t firstProbe = 0;
     static unsigned long long Bit(size_t size) { return 1ull << (size % 64); }
-    static bool Less(Path a, Path b) {
-        if (a.size != b.size) return a.size < b.size;
-        return CompareStringOrdinal(a.text, a.size, b.text, b.size, TRUE) == CSTR_LESS_THAN;
+    static int Compare(Path a, Path b) {
+        if (a.size != b.size) return a.size < b.size ? -1 : 1;
+        return CompareStringOrdinal(a.text, a.size, b.text, b.size, TRUE) - CSTR_EQUAL;
     }
+    static bool Less(Path a, Path b) { return Compare(a, b) < 0; }
 public:
     ActiveTargets() = default;
     ActiveTargets(const ActiveTargets&) = delete;
@@ -45,6 +47,7 @@ public:
         targets[count++] = {target.c_str(), static_cast<int>(target.size())};
         lengths |= Bit(target.size());
         sorted = false;
+        firstProbe = count / 2;
     }
     void Add(std::wstring&&) = delete;
     bool Contains(std::wstring_view target) {
@@ -55,9 +58,22 @@ public:
             sorted = true;
         }
         const Path key{target.data(), static_cast<int>(target.size())};
-        const auto match = std::lower_bound(targets.begin(), end, key, Less);
-        return match != end && match->size == key.size
-            && CompareStringOrdinal(match->text, match->size, key.text, key.size, TRUE) == CSTR_EQUAL;
+        size_t lo = 0, hi = count;
+        // Consecutive misses often lie on the same side of the sorted paths.
+        // The hint changes the first probe only. Every search covers the full range.
+        size_t mid = firstProbe;
+        while (lo < hi) {
+            const int order = Compare(targets[mid], key);
+            if (!order) {
+                firstProbe = count / 2;
+                return true;
+            }
+            if (order < 0) lo = mid + 1;
+            else hi = mid;
+            mid = (lo + hi) / 2;
+        }
+        firstProbe = !lo ? 0 : lo == count ? count - 1 : count / 2;
+        return false;
     }
 };
 struct Policy {

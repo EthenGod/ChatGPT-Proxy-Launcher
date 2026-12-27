@@ -291,21 +291,48 @@ static int TargetIndexTests() {
     try { index.Add(paths[0]); REQUIRE(false); }
     catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "entry-limit"); }
     REQUIRE(index.Contains(paths[0]));
-    puts("PASS target index: mixed lengths, ordinal case, mask collisions, unordered inserts and capacity");
+    // Equal lengths deliberately defeat the length mask. Exercise both ends of
+    // the sorted range, gaps between entries and insertion after a lookup.
+    std::array<std::wstring, automation::contract::Entries> equal;
+    chain::ActiveTargets ordered;
+    REQUIRE(!ordered.Contains(L"C:\\例\\1000.exe"));
+    for (size_t i = 0; i < equal.size(); ++i) {
+        equal[i] = L"C:\\例\\" + std::to_wstring(1000 + 2 * ((17 * i) % equal.size())) + L".exe";
+        ordered.Add(equal[i]);
+        for (size_t value = 1000; value <= 1000 + 2 * equal.size(); ++value) {
+            const auto probe = L"c:\\例\\" + std::to_wstring(value) + L".EXE";
+            const bool matched = std::any_of(equal.begin(), equal.begin() + i + 1,
+                [&](const auto& path) { return automation::SamePath(path, probe); });
+            memory_fault::Scope fail(0);
+            REQUIRE(ordered.Contains(probe) == matched);
+        }
+        REQUIRE(!ordered.Contains(L"C:\\例\\0000.exe"));
+    }
+    puts("PASS target index: ordinal case, mask collisions, shuffled hits, gaps, bounds and capacity");
     return 0;
 }
-static int ConflictBenchmark(size_t registered, size_t ordinary, bool sameLength = false) {
+enum class PathSample { Mixed, SameLength, AllHit, AllMiss };
+static int ConflictBenchmark(size_t registered, size_t ordinary, PathSample sample = PathSample::Mixed) {
+    const bool shuffled = sample == PathSample::AllHit || sample == PathSample::AllMiss;
+    const auto stem = L"C:\\Sample\\附加程序\\Tools\\Tool-";
     std::vector<chain::Record> entries(registered);
     for (size_t i = 0; i < registered; ++i) {
         entries[i].entry.enabled = true;
-        entries[i].entry.target = L"C:\\Sample\\附加程序\\Tools\\Tool-" + std::to_wstring(1000 + i) + L".exe";
+        const auto suffix = shuffled ? 2 * ((i * 17) % registered) : i;
+        entries[i].entry.target = stem + std::to_wstring(1000 + suffix) + L".exe";
     }
     std::vector<std::wstring> targets;
     for (size_t i = 0; i < ordinary; ++i) {
-        if ((i + 1) % 8 == 0) targets.push_back(L"c:\\sample\\附加程序\\TOOLS\\tool-" + std::to_wstring(1000 + i % registered) + L".EXE");
-        else if (sameLength) targets.push_back(L"C:\\Sample\\附加程序\\Tools\\Tool-" + std::to_wstring(2000 + i) + L".exe");
+        if (shuffled) {
+            const auto suffix = 2 * ((i * 13) % registered) + (sample == PathSample::AllMiss ? 1 : 0);
+            targets.push_back(stem + std::to_wstring(1000 + suffix) + L".EXE");
+        } else if ((i + 1) % 8 == 0) targets.push_back(L"c:\\sample\\附加程序\\TOOLS\\tool-" + std::to_wstring(1000 + i % registered) + L".EXE");
+        else if (sample == PathSample::SameLength) targets.push_back(stem + std::to_wstring(2000 + i) + L".exe");
         else targets.push_back(L"C:\\Sample\\StartupApps\\Ordinary-" + std::to_wstring(i) + L".exe");
     }
+    const auto expected = shuffled ? (sample == PathSample::AllHit ? ordinary : 0) : ordinary / 8;
+    const char* label = sample == PathSample::SameLength ? " (same length)" : sample == PathSample::AllHit
+        ? " (shuffled hits)" : sample == PathSample::AllMiss ? " (shuffled misses)" : "";
     std::array<double, 21> elapsed{};
     LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
     const size_t rounds = ordinary >= 64 ? 12 : 1000;
@@ -325,12 +352,12 @@ static int ConflictBenchmark(size_t registered, size_t ordinary, bool sameLength
             bytes = memory_fault::bytes / rounds;
         }
         QueryPerformanceCounter(&last);
-        REQUIRE(skipped == ordinary / 8 * rounds);
+        REQUIRE(skipped == expected * rounds);
         time = (last.QuadPart - first.QuadPart) * 1e6 / frequency.QuadPart / rounds;
     }
     std::sort(elapsed.begin(), elapsed.end());
     printf("CONFLICT %zu registered x %zu ordinary%s: median=%.3f us, %zu allocations, %zu bytes (includes index, excludes file I/O)\n",
-        registered, ordinary, sameLength ? " (same length)" : "", elapsed[elapsed.size()/2], calls, bytes);
+        registered, ordinary, label, elapsed[elapsed.size()/2], calls, bytes);
     return 0;
 }
 // Real directory and lock, simulated ordinary CreateProcess successes. This also
@@ -376,7 +403,8 @@ static int OrdinaryBenchmark(const std::wstring& base, bool batch) {
 }
 static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
     REQUIRE(!ConflictBenchmark(1, 1) && !ConflictBenchmark(8, 8));
-    REQUIRE(!ConflictBenchmark(32, 256) && !ConflictBenchmark(32, 256, true));
+    REQUIRE(!ConflictBenchmark(32, 256) && !ConflictBenchmark(32, 256, PathSample::SameLength));
+    REQUIRE(!ConflictBenchmark(32, 256, PathSample::AllHit) && !ConflictBenchmark(32, 256, PathSample::AllMiss));
     REQUIRE(!OrdinaryBenchmark(base, false) && !OrdinaryBenchmark(base, true));
     Case item(base, L"registration", self, L"task");
     item.Register();
