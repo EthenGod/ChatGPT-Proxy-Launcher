@@ -304,6 +304,7 @@ $files = @(
     'tests/frontend/interaction.test.tsx'
     'tests/headless-download-tests.ps1'
     'tests/launcher-tests.cpp'
+    'tests/startup-flow-tests.cpp'
     'tests/localization-tests.cpp'
     'tests/localization-tests.ps1'
     'tests/mcp-proxy-tests.ps1'
