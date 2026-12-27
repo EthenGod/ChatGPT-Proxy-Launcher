@@ -421,7 +421,9 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
                 if (GetTickCount64() >= deadline) return timeout();
                 if (reply->kind == ReplyKind::Failed) {
                     code = std::move(reply->errorCode);
-                    retryable = reply->retryable;
+                    // A final, authenticated failure is decisive. Wait for the family
+                    // only if another attempt could still be authorized.
+                    retryable = reply->retryable && e.safe && attempt < e.attempts;
                     failed = true;
                 } else {
                     if (reply->kind == ReplyKind::AlreadyRunning && !MatchInstance(*reply, run.security.user, existing))
@@ -434,7 +436,6 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         // Valid replies are final. Do not let unrelated writes wake the
         // one-second stability wait. Unfinished replies must remain watched.
         if (acknowledged || failed || exited) watch.Close();
-        const auto now = GetTickCount64();
         if (acknowledged) {
             HANDLE ready = existing ? existing.value : process.value;
             const DWORD readyWait = WaitForSingleObject(ready, 0);
@@ -443,12 +444,16 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             if (readyWait != WAIT_TIMEOUT && readyWait != WAIT_OBJECT_0)
                 return {L"tracking-unknown", L"process-query-failed", false, false};
             if (readyWait == WAIT_OBJECT_0) { failed = true; acknowledged = false; retryable = true; code = L"exited-after-ready"; }
-            else if (now - observedAt >= rules::StabilityMs && now <= deadline)
-                return {existing ? L"already-running" : L"ready", L""};
         }
         if (e.signal && exited && !acknowledged && !failed) { failed = true; retryable = true; code = L"exited-before-ready"; }
         // A confirmed external instance can outlive its wrapper's empty Job.
         const bool empty = exited && !acknowledged && (!job || EmptyJob(job.value));
+        // A fallback sleep or accounting query can return after the deadline.
+        // Late evidence must never release a dependent or authorize a retry.
+        const auto now = GetTickCount64();
+        if (triedMembers && now >= deadline) return timeout();
+        if (acknowledged && now - observedAt >= rules::StabilityMs && now <= deadline)
+            return {existing ? L"already-running" : L"ready", L""};
         if (taskSucceeded && empty) return {L"completed", L"", false, true};
         if (failed && (!retryable || empty)) return {L"failed", code, retryable, empty};
         if (now >= deadline) return timeout();

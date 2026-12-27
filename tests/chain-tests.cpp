@@ -18,7 +18,7 @@ static notice::Report lastNotice;
 static bool rejectJob = false, rejectJobQuery = false;
 static unsigned taskExitReads = 0, jobChecks = 0, stableWaits = 0, memberWaits = 0;
 static bool rejectMemberList = false;
-enum class Family { Actual, Drained, Unrelated, MemberTimeout };
+enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting };
 static Family familySample = Family::Actual;
 static unsigned accountingReads = 0;
 enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory };
@@ -128,6 +128,7 @@ static BOOL WINAPI TestQueryJob(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID valu
         if (kind == JobObjectBasicAccountingInformation && size >= sizeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)) {
             auto* info = static_cast<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION*>(value);
             info->ActiveProcesses = ++accountingReads == 1 ? 1 : 0;
+            if (familySample == Family::LateAccounting && accountingReads == 2) contextDelay = 3050;
             return TRUE;
         }
         if (kind == JobObjectBasicProcessIdList && size >= sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST)) {
@@ -286,7 +287,7 @@ static int Fixture(int argc, wchar_t** argv) {
     if (mode == L"late") Sleep(1500);
     auto reply = Json::Object(); reply[L"schemaVersion"] = Json::Number(1); reply[L"runId"] = c.At(L"runId");
     reply[L"attemptId"] = c.At(L"attemptId"); reply[L"token"] = c.At(L"token"); reply[L"status"] = Json(L"ready");
-    if ((mode == L"retry" && attempt == 1) || mode == L"permanent" || mode == L"child-alive") {
+    if ((mode == L"retry" && attempt == 1) || mode == L"permanent" || mode == L"child-alive" || mode == L"declined") {
         reply[L"status"] = Json(L"failed"); reply[L"errorCode"] = Json(L"fixture-failure"); reply[L"retryable"] = Json(mode != L"permanent");
     }
     if (mode == L"wrong-token") reply[L"token"] = Json(L"incorrect");
@@ -300,6 +301,10 @@ static int Fixture(int argc, wchar_t** argv) {
     }
     const auto path = c.At(L"replyPath").String(); Write(path + L".tmp", reply);
     if (!MoveFileExW((path + L".tmp").c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return 92;
+    if (mode == L"declined") {
+        Handle release(OpenEventW(SYNCHRONIZE, FALSE, config.At(L"release").String().c_str()));
+        return release && WaitForSingleObject(release.value, 20000) == WAIT_OBJECT_0 ? 0 : 94;
+    }
     if (mode == L"invalid-failure") { Sleep(1800); return 0; }
     if (reply.At(L"status").String() == L"failed" || mode == L"crash" || mode == L"already-running") return mode == L"crash" ? 4 : 0;
     Sleep(1300); return 0;
@@ -625,7 +630,32 @@ static int ContextBenchmark(const std::wstring& base, const std::wstring& self) 
         dispatchAllocations, dispatchBytes, times[2], times.front(), times.back());
     return 0;
 }
+static int TerminalFailure(const std::wstring& base, const std::wstring& self, bool tracked, bool useDefault = false) {
+    const auto eventName = L"Local\\CGL.terminal." + std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetTickCount64());
+    Handle released(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()));
+    REQUIRE(released && GetLastError() != ERROR_ALREADY_EXISTS);
+    Case item(base, tracked ? L"last-attempt" : L"no-retry", self, L"declined", tracked);
+    if (useDefault) item.document[L"readiness"].object.erase(L"timeoutMs");
+    item.document[L"config"][L"release"] = Json(eventName);
+    item.Save(); item.Register();
+    LARGE_INTEGER frequency{}, start{}, end{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    const auto result = item.Run();
+    QueryPerformanceCounter(&end);
+    const auto& entry = Last(result);
+    const auto pid = static_cast<DWORD>(item.Capture().At(L"pid").Integer(1, MAXDWORD));
+    Handle child(OpenProcess(SYNCHRONIZE, FALSE, pid));
+    const bool running = child && WaitForSingleObject(child.value, 0) == WAIT_TIMEOUT;
+    REQUIRE(SetEvent(released.value) && running && WaitForSingleObject(child.value, 3000) == WAIT_OBJECT_0);
+    printf("TERMINAL tracked=%d ms=%.3f\n", int(tracked), (end.QuadPart - start.QuadPart) * 1e3 / frequency.QuadPart);
+    REQUIRE(entry.At(L"status").String() == L"failed" && entry.At(L"code").String() == L"fixture-failure");
+    REQUIRE(entry.At(L"attempts").Integer(1, 3) == 1);
+    return 0;
+}
 static int DrainBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!TerminalFailure(base, self, true, true));
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     for (bool fallback : {false, true}) {
@@ -989,6 +1019,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(automation::SameJson(firstTry.At(L"args"), secondTry.At(L"args")));
         Case permanent(base, L"permanent", self, L"permanent", true, 3); permanent.Register(); r = permanent.Run();
         REQUIRE(Last(r).At(L"status").String() == L"failed" && Last(r).At(L"attempts").Integer(1, 3) == 1);
+        REQUIRE(!TerminalFailure(base, self, false) && !TerminalFailure(base, self, true));
         Case residual(base, L"child-alive", self, L"child-alive", true, 3); residual.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); residual.Save(); residual.Register(); r = residual.Run();
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
         Case taskChild(base, L"task-child", self, L"task-child", true, 2); taskChild.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); taskChild.Save(); taskChild.Register();
@@ -996,15 +1027,19 @@ int wmain(int argc, wchar_t** argv) {
         r = taskChild.Run();
         REQUIRE(taskExitReads == 1 && jobChecks > 0);
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
-        for (auto test : {Family::Drained, Family::Unrelated, Family::MemberTimeout}) {
+        for (auto test : {Family::Drained, Family::Unrelated, Family::MemberTimeout, Family::LateAccounting}) {
             Case changed(base, (L"job-race-" + std::to_wstring(static_cast<int>(test))).c_str(), self, L"task", true, 2);
             changed.Register();
             familySample = test;
+            rejectMemberList = test == Family::LateAccounting;
             memberWaits = accountingReads = 0;
             r = changed.Run();
             familySample = Family::Actual;
-            if (test == Family::MemberTimeout) {
-                REQUIRE(memberWaits == 1 && accountingReads == 1);
+            rejectMemberList = false;
+            contextDelay = 0;
+            if (test == Family::MemberTimeout || test == Family::LateAccounting) {
+                const bool waited = test == Family::MemberTimeout;
+                REQUIRE(memberWaits == (waited ? 1u : 0u) && accountingReads == (waited ? 1u : 2u));
                 REQUIRE(Last(r).At(L"status").String() == L"timeout-running");
                 REQUIRE(Last(r).At(L"code").String() == L"task-left-children");
             } else {

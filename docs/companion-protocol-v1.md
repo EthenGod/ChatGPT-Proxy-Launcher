@@ -336,6 +336,8 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 入口不存在、宿主缺失、配置无效、能力不支持、权限不足均不重试。创建进程前的暂时资源错误可按小范围错误码白名单重试；不得把全部 Windows 错误视为暂时故障。
 
+已收到有效的 `failed` 回执，且不允许重试或已经是最后一次尝试时，直接报告 `failed` 和回执中的错误码。程序可以继续做自己的清理。启动器不等它退出，也不放行依赖它的程序。
+
 超时后仍有进程运行，标记 `timeout-running`。不能结束它再重试。进程状态无法读取时，标记 `tracking-unknown`，也不重试。无回执且进程族已退出，可按声明和上限重试；退出码 0 本身不能替代 signal 回执。
 
 扩展还须自己处理单实例复用。启动器锁只防止同时进行的启动链，不保证几分钟后再次启动时没有旧实例。
@@ -344,7 +346,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 允许重试的入口在进程创建时加入独立 Job Object。使用 `PROC_THREAD_ATTRIBUTE_JOB_LIST`，避免先运行再附加导致漏掉早期子进程。不设置 `KILL_ON_JOB_CLOSE`、终止限制或允许脱离的标志。关闭启动器不终止扩展。[创建时附加 Job 的接口](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)、[Job Object 行为](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
-根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。成员等待超时后不再放行依赖项或重试。跟踪创建或附加失败时报告错误。
+根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。成员等待或轮询结束后再次核对时间。等待超时或到期后才确认进程族已空时，不能放行依赖项或重试。跟踪创建或附加失败时报告错误。
 
 已有实例可能不在包装进程的 Job 里。启动器核对该实例的进程、启动时间、用户和会话。包装进程先退出，不缩短稳定观察时间。已交接的回执迟到、无法核对进程，或包装进程退出后仍无法读取回执时，不发起第二次启动。
 
