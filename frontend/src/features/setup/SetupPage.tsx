@@ -19,12 +19,12 @@ import { ArgumentPreview } from './ArgumentPreview'
 import { SetupSkeleton, useDelayedLoading } from './SetupSkeleton'
 import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
-import { SetupUpdates } from './SetupUpdates'
+import { canUpdateInstalled, SetupUpdates } from './SetupUpdates'
 import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
 type DialogState = 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
-type Operation = 'update' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
+type Operation = 'install' | 'retry' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
   downgrade: { title: 'ui.update.back' },
@@ -332,7 +332,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     } catch (cause) {
       if (!alive.current) return
       const code = nativeIssue(cause).nativeError
-      reportFailure(code === 1237 ? 'ui.programs.changed' : code === 5002 ? 'ui.programs.dependencyerror'
+      reportFailure(code === 1237 ? 'ui.programs.changed' : code === 1306 ? 'ui.settings.launcher' : code === 5002 ? 'ui.programs.dependencyerror'
         : code === 183 || code === 80 ? 'ui.programs.conflict' : 'ui.programs.failedtoggle', cause)
     } finally {
       if (alive.current) setProgramRevision(previous => previous + 1)
@@ -411,26 +411,30 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     finally { if (alive.current && revision === detectRevision.current) setDetectionPhase(found ? 'found' : 'idle') }
   }
   async function retryUpdate() {
-    if (!service.retryUpdate || locked || !snapshot?.pendingUpdate || !beginOperation('update')) return
+    if (!service.retryUpdate || locked || !snapshot?.pendingUpdate || !beginOperation('retry')) return
     try {
       await service.retryUpdate()
       if (!alive.current) return
+      setNotice(previous => previous?.message === 'ui.update.pending' ? null : previous)
+      setResult(previous => previous?.warnings?.includes('ui.update.pending')
+        ? { ...previous, warnings: previous.warnings.filter(key => key !== 'ui.update.pending') } : previous)
       setSnapshot(current => current && { ...current, pendingUpdate: false })
       setProgramRevision(value => value + 1)
       notify('ui.update.added')
-    } catch (cause) { reportFailure('ui.update.pending', cause) }
+    } catch (cause) { if (alive.current) reportFailure('ui.update.pending', cause) }
     finally { finishOperation() }
   }
   async function updateInstalled() {
-    if (!service.updateInstalled || locked || !snapshot || !beginOperation('update')) return
+    if (!service.updateInstalled || locked || !snapshot || !canUpdateInstalled(snapshot) || !beginOperation('install')) return
     try {
       const updated = await service.updateInstalled(snapshot.options.directory, snapshot.deployedVersion)
       if (!alive.current) return
+      setNotice(previous => previous?.message === 'ui.update.changed' || previous?.message === 'ui.update.localfailed' ? null : previous)
       setSnapshot(current => current && { ...current, deployed: true, deployedVersion: updated.version, versionOrder: 0, pendingUpdate: updated.pendingUpdate })
       setProgramRevision(value => value + 1)
       notify('ui.update.local', { version: updated.version })
     } catch (cause) {
-      reportFailure(nativeIssue(cause).nativeError === 1237 ? 'ui.update.changed' : 'ui.update.localfailed', cause)
+      if (alive.current) reportFailure(nativeIssue(cause).nativeError === 1237 ? 'ui.update.changed' : 'ui.update.localfailed', cause)
     } finally { finishOperation() }
   }
   async function save(confirmed = false) {
@@ -523,8 +527,6 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     : previewValue?.errors[key] ? t(previewValue.errors[key]) : undefined
   const validationDetails = previewValue && !previewValue.valid && previewValue.nativeError ? previewValue : null
   const saved = !saving && result?.commit === 'saved' && !dirty
-  const deployment = snapshot?.deployed ? snapshot.deployedVersion ? t('setup.state.version', { version: snapshot.deployedVersion }) : t('setup.state.unknownversion')
-    : t(snapshot?.hasSettings ? 'setup.state.missing' : 'setup.state.absent')
   const discard = dialog === 'discard'
   const routeOpen = dialog === 'route-add' || dialog === 'route-remove'
   const removing = dialog === 'route-remove'
@@ -544,7 +546,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     {!service.native && <div className="prototype-bar"><Button className="prototype-label" onClick={() => openDialog('preview')} disabled={busy}><FlaskConical size={13} />{t('ui.prototype.title')}</Button><fieldset disabled={busy}>{scenarioControls}</fieldset></div>}
     <ScrollBox persistent className="settings-scroll" contentClassName="settings-content" label={t('common.launcher')} render={<main role="main" aria-busy={loading} />}>
       <header className="settings-header"><div ref={observeWrappedRow} className="heading-block"><h1 ref={observeTextReflow}>{t('common.launcher')}</h1>
-        {snapshot ? <span className="version-badge" aria-label={t('setup.version', { version: snapshot.setupVersion })}>v{snapshot.setupVersion}</span>
+        {snapshot ? <span className="version-badge">{t('setup.version', { version: snapshot.setupVersion })}</span>
           : firstRead && <span data-skeleton-wait={!showLoading || undefined} className="skeleton-bar skeleton-version" aria-hidden="true" />}</div>
         <div className="appearance-controls" data-detect-pending={detectionPhase === 'pending' || undefined}><ChoiceMenu label={t('ui.language')} value={language} onChange={changeLanguage} changeAfterClose disabled={appearanceLocked}
           items={[{ value: 'auto', label: t('setup.language.system') }, ...languageItems]} icon={<Globe2 size={16} />} variant="icon" />
@@ -558,8 +560,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         : loadError ? <div className="load-state error-state" role="alert"><AlertCircle size={20} /><p ref={observeTextReflow}>{t(loadError.message)}</p>{errorDetails(loadError.issue)}
           {loadError.message === 'ui.load.failed' && <Button className="button secondary-button" disabled={busy || loading} onClick={() => void load()}>{t('ui.retry')}</Button>}</div>
         : options && snapshot && <>
-          <div className="deployment-status"><span className={`status-dot ${snapshot.deployed ? 'is-deployed' : ''}`} /><span ref={observeTextReflow}>{deployment}</span></div>
-          {service.checkUpdate && <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked} retry={() => void retryUpdate()} install={() => void updateInstalled()} />}
+          <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked}
+            operation={operation === 'install' || operation === 'retry' ? operation : null}
+            retry={() => void retryUpdate()} install={() => void updateInstalled()} />
           {snapshot.notice && <p ref={observeTextReflow} className="secondary small" role="status">{snapshot.notice}</p>}
           <section className="settings-section" aria-labelledby="startup-title"><h2 ref={observeTextReflow} id="startup-title">{t('setup.section.startup')}</h2><div className="settings-card">
             <Toggle label={t('ui.startup')} checked={options.startup} disabled={locked} onChange={value => update('startup', value)} help={helpButton('setup.hint.startup')} />

@@ -59,12 +59,15 @@ export interface ProgramField {
   default: FieldValue; min?: number; max?: number; choices?: Array<{ label: string; value: string }>
   when?: { key: string; equals: string | boolean }
 }
-export interface ProgramForm { upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue> }
+export interface ProgramForm {
+  upgrade?: boolean; manifest: string; fields: ProgramField[]; values: Record<string, FieldValue>
+  checkedAt?: number; failedChecks?: number
+}
 export interface ProgramResult { upgraded?: boolean; revision: string; state: 'pending' | 'next' | 'restarted' | 'applied' | 'unconfirmed' }
 export interface UpdateInfo {
   status: 'ok' | 'failed' | 'limit' | 'available' | 'important'
   tag?: string; preview: boolean; command?: string
-  checkedAt?: number; failedChecks?: number; repairFailed?: boolean
+  repairFailed?: boolean
 }
 interface SetupActions {
   checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>

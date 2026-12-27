@@ -926,8 +926,6 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         } else if (action == SETUP_QUERY_UPDATE) {
             if (isolated) throw automation::IoError(ERROR_ACCESS_DENIED);
             response=updates::Query(request);
-            response[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
-            response[L"checkedAt"]=Json::Number(updates::ReadTime(L"Last"));
             response[L"repairFailed"]=Json(updates::ReadTime(L"RepairFailed")!=0);
         } else if (action == SETUP_LOCAL_UPDATE) {
             request.Fields({L"directory",L"from",L"tag",L"retry"});
@@ -1093,6 +1091,11 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         return result.code;
     } catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
     catch (const automation::IoError& error) { return error.code; }
+    catch (const automation::Invalid& error) {
+        if ((action==SETUP_PROGRAM_SETTINGS || action==SETUP_SET_PROGRAM_ENABLED) && !strcmp(error.what(),"launcher-v2-required"))
+            return ERROR_REVISION_MISMATCH;
+        return ERROR_INVALID_DATA;
+    }
     catch (...) { return ERROR_INVALID_DATA; }
 }
 

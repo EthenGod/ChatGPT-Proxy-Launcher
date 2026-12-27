@@ -337,6 +337,7 @@ $files = @(
     'tests/ui-process-job.ps1'
     'tests/ui-response-checks.js'
     'tests/ui-responsive-checks.js'
+    'tests/ui-update-checks.js'
     'tests/ui-stage1-tests.ps1'
     'tests/github-program-tests.h'
     'tests/official-index-tests.h'

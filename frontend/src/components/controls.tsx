@@ -55,13 +55,16 @@ export function TextField({ label, error, errorDescriptionId, suffix, labelActio
     {error && !errorDescriptionId && <span ref={observeTextReflow} id={`${id}-error`} className="field-error">{error}</span>}
   </div>
 }
-export function ChoiceMenu({ label, value, items, onChange, disabled, icon, variant = 'default', changeAfterClose = false }: {
+export function ChoiceMenu({ label, value, items, onChange, disabled, icon, variant = 'default', showHint = true, changeAfterClose = false }: {
   label: string; value: string; items: Array<{ value: string; label: string }>;
-  onChange: (value: string) => void; disabled?: boolean; icon?: ReactNode; variant?: 'default' | 'icon' | 'quiet'; changeAfterClose?: boolean
+  onChange: (value: string) => void; disabled?: boolean; icon?: ReactNode; variant?: 'default' | 'icon' | 'quiet'; showHint?: boolean; changeAfterClose?: boolean
 }) {
   const pendingChange = useRef<string | null>(null)
   const changeFrame = useRef<number | null>(null)
   useEffect(() => () => { if (changeFrame.current !== null) cancelAnimationFrame(changeFrame.current) }, [])
+  const trigger = <Menu.Trigger className={`menu-trigger ${variant === 'icon' ? 'icon-button' : 'control-button'} ${variant === 'quiet' ? 'quiet-button' : ''}`} disabled={disabled} aria-label={label}>
+    {icon}{variant !== 'icon' && <><span data-motion-text>{items.find(item => item.value === value)?.label}</span><ChevronDown size={14} /></>}
+  </Menu.Trigger>
   return <Menu.Root onOpenChangeComplete={open => {
     // The completion callback precedes React's portal removal. Capture on the
     // next frame, after closing and focus restoration have both committed.
@@ -72,9 +75,7 @@ export function ChoiceMenu({ label, value, items, onChange, disabled, icon, vari
       changeFrame.current = requestAnimationFrame(() => { changeFrame.current = null; onChange(next) })
     }
   }}>
-    <Hint label={label}><Menu.Trigger className={`menu-trigger ${variant === 'icon' ? 'icon-button' : 'control-button'} ${variant === 'quiet' ? 'quiet-button' : ''}`} disabled={disabled} aria-label={label}>
-      {icon}{variant !== 'icon' && <><span data-motion-text>{items.find(item => item.value === value)?.label}</span><ChevronDown size={14} /></>}
-    </Menu.Trigger></Hint>
+    {showHint ? <Hint label={label}>{trigger}</Hint> : trigger}
     <Menu.Portal><Menu.Positioner sideOffset={6} align="end" className="menu-positioner">
       <Menu.Popup className="menu-popup">
         <ScrollBox className="menu-scroll" tabIndex={-1} label={label}><Menu.RadioGroup value={value} onValueChange={next => {

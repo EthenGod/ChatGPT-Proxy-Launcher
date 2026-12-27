@@ -4,6 +4,7 @@ param(
     [string]$Session,
     [switch]$RemoteDebugging,
     [switch]$Functional,
+    [switch]$UpdateFixture,
     [switch]$Sample,
     [ValidateRange(0,5000)][int]$SaveDelayMilliseconds=0,
     [ValidateRange(1,600)][int]$IdleSeconds=60,
@@ -15,6 +16,7 @@ param(
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'ui-process-job.ps1')
 $projectRoot=Split-Path $PSScriptRoot
+if($UpdateFixture -and (!$Functional -or $Action -ne 'Start')) { throw 'Use -UpdateFixture only with -Functional -Action Start' }
 if($Sample -and $Functional) { throw 'Select either the sample or the functional build' }
 $exe=Join-Path $projectRoot $(if($Sample) {'work\ui-sample\ChatGPTLauncherSetup-Sample.exe'} elseif($Functional) {'work\ui-stage1-test\ChatGPTLauncherSetup.exe'} else {'work\ui-prototype\ChatGPTLauncherSetup.exe'})
 $parent=Join-Path $projectRoot $(if($Sample) {'work\ui-sample-tests'} elseif($Functional) {'work\ui-functional-tests'} else {'work\ui-prototype-tests'})
@@ -130,6 +132,11 @@ function Test-StandaloneSampleProfile {
 function Start-Preview {
     Require ([IO.File]::Exists($exe)) 'Build the prototype first'
     $root=New-UiSessionDirectory
+    if($UpdateFixture) {
+        # Simulate pending registration, so the isolated UI can install its own embedded checker.
+        $state=New-Item -ItemType Directory -Path (Join-Path $root 'state') -ErrorAction Stop
+        [IO.File]::WriteAllText((Join-Path $state.FullName 'update-install.json'), '{"id":"io.github.ethengod.launcher-update","pending":true,"files":{}}')
+    }
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$exe; $info.WorkingDirectory=$root; $info.UseShellExecute=$false
     $info.EnvironmentVariables['CHATGPT_SETUP_TEST_ROOT']=$root
