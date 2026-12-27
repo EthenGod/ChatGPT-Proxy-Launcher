@@ -211,6 +211,14 @@ static automation::Json CountDeployment(const std::wstring& root) {
     return DeploymentInfo(root);
 }
 }
+namespace companions {
+static unsigned reserveScans = 0;
+static bool CountEntries(const std::wstring& folder, ULONGLONG deadline) {
+    ++reserveScans;
+    return HasEntries(folder, deadline);
+}
+}
+#define HasEntries CountEntries
 #define DeploymentInfo CountDeployment
 #define CheckDue FakeCheckDue
 #define Pinned TestPinned
@@ -234,6 +242,7 @@ static automation::Json CountDeployment(const std::wstring& root) {
 #undef GetTokenInformation
 #undef UserLock
 #undef DeploymentInfo
+#undef HasEntries
 #undef CheckDue
 #undef Pinned
 #undef SHGetKnownFolderPath
@@ -1157,7 +1166,9 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(execution.size() == 1 && execution[0].json.type == Json::Type::Null);
         REQUIRE(!execution[0].entry.enabled && execution[0].entry.arguments == entries[0].entry.arguments);
         REQUIRE(execution[0].entry.config.At(L"sample").String() == L"kept");
+        companions::reserveScans = 0;
         REQUIRE(Last(task.Run()).At(L"status").String() == L"disabled");
+        REQUIRE(companions::reserveScans == 0);
         const auto old = task.manifest; task.manifest = Join(task.package, L"moved.json"); task.Save();
         REQUIRE(task.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
         REQUIRE(task.Call(L"companion-register", Json::Object(), true).At(L"exitCode").Integer(0, 255) == 0);
@@ -1363,7 +1374,9 @@ int wmain(int argc, wchar_t** argv) {
         const auto aFile = graph.manifest; auto aDoc = graph.document;
         graph.manifest = Join(graph.package, L"b.json"); graph.document[L"id"] = Json(L"org.example.b"); graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"capture-b"));
         graph.document[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.a\",\"minimumVersion\":\"1.0.0\"}]"); graph.Save(); graph.Register();
+        companions::reserveScans = 0;
         r = graph.Run(); REQUIRE(r.At(L"entries").array.size() == 2 && r.At(L"entries").array[0].At(L"id").String() == L"org.example.a" && Last(r).At(L"status").String() == L"completed");
+        REQUIRE(companions::reserveScans == 1);
         // Each isolated child creates its capture exclusively. Give the second run fresh destinations.
         aDoc[L"config"][L"capture"] = Json(Join(graph.root, L"ordinary-a"));
         Write(aFile, aDoc, true);
@@ -1480,6 +1493,7 @@ int wmain(int argc, wchar_t** argv) {
             checker.Save();
             updates::notDue=true;
             const auto reads=chain::deploymentReads;
+            companions::reserveScans = 0;
             const auto idle=checker.Run();
             REQUIRE(chain::deploymentReads==reads);
             REQUIRE(Last(idle).At(L"status").String()==L"completed" && Last(idle).At(L"attempts").Integer(0,3)==0);
@@ -1490,6 +1504,7 @@ int wmain(int argc, wchar_t** argv) {
             updates::rateLimited = false;
             REQUIRE(Last(limited).At(L"status").String() == L"completed" && Last(limited).At(L"attempts").Integer(0,3) == 0);
             REQUIRE(chain::deploymentReads == reads);
+            REQUIRE(companions::reserveScans == 0);
             // The new channel must go through pinning even when the old one is current.
             REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
             REQUIRE(chain::deploymentReads==reads);
@@ -1504,7 +1519,9 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(Last(deferred).At(L"status").String()==L"completed" && Last(deferred).At(L"attempts").Integer(0,3)==0);
             REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
             releaseChecker=Join(checker.root,L"legacy-started.json");
+            companions::reserveScans = 0;
             const auto result=checker.Run();
+            REQUIRE(companions::reserveScans == 1);
             REQUIRE(chain::deploymentReads==reads+2);
             releaseChecker.clear();
             updates::approved=false;

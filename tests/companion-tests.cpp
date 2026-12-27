@@ -330,7 +330,10 @@ static int DispatchBudget(const std::wstring& root) {
     }
     const auto folder = setup::Join(root, L"deadline-exe");
     REQUIRE(Touch(setup::Join(folder, L"another.exe").c_str()));
+    dispatchClock = deadline;
+    REQUIRE(!companions::HasEntries(folder, deadline));
     dispatchClock = deadline - 1;
+    REQUIRE(companions::HasEntries(folder, deadline));
     companions::RunFolder(folder, L"ChatGPT.exe", BudgetStart, nullptr, deadline);
     REQUIRE(!budgetStarts);
     dispatchClock = deadline - 1;

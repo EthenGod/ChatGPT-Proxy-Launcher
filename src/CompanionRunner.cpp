@@ -158,6 +158,16 @@ Json Item(std::wstring id, const wchar_t* status, const std::wstring& code = L""
 }
 // The update worker has a five-second watchdog. Leave room for process startup.
 constexpr ULONGLONG CheckerReserveMs = 5500;
+enum class CheckerPlan { Invalid, Defer, Run };
+CheckerPlan PlanChecker(const Entry& e, const std::wstring& expected, ULONGLONG end) noexcept try {
+    if (e.target != expected || e.priority != Priority::Low || e.signal || e.timeout != 6500 ||
+        e.arguments.size() != 1 || e.arguments.front() != L"--check" || e.attempts != 1 || !e.hidden || e.safe ||
+        e.exitCodes.size() != 1 || e.exitCodes.front() != 0) return CheckerPlan::Invalid;
+    const auto schedule = updates::ParseSchedule(e.config);
+    return GetTickCount64() + CheckerReserveMs >= end || !updates::CheckDue(schedule, updates::Now())
+        ? CheckerPlan::Defer : CheckerPlan::Run;
+} catch (...) { return CheckerPlan::Invalid; }
+
 struct AttemptResult {
     std::wstring status = L"failed", code;
     bool retryable = false, empty = false, deferred = false;
@@ -602,11 +612,11 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             catch (...) { policyError = L"registry-read-failed"; }
         }
         const auto legacy = Join(options.root, companions::Folder);
-        const auto reserve = !records.empty() && companions::HasEntries(legacy) ? std::min<DWORD>(1000, policy.budget / 10) : 0;
         PendingChecker pending;
-        const auto deadline = endOfChain - reserve;
         if (!policyError.empty()) items.array.push_back(Item(L"registry", L"failed", policyError));
         else if (!records.empty()) try {
+            auto deadline = endOfChain;
+            bool reserved = false;
             Execution execution;
             std::array<bool, rules::Entries> success{};
             if (options.needResult) items.array.reserve(records.size());
@@ -634,18 +644,25 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     if (!dependencies) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
                     const auto image = e.id == updates::CheckerId ? updates::Image(options.root) : std::wstring{};
                     const bool builtIn = !image.empty() && automation::SamePath(e.target, image);
-                    bool defer=false, trusted=false;
+                    if (builtIn) {
+                        const auto plan = PlanChecker(e, image, deadline);
+                        if (plan == CheckerPlan::Invalid) { record(L"failed", L"invalid-manifest"); continue; }
+                        if (plan == CheckerPlan::Defer) { record(L"completed"); continue; }
+                    }
+                    // Only actual dispatch needs a reserve. RunFolder still scans the
+                    // current directory, even when every registration was skipped.
+                    if (!reserved) {
+                        if (companions::HasEntries(legacy, deadline))
+                            deadline -= std::min<DWORD>(1000, policy.budget / 10);
+                        reserved = true;
+                    }
+                    bool trusted = false;
                     Handle pin;
-                    if (builtIn) try {
-                        const auto schedule=updates::ParseSchedule(e.config);
-                        if (e.target==image && e.priority==Priority::Low && !e.signal && e.timeout==6500 &&
-                            e.arguments.size()==1 && e.arguments.front()==L"--check" && e.attempts==1 && e.hidden && !e.safe &&
-                            e.exitCodes.size()==1 && e.exitCodes.front()==0) {
-                            defer=GetTickCount64()+CheckerReserveMs>=deadline || !updates::CheckDue(schedule,updates::Now());
-                            if (!defer) trusted=updates::Pinned(options.root,pin);
-                        }
-                    } catch (...) { trusted=false; }
-                    if (defer || (trusted && GetTickCount64()+CheckerReserveMs>=deadline)) record(L"completed");
+                    if (builtIn) {
+                        if (GetTickCount64() + CheckerReserveMs >= deadline) { record(L"completed"); continue; }
+                        try { trusted = updates::Pinned(options.root, pin); } catch (...) { trusted = false; }
+                    }
+                    if (trusted && GetTickCount64()+CheckerReserveMs>=deadline) record(L"completed");
                     else if (builtIn && !trusted) record(L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {

@@ -115,7 +115,7 @@ struct Observer {
 protected:
     ~Observer() = default;
 };
-bool HasEntries(const std::wstring& folder);
+bool HasEntries(const std::wstring& folder, ULONGLONG deadline);
 void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start,
     Observer* observer = nullptr, ULONGLONG deadline = MAXULONGLONG);
 }
