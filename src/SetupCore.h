@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include <optional>
 #include <vector>
 #include "LaunchFallback.h"
 
@@ -73,9 +74,10 @@ std::wstring QuoteArgument(const std::wstring& value);
 Result BuildArguments(const Options& options, std::wstring& arguments);
 Result ParseArguments(const std::wstring& arguments, Options& options);
 
-// Deployment owns file validation, commit and rollback (SetupCore.cpp).
-Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+// All three byte ranges remain immutable and owned by the caller throughout
+// this synchronous transaction, including validation, commit and rollback.
+Result ReplaceCodexConfig(const std::wstring& path, std::string_view expected,
+    std::string_view replacement, const std::wstring& backupId, std::optional<std::string_view> rebased,
     bool updateReceipt = false);
 // Only reuse storage within one scan. Never retain a Shell object, result or pointer into the buffer.
 class LinkReader {

@@ -1177,11 +1177,13 @@ extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t
     try {
         automation::UserLock owner;
         if (auto error=owner.Acquire(reinterpret_cast<const wchar_t*>(path),250)) return error;
-        std::vector<BYTE> base;
-        if (rebased) base.assign(rebased, rebased + rebasedLength);
+        const auto view = [](const uint8_t* data, size_t length) {
+            return std::string_view(length ? reinterpret_cast<const char*>(data) : "", length);
+        };
+        const auto base = rebased ? std::optional{view(rebased, rebasedLength)} : std::nullopt;
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
-            std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
-            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr, true);
+            view(before, beforeLength), view(after, afterLength),
+            reinterpret_cast<const wchar_t*>(backupId), base, true);
         *commit = DescribeCommit(result.commit).code;
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }

@@ -75,6 +75,32 @@ fn repair_document<'a>(home: &Path, current: &'a [u8], header: &[u8]) -> Result<
     if text.starts_with(MARK) && digest(body.as_bytes()) == managed_hash {
         return Ok(Cow::Borrowed(current));
     }
+    // Release the backup and both comparison documents before rendering and
+    // independently validating the complete result against the backup on disk.
+    let (doc, crlf) = repair_servers(home, original, body, managed_hash)?;
+    let rendered = render(&doc, body.as_bytes(), crlf)?;
+    drop(doc);
+    let newline = if crlf {
+        b"\r\n".as_slice()
+    } else {
+        b"\n".as_slice()
+    };
+    let prefix = &current[..current.len() - body_bytes(current).len()];
+    if prefix.len() + header.len() + newline.len() + rendered.len() > LIMIT {
+        return Err(INVALID);
+    }
+    let data = [prefix, header, newline, rendered.as_slice()].concat();
+    drop(rendered);
+    baseline(home, &data)?;
+    Ok(Cow::Owned(data))
+}
+
+fn repair_servers(
+    home: &Path,
+    original: Vec<u8>,
+    body: &str,
+    managed_hash: &str,
+) -> Result<(toml_edit::DocumentMut, bool)> {
     let saved = saved_body(home, &original, body.as_bytes(), managed_hash).or_else(|_| {
         for target in [
             Target::WithMeetings,
@@ -98,16 +124,7 @@ fn repair_document<'a>(home: &Path, current: &'a [u8], header: &[u8]) -> Result<
         .ok_or(CHANGED)?;
     let before = parse(&original)?;
     let old = before.get("mcp_servers");
-    let normal = body.replace("\r\n", "\n");
-    if normal.contains('\r') || (body.contains("\r\n") && normal.replace('\n', "\r\n") != body) {
-        return Err(CHANGED);
-    }
-    let mut doc = Document::parse(normal.as_str())
-        .map_err(|_| INVALID)?
-        .into_mut();
-    if doc.to_string().trim_end_matches('\n') != normal.trim_end_matches('\n') {
-        return Err(CHANGED);
-    }
+    let (mut doc, crlf) = editable_document(body)?;
     let has_meetings =
         managed.contains_key(MEETINGS) && old.and_then(|t| t.get(MEETINGS)).is_none();
     if has_meetings {
@@ -218,17 +235,5 @@ fn repair_document<'a>(home: &Path, current: &'a [u8], header: &[u8]) -> Result<
             }
         }
     }
-    let rendered = render(&doc, body.as_bytes())?;
-    let newline = if body.contains("\r\n") {
-        b"\r\n".as_slice()
-    } else {
-        b"\n".as_slice()
-    };
-    let prefix = &current[..current.len() - body_bytes(current).len()];
-    if prefix.len() + header.len() + newline.len() + rendered.len() > LIMIT {
-        return Err(INVALID);
-    }
-    let data = [prefix, header, newline, rendered.as_slice()].concat();
-    baseline(home, &data)?;
-    Ok(Cow::Owned(data))
+    Ok((doc, crlf))
 }

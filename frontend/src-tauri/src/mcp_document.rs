@@ -273,14 +273,10 @@ fn parse(bytes: &[u8]) -> Result<Document<&str>> {
     Document::parse(text).map_err(|_| INVALID)
 }
 
-fn render(doc: &toml_edit::DocumentMut, input: &[u8]) -> Result<Vec<u8>> {
+fn render(doc: &toml_edit::DocumentMut, input: &[u8], crlf: bool) -> Result<Vec<u8>> {
     let out = doc.to_string();
     Document::parse(&out).map_err(|_| INVALID)?;
-    let out = if input.windows(2).any(|w| w == b"\r\n") {
-        out.replace('\n', "\r\n")
-    } else {
-        out
-    };
+    let out = if crlf { out.replace('\n', "\r\n") } else { out };
     let bytes = if input.starts_with(b"\xef\xbb\xbf") {
         format!("\u{feff}{out}").into_bytes()
     } else {
@@ -440,7 +436,7 @@ fn merge(home: &Path, input: &[u8], managed: Option<&[u8]>, target: Target) -> R
     } else if install {
         servers.insert(MEETINGS, Item::Table(meetings(home)?));
     }
-    render(&doc, input)
+    render(&doc, input, crlf)
 }
 
 struct Baseline<'a> {
@@ -522,9 +518,49 @@ fn remove_local(old: &Item, saved: &Item, current: &mut Item) -> Result<()> {
     Ok(())
 }
 
+// Edits must preserve the current document. Reject mixed line endings before
+// parsing and keep the LF input borrowed.
+fn editable_document(text: &str) -> Result<(toml_edit::DocumentMut, bool)> {
+    let crlf = text.contains('\r');
+    let normal = if crlf {
+        let mut lf = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            if let Some(line) = line.strip_suffix('\n') {
+                lf.push_str(line.strip_suffix('\r').ok_or(CHANGED)?);
+                lf.push('\n');
+            } else {
+                lf.push_str(line);
+            }
+        }
+        if lf.contains('\r') {
+            return Err(CHANGED);
+        }
+        Cow::Owned(lf)
+    } else {
+        Cow::Borrowed(text)
+    };
+    let doc = Document::parse(normal.as_ref())
+        .map_err(|_| INVALID)?
+        .into_mut();
+    if doc.to_string().trim_end_matches('\n') != normal.trim_end_matches('\n') {
+        return Err(CHANGED);
+    }
+    Ok((doc, crlf))
+}
+
 // Start from the current file. The old backup is evidence of ownership, never
 // a replacement for unrelated settings written after the last launcher save.
 fn rebase(home: &Path, original: &[u8], body: &[u8], hash: &str) -> Result<Vec<u8>> {
+    let (doc, crlf) = rebase_servers(home, original, body, hash)?;
+    render(&doc, body, crlf)
+}
+
+fn rebase_servers(
+    home: &Path,
+    original: &[u8],
+    body: &[u8],
+    hash: &str,
+) -> Result<(toml_edit::DocumentMut, bool)> {
     let saved = saved_body(home, original, body, hash)?;
     let saved_doc = parse(&saved)?;
     let managed = saved_doc.get("mcp_servers").ok_or(CHANGED)?;
@@ -532,16 +568,7 @@ fn rebase(home: &Path, original: &[u8], body: &[u8], hash: &str) -> Result<Vec<u
     let old = before.get("mcp_servers");
     let meetings = managed.get(MEETINGS).is_some() && old.and_then(|t| t.get(MEETINGS)).is_none();
     let text = std::str::from_utf8(body_bytes(body)).map_err(|_| INVALID)?;
-    let normal = text.replace("\r\n", "\n");
-    if normal.contains('\r') || (text.contains("\r\n") && normal.replace('\n', "\r\n") != text) {
-        return Err(CHANGED);
-    }
-    let mut doc = Document::parse(normal.as_str())
-        .map_err(|_| INVALID)?
-        .into_mut();
-    if doc.to_string().trim_end_matches('\n') != normal.trim_end_matches('\n') {
-        return Err(CHANGED);
-    }
+    let (mut doc, crlf) = editable_document(text)?;
     if let Some(servers) = doc.get_mut("mcp_servers") {
         let servers = servers.as_table_like_mut().ok_or(CHANGED)?;
         if let Some(previous) = old.and_then(Item::as_table_like) {
@@ -560,7 +587,7 @@ fn rebase(home: &Path, original: &[u8], body: &[u8], hash: &str) -> Result<Vec<u
             }
         }
     }
-    render(&doc, body)
+    Ok((doc, crlf))
 }
 
 fn baseline<'a>(home: &Path, current: &'a [u8]) -> Result<Baseline<'a>> {

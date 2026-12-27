@@ -980,15 +980,15 @@ static int IntegrationTests(PCWSTR rootArg, PCWSTR launcherArg, PCWSTR setupArg)
         REQUIRE(WriteAtomic(file,enabled,false) && WriteAtomic(owner,{marker.begin(),marker.end()},false));
         automation::Handle lockOwner(CreateFileW(owner.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
         REQUIRE(lockOwner);
-        const auto refused=ReplaceCodexConfig(file,enabled,plain,L"",nullptr,true);
+        const auto refused=ReplaceCodexConfig(file,Bytes(enabled),Bytes(plain),L"",std::nullopt,true);
         REQUIRE(!refused && refused.commit==CommitState::RolledBack);
         REQUIRE(automation::ReadBytes(file)==managed && automation::ReadBytes(owner)==marker);
         lockOwner.Reset();
-        REQUIRE(ReplaceCodexConfig(file,enabled,plain,L"",nullptr,true));
+        REQUIRE(ReplaceCodexConfig(file,Bytes(enabled),Bytes(plain),L"",std::nullopt,true));
         REQUIRE(automation::ReadBytes(owner)=="launcher-disabled");
         const std::wstring key(32,L'0');
         REQUIRE(WriteAtomic(file+L".launcher-"+key+L".bak",plain,false));
-        const auto conflict=ReplaceCodexConfig(file,plain,enabled,key,nullptr,true);
+        const auto conflict=ReplaceCodexConfig(file,Bytes(plain),Bytes(enabled),key,std::nullopt,true);
         REQUIRE(!conflict && conflict.commit==CommitState::RolledBack);
         REQUIRE(automation::ReadBytes(owner)=="launcher-disabled" && automation::ReadBytes(file)==Bytes(plain));
         puts("PASS locked receipt and failed backup restore both the MCP document and its authorization");

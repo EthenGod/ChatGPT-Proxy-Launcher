@@ -73,6 +73,55 @@ static void Put(const std::wstring& path, const std::string& bytes) {
     if (!file) throw automation::IoError(GetLastError());
     automation::WriteBytes(file.value, bytes);
 }
+// Same ownership and lifetime as Rust commit_mcp. The native transaction
+// must compare the entire expected document and borrow all three buffers.
+static int CheckCommitBuffers(const std::wstring& root) {
+    constexpr size_t limit = 1024 * 1024;
+    const auto path = setup::Join(root, L"config.toml");
+    const std::wstring id(32, L'1');
+    auto bytes = [](const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); };
+    auto wide = [](const std::wstring& s) { return reinterpret_cast<const uint16_t*>(s.c_str()); };
+    std::string before(limit, 'b'), after(limit, 'a'), base(limit, 'c');
+    after[1024] = '\0';
+    Put(path, before);
+    uint32_t commit = 0;
+    const auto apply = [&] {
+        return setup_bridge_commit_mcp(wide(path), wide(id), bytes(before), before.size(), bytes(after),
+                                       after.size(), bytes(base), base.size(), &commit);
+    };
+    before.back() = 'x';
+    REQUIRE(apply() == ERROR_RETRY && commit == 0);
+    before.back() = 'b';
+    REQUIRE(automation::ReadBytes(path, limit) == before);
+    size_t allocated = 0;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        memory_fault::Scope count;
+        REQUIRE(apply() == ERROR_SUCCESS && commit == 1);
+        allocated = memory_fault::bytes;
+    }
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    REQUIRE(automation::ReadBytes(path, limit) == after);
+    REQUIRE(automation::ReadBytes(path + L".launcher-" + id + L".bak", limit) == base);
+    printf("MCP commit 3x1MiB: allocated=%zu time_us=%lld\n", allocated, static_cast<long long>(us));
+    REQUIRE(allocated < limit);
+    base.push_back('x');
+    REQUIRE(apply() == ERROR_INVALID_PARAMETER);
+    const std::string empty;
+    const std::wstring noBackup;
+    REQUIRE(!setup_bridge_commit_mcp(wide(path), wide(noBackup), bytes(after), after.size(),
+        bytes(empty), 0, nullptr, 0, &commit) && commit == 1);
+    REQUIRE(automation::ReadBytes(path).empty());
+    // Rust's Some(&[]) is a request for an empty backup, unlike None.
+    const std::wstring emptyId(32, L'2');
+    const std::string changed = "# restored\r\n";
+    REQUIRE(!setup_bridge_commit_mcp(wide(path), wide(emptyId), bytes(empty), 0, bytes(changed),
+        changed.size(), bytes(empty), 0, &commit) && commit == 1);
+    REQUIRE(automation::ReadBytes(path) == changed);
+    REQUIRE(automation::ReadBytes(path + L".launcher-" + emptyId + L".bak").empty());
+    return 0;
+}
 #include "official-index-tests.h"
 #include "github-program-tests.h"
 static void PutTestIcon(const std::wstring& path) {
@@ -328,6 +377,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!wcscmp(argv[1], L"--check-redirected-import")) return CheckRedirectedImport(argv[2]);
         const auto root = setup::Join(argv[1], L"bridge-actions-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
+        if (!measurePrograms && !measureUpdates) REQUIRE(!CheckCommitBuffers(root));
         auto paths = BridgeTestPaths(root);
         const auto pathJson = BridgeTestPathJson(paths);
         setup::Options options; options.directory = paths.defaultDirectory; options.proxy = true; options.port = L"7890";

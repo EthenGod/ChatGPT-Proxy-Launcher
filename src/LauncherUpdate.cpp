@@ -43,7 +43,8 @@ bool RepairTools(const setup::Paths& paths) {
     std::vector<BYTE> output;
     if (!repair::Plan(home,input,header,output)) return false;
     if (output.empty()) return true;
-    return static_cast<bool>(setup::ReplaceCodexConfig(path,{input.begin(),input.end()},output,L"",nullptr));
+    const std::string_view bytes(reinterpret_cast<const char*>(output.data()),output.size());
+    return static_cast<bool>(setup::ReplaceCodexConfig(path,input,bytes,L"",std::nullopt));
 #else
     (void)paths;
     return true;

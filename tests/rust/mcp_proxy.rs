@@ -317,6 +317,57 @@ fn native_write_conflict_preserves_newer_bytes_and_reports_win32_status() {
 }
 
 #[test]
+fn automatic_repair_preserves_saved_bytes_and_rechecks_the_backup() {
+    for (prefix, newline) in [("", "\n"), ("\u{feff}", "\r\n")] {
+        let text =
+            format!("{prefix}# 保留{newline}[mcp_servers.demo]{newline}command = 'demo'{newline}");
+        let original = text.as_bytes();
+        let home = fixture(original);
+        let saved = plan(&home, original, Target::Local).unwrap();
+        let backup = home.join(format!("config.toml.launcher-{}.bak", saved.backup_id));
+        fs::write(&backup, original).unwrap();
+        let (first, body) = std::str::from_utf8(body_bytes(&saved.data))
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        let header = first.trim_end_matches('\r').as_bytes();
+        let hash = digest(body.as_bytes());
+        assert_eq!(
+            rebase(&home, original, body.as_bytes(), &hash).unwrap(),
+            body_bytes(original)
+        );
+        let repaired = repair_document(&home, original, header).unwrap();
+        assert_eq!(repaired.as_ref(), saved.data);
+        let again = repair_document(&home, &repaired, header).unwrap();
+        assert!(matches!(again, Cow::Borrowed(_)));
+        assert_eq!(again.as_ptr(), repaired.as_ptr());
+        for (bad, error) in [
+            (b"# mixed\r\n# line\n".as_slice(), CHANGED),
+            (b"# lone\r", CHANGED),
+            (b"# repeated\r\r\n", CHANGED),
+            (b"# invalid \xff", INVALID),
+        ] {
+            let invalid = [bad, body_bytes(original)].concat();
+            assert_eq!(repair_document(&home, &invalid, header), Err(error));
+            assert_eq!(rebase(&home, original, &invalid, &hash), Err(error));
+        }
+        // Nothing is missing, but the final ownership check must reject this edit.
+        let edited = std::str::from_utf8(&saved.data)
+            .unwrap()
+            .replace("HTTP_PROXY", "http_proxy");
+        assert_eq!(
+            repair_document(&home, edited.as_bytes(), header),
+            Err(CHANGED)
+        );
+        fs::write(&backup, b"# changed").unwrap();
+        for input in [original, repaired.as_ref()] {
+            assert_eq!(repair_document(&home, input, header), Err(CHANGED));
+        }
+        assert_eq!(read(&home.join("config.toml")).unwrap(), original);
+    }
+}
+
+#[test]
 fn automatic_repair_preserves_desktop_edits_and_checks_service_identity() {
     let home = fixture(LOCAL);
     set(&home, true, false);
