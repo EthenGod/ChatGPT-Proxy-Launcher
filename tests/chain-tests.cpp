@@ -632,6 +632,20 @@ int wmain(int argc, wchar_t** argv) {
         }
         REQUIRE(failedReports > 0 && completedReports > 0);
         REQUIRE(chain::Run(emptyOptions, L"ChatGPT.exe", Legacy).At(L"exitCode").Integer(0, 255) == 0);
+        for (bool full : {false, true}) {
+            const std::vector<chain::Record> none;
+            auto items = Json::Array();
+            chain::LegacyObserver observer(items, none, full);
+            observer.Report(L"C:\\Tools\\budget.exe", ERROR_TIMEOUT);
+            observer.BudgetExhausted();
+            REQUIRE(items.array.size() == 2);
+            const auto& failed = items.array.front();
+            REQUIRE(failed.At(L"id").String() == L"legacy:budget.exe" && failed.At(L"status").String() == L"failed");
+            REQUIRE(failed.At(L"code").String() == L"start-failed" && failed.At(L"attempts").Integer(0, 1) == 1);
+            const auto& skipped = items.array.back();
+            REQUIRE(skipped.At(L"id").String() == L"legacy:budget" && skipped.At(L"status").String() == L"skipped-budget");
+            REQUIRE(skipped.At(L"code").String() == L"budget-exhausted" && skipped.At(L"attempts").Integer(0, 1) == 0);
+        }
         {
             REQUIRE(!TargetIndexTests());
             // Nested dispatches never share a report or a borrowed target. Failure

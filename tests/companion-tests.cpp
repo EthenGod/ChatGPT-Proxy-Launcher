@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "../src/AutomationIO.h"
+
+// Simulate a slow environment snapshot without sleeping or depending on enumeration order.
+static thread_local ULONGLONG dispatchClock = 0, environmentReadyAt = 0;
+static ULONGLONG WINAPI TestDispatchClock() { return dispatchClock ? dispatchClock : GetTickCount64(); }
+static LPWCH WINAPI TestDispatchEnvironment() {
+    if (environmentReadyAt) dispatchClock = environmentReadyAt;
+    return GetEnvironmentStringsW();
+}
+#define GetTickCount64 TestDispatchClock
+#define GetEnvironmentStringsW TestDispatchEnvironment
 #include "../src/StartupApps.cpp"
+#undef GetEnvironmentStringsW
+#undef GetTickCount64
 #include "../src/ChatGPTProxyLauncher.cpp"
 #include "../src/SetupCore.h"
 #include <chrono>
@@ -217,6 +230,52 @@ static int IsolatedEnvironment(const std::wstring& root) {
     return 0;
 }
 
+struct BudgetObserver final : companions::Observer {
+    unsigned allowed = 0, exhausted = 0;
+    std::vector<DWORD> errors;
+    bool Allow(std::wstring_view) override { ++allowed; return true; }
+    void Report(PCWSTR, DWORD error) override { errors.push_back(error); }
+    void BudgetExhausted() override { ++exhausted; }
+};
+static unsigned budgetStarts = 0;
+static DWORD BudgetStart(PCWSTR, PCWSTR, PCWSTR, int, PWSTR) {
+    return ++budgetStarts == 1 ? ERROR_TIMEOUT : ERROR_SUCCESS;
+}
+static int DispatchBudget(const std::wstring& root) {
+    constexpr ULONGLONG deadline = 100;
+    environmentReadyAt = deadline;
+    for (PCWSTR ext : {L"exe", L"cmd", L"ps1"}) {
+        const auto folder = setup::Join(root, std::wstring(L"deadline-") + ext);
+        REQUIRE(CreateDirectoryW(folder.c_str(), nullptr));
+        REQUIRE(Touch(setup::Join(folder, std::wstring(L"last.") + ext).c_str()));
+        dispatchClock = deadline - 1;
+        BudgetObserver last;
+        companions::RunFolder(folder, L"ChatGPT.exe", BudgetStart, &last, deadline);
+        REQUIRE(dispatchClock == deadline && last.allowed == 1 && last.exhausted == 1);
+        REQUIRE(last.errors.empty() && !budgetStarts);
+    }
+    const auto folder = setup::Join(root, L"deadline-exe");
+    REQUIRE(Touch(setup::Join(folder, L"another.exe").c_str()));
+    dispatchClock = deadline - 1;
+    companions::RunFolder(folder, L"ChatGPT.exe", BudgetStart, nullptr, deadline);
+    REQUIRE(!budgetStarts);
+    dispatchClock = deadline - 1;
+    BudgetObserver first;
+    companions::RunFolder(folder, L"ChatGPT.exe", BudgetStart, &first, deadline);
+    REQUIRE(first.allowed == 1 && first.exhausted == 1 && first.errors.empty() && !budgetStarts);
+
+    // A Win32 timeout from an attempted launch must not cancel the next entry.
+    environmentReadyAt = 0;
+    dispatchClock = deadline - 1;
+    BudgetObserver running;
+    companions::RunFolder(folder, L"ChatGPT.exe", BudgetStart, &running, deadline);
+    dispatchClock = 0;
+    REQUIRE(running.allowed == 2 && !running.exhausted && budgetStarts == 2);
+    REQUIRE(running.errors.size() == 2 && running.errors[0] == ERROR_TIMEOUT && !running.errors[1]);
+    puts("PASS ordinary launch deadline after preparation, final entry, no observer and per-entry timeout");
+    return 0;
+}
+
 static int Suite(PCWSTR work, PCWSTR self, bool liveWsh) {
     const auto root = setup::Join(work, L"companion-test-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(GetCurrentProcessId()));
     REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
@@ -276,6 +335,7 @@ static int Suite(PCWSTR work, PCWSTR self, bool liveWsh) {
     REQUIRE(Exists(setup::Join(folder, L"direct.ok")) && Exists(setup::Join(working, L"link.ok")));
     printf("PASS companion EXE and shortcut launched isolated children; args, cwd, collision, filtering and recursion guard. Missing/empty folder checks: %.1f/%.1f us mean (500 calls; excludes known-folder lookup and process startup).\n", missingUs, emptyUs);
     REQUIRE(IsolatedEnvironment(root) == 0);
+    REQUIRE(DispatchBudget(root) == 0);
     int result = Scripts(root, self);
     return result ? result : MoreFormats(root, self, liveWsh);
 }

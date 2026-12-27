@@ -91,6 +91,7 @@ using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int sh
 struct Observer {
     virtual bool Allow(std::wstring_view target) = 0;
     virtual void Report(PCWSTR entry, DWORD error) = 0;
+    virtual void BudgetExhausted() = 0;
 protected:
     ~Observer() = default;
 };

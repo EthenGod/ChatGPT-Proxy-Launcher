@@ -317,11 +317,10 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
 }
 Json LegacyItem(PCWSTR file, DWORD error) {
     PCWSTR leaf = wcsrchr(file, L'\\'); leaf = leaf ? leaf + 1 : file;
-    const auto status=error==ERROR_TIMEOUT ? L"skipped-budget" : error ? L"failed" : L"started-unverified";
+    const auto status=error ? L"failed" : L"started-unverified";
     PCWSTR code=L"";
     switch (error) {
     case ERROR_SUCCESS: break;
-    case ERROR_TIMEOUT: code=L"budget-exhausted"; break;
     case ERROR_ALREADY_EXISTS: code=L"legacy-entry-conflict"; break;
     case ERROR_BAD_FORMAT: code=L"shortcut-invalid"; break;
     case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: code=L"entry-missing"; break;
@@ -334,7 +333,7 @@ Json LegacyItem(PCWSTR file, DWORD error) {
     std::wstring id = L"legacy:";
     id += leaf;
     return Item(std::move(id),status,code,
-        error==ERROR_ALREADY_EXISTS || error==ERROR_BAD_FORMAT || error==ERROR_TIMEOUT || error==ERROR_READ_FAULT ? 0 : 1);
+        error==ERROR_ALREADY_EXISTS || error==ERROR_BAD_FORMAT || error==ERROR_READ_FAULT ? 0 : 1);
 }
 
 // One observer belongs to one synchronous dispatch. It borrows the validated
@@ -353,6 +352,9 @@ public:
     bool Allow(std::wstring_view target) override { return !active.Contains(target); }
     void Report(PCWSTR file, DWORD error) override {
         if (full || error) items.array.push_back(LegacyItem(file, error));
+    }
+    void BudgetExhausted() override {
+        items.array.push_back(Item(L"legacy:budget", L"skipped-budget", L"budget-exhausted"));
     }
 };
 bool Succeeded(const Json& item) { return rules::ItemSucceeded(item.At(L"status").String()); }

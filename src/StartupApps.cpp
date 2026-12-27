@@ -6,6 +6,7 @@
 #include "AutomationContract.h"
 #include <shlobj.h>
 #include <wrl/client.h>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -65,12 +66,18 @@ struct Dispatch {
         return item.path;
     }
 };
-DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start,
-    Dispatch& state) {
+std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start,
+    Dispatch& state, ULONGLONG deadline) {
+    // Shortcut resolution, host lookup and environment setup can consume the remaining budget.
+    // A timeout returned by Start itself is still a per-entry error.
+    const auto launch = [&](PCWSTR image, PCWSTR arguments, PWSTR environment) -> std::optional<DWORD> {
+        if (GetTickCount64() >= deadline) return std::nullopt;
+        return start(image, arguments, cwd, show, environment);
+    };
     // Shell callbacks may reenter. Set the guard only in child environments.
     auto& common = state.common;
     if (kind != Kind::Batch && common.empty()) common = native::Environment({{Guard, L"1"}});
-    if (kind == Kind::Exe) return start(target, args, cwd, show, common.data());
+    if (kind == Kind::Exe) return launch(target, args, common.data());
     const auto& host = state.Get(kind);
     if (host.empty()) return ERROR_MOD_NOT_FOUND;
     if (!cwd) {
@@ -81,7 +88,7 @@ DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, S
     }
     if (kind == Kind::Batch) {
         // Keep the command fixed. Never append a shortcut's argument tail to cmd /c.
-        return start(host.c_str(), BatchCommand, cwd, show, state.batch.For(target).data());
+        return launch(host.c_str(), BatchCommand, state.batch.For(target).data());
     }
     PCWSTR prefix = kind == Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
         kind == Kind::Jar ? L"-jar " : kind == Kind::Wsh ? L"//Nologo " : L"";
@@ -89,7 +96,7 @@ DWORD StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, S
     tail = prefix;
     tail += L'"'; tail += target; tail += L'"';
     if (*args) { tail += L' '; tail += args; }
-    return start(host.c_str(), tail.c_str(), cwd, show, common.data());
+    return launch(host.c_str(), tail.c_str(), common.data());
 }
 }
 void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* observer, ULONGLONG deadline) {
@@ -115,8 +122,9 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
     Dispatch state;
     // Allocate shortcut buffers once, and only when there is a shortcut to read.
     std::vector<wchar_t> buffers;
+    const auto exhausted = [&] { if (observer) observer->BudgetExhausted(); };
     do {
-        if (GetTickCount64() >= deadline) { if (observer) observer->Report(L"budget", ERROR_TIMEOUT); return; }
+        if (GetTickCount64() >= deadline) return exhausted();
         if (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         auto kind = FileKind(file.cFileName);
         if (kind == Kind::Unknown) continue;
@@ -155,11 +163,12 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
                 continue;
             }
         }
-        DWORD error;
+        std::optional<DWORD> error;
         if (!fromShortcut && kind != Kind::Exe) directory = folder.c_str();
-        try { error = StartTarget(kind, exe, args, directory, show, start, state); }
+        try { error = StartTarget(kind, exe, args, directory, show, start, state, deadline); }
         catch (const automation::IoError& ex) { error = ex.code; }
-        if (observer) observer->Report(path.c_str(), error); // A broken entry does not block the next one.
+        if (!error) return exhausted();
+        if (observer) observer->Report(path.c_str(), *error); // A broken entry does not block the next one.
     } while (FindNextFileW(search.h, &file));
     if (GetLastError()!=ERROR_NO_MORE_FILES) unreadable();
 }
