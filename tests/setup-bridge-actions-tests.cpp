@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <cstdio>
 #include <chrono>
+#include <algorithm>
+#include <array>
 
 static int syntheticCommit = -1;
 static bool failAfterCommit = false;
@@ -219,7 +221,25 @@ int wmain(int argc, wchar_t** argv) {
         if (argc == 3 && !wcscmp(argv[1], L"--signed-fixture")) return CheckIndexInterop(argv[2]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-alias")) return CheckRootPair(argv[2], argv[3], true, argv[4]);
         if (argc == 5 && !wcscmp(argv[1], L"--check-root-siblings")) return CheckRootPair(argv[2], argv[3], false, argv[4]);
-        if (argc != 3) return 2;
+        const bool measureUpdates = argc == 4 && !wcscmp(argv[3], L"--benchmark-updates");
+        if (argc != 3 && !measureUpdates) return 2;
+        const auto measure = [measureUpdates](const char* label, auto&& action) {
+            if (!measureUpdates) return true;
+            constexpr int runs = 12;
+            std::array<long long, runs> times{};
+            size_t calls = 0, bytes = 0;
+            for (auto& time : times) {
+                const auto start = std::chrono::steady_clock::now();
+                memory_fault::Scope scope;
+                if (!action()) return false;
+                time = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+                calls += memory_fault::calls;
+                bytes += memory_fault::bytes;
+            }
+            std::sort(times.begin(), times.end());
+            printf("UPDATE %s median_us=%lld allocations=%zu bytes=%zu\n", label, times[runs/2], calls/runs, bytes/runs);
+            return true;
+        };
         const bool benchmark = !wcscmp(argv[1], L"--benchmark-verification");
         if (benchmark || !wcscmp(argv[1], L"--verify-package")) {
             const auto& catalog = setup::programs::EmbeddedCatalog();
@@ -306,6 +326,7 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)==0 && commit==1);
             REQUIRE(reply.At(L"version").String()==L"" APP_RELEASE_VERSION);
             REQUIRE(!reply.At(L"pendingUpdate").Bool() && !reply.At(L"checkerFailed").Bool());
+            REQUIRE(measure("local", [&] { return call(SETUP_LOCAL_UPDATE,local)==0 && commit==1; }));
             local[L"directory"]=Json(setup::Join(paths.defaultDirectory,L"Draft"));
             REQUIRE(call(SETUP_LOCAL_UPDATE,local)!=0 && !commit);
             REQUIRE(automation::ReadBytes(paths.settingsLink)==link && automation::ReadBytes(paths.codexEnvFile)==env);
@@ -649,11 +670,26 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(checker.priority==chain::Priority::Low && checker.config.At(L"hours").String()==L"24" &&
                 checker.config.At(L"channel").String()==L"important");
             REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && automation::ReadBytes(checkReg)==first);
+            REQUIRE(measure("checker", [&] { return setup::ProvisionUpdate(paths,nullptr,true); }));
+            {
+                // A matching recorded digest is not sufficient. Even the very last byte must match.
+                const auto file=updates::Image(paths.defaultDirectory);
+                const auto original=automation::ReadBytes(file,8*1024*1024);
+                REQUIRE(!original.empty());
+                auto changed=original;
+                changed.back()^=1;
+                Put(file,changed);
+                REQUIRE(!setup::ProvisionUpdate(paths,nullptr,true) && setup::PendingUpdate(paths));
+                REQUIRE(automation::ReadBytes(file,8*1024*1024)==changed && automation::ReadBytes(checkReg)==first);
+                Put(file,original);
+                REQUIRE(setup::ProvisionUpdate(paths,nullptr,true) && !setup::PendingUpdate(paths));
+            }
             {
                 auto request=Json::Object();
                 request[L"id"]=Json(updates::CheckerId);
                 request[L"revision"]=Json(setup::programs::RegistrationRevision(automation::ParseJson(first)));
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && !commit && !reply.Has(L"checkedAt") && !reply.Has(L"failedChecks"));
+                REQUIRE(measure("settings", [&] { return call(SETUP_PROGRAM_SETTINGS,request)==0 && !commit; }));
                 request[L"manifest"]=reply.At(L"manifest");
                 request[L"values"]=reply.At(L"values");
                 const auto defaults=request.At(L"values");

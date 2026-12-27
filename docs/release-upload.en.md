@@ -2,23 +2,19 @@
 
 > This document may include machine-translated content. If anything differs, refer to the [Chinese original](release-upload.md).
 
-[![Quick start: step-by-step guide](https://img.shields.io/badge/First_time-Quick_start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.1/README.en.md#quick-start) [![Download the Windows x64 configurator](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.1/ChatGPTLauncherSetup.exe)
+[![Quick start: step-by-step guide](https://img.shields.io/badge/First_time-Quick_start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.2/README.en.md#quick-start) [![Download the Windows x64 configurator](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.2/ChatGPTLauncherSetup.exe)
 
-**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.1/README.en.md#quick-start).** The one-line PowerShell command downloads and opens the latest stable configurator by default. The guide also covers manual downloads and first-time setup.
+**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.2/README.en.md#quick-start).** The one-line PowerShell command downloads and opens the latest stable configurator by default. The guide also covers manual downloads and first-time setup.
 
-**Upgrading from an earlier version?** Open the new configurator and choose **Save changes** to update the launcher and install its notification helper. [Download the v1.5.1 configurator](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.1/ChatGPTLauncherSetup.exe)
+**Upgrading from an earlier version?** [Download Setup v1.5.2](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.2/ChatGPTLauncherSetup.exe). Open it, check the version after the arrow and choose **Update now**. Your unsaved settings stay in the form.
 
-If **Apply to Codex environment variables** is on, save your work in ChatGPT and Codex first. The configurator will try to quit ChatGPT when you save the settings.
-
-## 📌 Important update
-
-**Upgrade to v1.5.1 before the next release.** Automatic checks in v1.5.0 depend on a file that will no longer ship with future releases. If you miss the notification, download the latest configurator from [GitHub Releases](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/latest).
+Version 1.5.0 may miss this update. Use the download button above to upgrade manually.
 
 ## ✨ What changed
 
-- The configurator and launcher can check future releases without downloading a separate update manifest.
-- Checking a specific branch is faster. If the release tag resolves to a different commit from the one checked on the branch, the configurator skips that recommendation.
-- The configurator discards outdated verification results if a companion file is replaced or the verification cache is cleared during a network check.
+- **Setup updates** at the top checks for a new version of Setup. **Update now** appears only when your installed launcher is older.
+- Fixed a menu that opened behind the companion details dialog. You can now change and save which updates trigger a reminder and how often to check.
+- Repeat checks for the same version make fewer requests. Verifying the installed update checker also uses less memory.
 
 ## ⚠️ Using ChatRoute
 

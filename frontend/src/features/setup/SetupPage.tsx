@@ -1,5 +1,5 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Collapsible } from '@base-ui/react/collapsible'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
@@ -128,7 +128,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const defaultDirectory = snapshot?.defaultDirectory ?? ''
   const samplePrograms = service.picker?.programs ?? []
   const resolved = resolveLanguage(language, service.native ? snapshot?.preferences.resolvedLanguage : undefined)
-  const t = translator(resolved)
+  const t = useMemo(() => translator(resolved), [resolved])
   const mcp = mcpDraft ?? snapshot?.mcp
   const local = !!options?.proxy && !!mcp?.local
   const meetings = !!options?.proxy && options.protocol === 'http' && !!mcp?.meetings
@@ -410,7 +410,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     } catch (cause) { if (alive.current && revision === detectRevision.current && !activeOperation.current) reportFailure('ui.detect.failed', cause) }
     finally { if (alive.current && revision === detectRevision.current) setDetectionPhase(found ? 'found' : 'idle') }
   }
-  async function retryUpdate() {
+  const retryUpdate = useCallback(async () => {
     if (!service.retryUpdate || locked || !snapshot?.pendingUpdate || !beginOperation('retry')) return
     try {
       await service.retryUpdate()
@@ -423,8 +423,8 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       notify('ui.update.added')
     } catch (cause) { if (alive.current) reportFailure('ui.update.pending', cause) }
     finally { finishOperation() }
-  }
-  async function updateInstalled() {
+  }, [service, locked, snapshot])
+  const updateInstalled = useCallback(async () => {
     if (!service.updateInstalled || locked || !snapshot || !canUpdateInstalled(snapshot) || !beginOperation('install')) return
     try {
       const updated = await service.updateInstalled(snapshot.options.directory, snapshot.deployedVersion)
@@ -437,7 +437,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     } catch (cause) {
       if (alive.current) reportFailure(nativeIssue(cause).nativeError === 1237 ? 'ui.update.changed' : 'ui.update.localfailed', cause)
     } finally { finishOperation() }
-  }
+  }, [service, locked, snapshot])
   async function save(confirmed = false) {
     if (!options || !snapshot || !validation?.valid || locked || (snapshot.deployed && !dirty && result?.commit === 'saved')) return
     if (snapshot.versionOrder === 1 && !confirmed) { openDialog('downgrade'); return }
@@ -564,7 +564,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         : options && snapshot && <>
           <SetupUpdates service={service} snapshot={snapshot} t={t} locked={locked}
             operation={operation === 'install' || operation === 'retry' ? operation : null}
-            retry={() => void retryUpdate()} install={() => void updateInstalled()} />
+            retry={retryUpdate} install={updateInstalled} />
           {snapshot.notice && <p ref={observeTextReflow} className="secondary small" role="status">{snapshot.notice}</p>}
           <section className="settings-section" aria-labelledby="startup-title"><h2 ref={observeTextReflow} id="startup-title">{t('setup.section.startup')}</h2><div className="settings-card">
             <Toggle label={t('ui.startup')} checked={options.startup} disabled={locked} onChange={value => update('startup', value)} help={helpButton('setup.hint.startup')} />

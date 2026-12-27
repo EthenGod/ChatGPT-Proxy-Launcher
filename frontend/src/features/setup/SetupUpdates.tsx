@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Collapsible } from '@base-ui/react/collapsible'
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, CircleAlert, CircleCheck, Copy, Download, LoaderCircle, RefreshCw } from 'lucide-react'
 import { Button, ChoiceMenu } from '../../components/controls'
@@ -17,7 +17,7 @@ export function canUpdateInstalled(state: SetupSnapshot) {
     ? state.versionOrder === -1 && !!state.deployedVersion : !state.deployedVersion)
 }
 
-export function SetupUpdates({ service, snapshot, t, locked, operation, install, retry }: Props) {
+export const SetupUpdates = memo(function SetupUpdates({ service, snapshot, t, locked, operation, install, retry }: Props) {
   const [expanded, setExpanded] = useState<boolean>()
   const [result, setResult] = useState<UpdateInfo>()
   const [preview, setPreview] = useState(false)
@@ -126,4 +126,4 @@ export function SetupUpdates({ service, snapshot, t, locked, operation, install,
     </div>}
     {snapshot.repairFailed && <p className="program-advice">{t('ui.update.repairfailed')}</p>}
   </Collapsible.Root>
-}
+})

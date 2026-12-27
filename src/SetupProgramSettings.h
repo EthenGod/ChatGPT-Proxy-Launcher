@@ -159,9 +159,8 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
     if (!manifest.Has(L"settings")) return result;
     const auto signature=Sha256(bytes);
     if (signature.empty()) throw IoError(ERROR_INVALID_DATA);
-    const auto& fields=manifest.At(L"settings");
+    auto& fields=manifest[L"settings"];
     if (!request.Has(L"values")) {
-        result[L"fields"]=fields;
         // The last startup check is independent of the setup app's update channel.
         if (!isolated && id==updates::CheckerId && automation::SamePath(path,Join(updates::Directory(paths.defaultDirectory),L"companion.json"))) {
             result[L"failedChecks"]=Json::Number(updates::ReadTime(L"Failures"));
@@ -171,6 +170,7 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
         result[L"manifest"]=Json(signature);
         auto& values=result[L"values"]=Json::Object();
         for (const auto& f : fields.array) values[f.At(L"key").String().c_str()]=Value(f,overrides);
+        result[L"fields"]=std::move(fields);
         return result;
     }
     if (request.At(L"manifest").String()!=signature) throw IoError(ERROR_RETRY);

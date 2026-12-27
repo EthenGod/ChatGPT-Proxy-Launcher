@@ -2,23 +2,19 @@
 
 > 機械翻訳を含む場合があります。内容が異なる場合は[中国語原版](release-upload.md)を参照してください。
 
-[![クイックスタート：初めての方へ](https://img.shields.io/badge/%E5%88%9D%E3%82%81%E3%81%A6%E3%81%AE%E6%96%B9-%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.1/README.ja.md#%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88) [![Windows x64 設定ツールをダウンロード](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.1/ChatGPTLauncherSetup.exe)
+[![クイックスタート：初めての方へ](https://img.shields.io/badge/%E5%88%9D%E3%82%81%E3%81%A6%E3%81%AE%E6%96%B9-%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.2/README.ja.md#%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88) [![Windows x64 設定ツールをダウンロード](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.2/ChatGPTLauncherSetup.exe)
 
-**初めての方は[クイックスタート](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.1/README.ja.md#%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88)をご覧ください。** PowerShell の 1 行コマンドは、既定で最新の正式版をダウンロードして設定ツールを開きます。ガイドには手動ダウンロードと初回設定の手順もあります。
+**初めての方は[クイックスタート](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.2/README.ja.md#%E3%82%AF%E3%82%A4%E3%83%83%E3%82%AF%E3%82%B9%E3%82%BF%E3%83%BC%E3%83%88)をご覧ください。** PowerShell の 1 行コマンドは、既定で最新の正式版をダウンロードして設定ツールを開きます。ガイドには手動ダウンロードと初回設定の手順もあります。
 
-**旧版から更新する場合**は、新しい設定ツールを開き、**変更を保存** を押してください。[v1.5.1 の設定ツールをダウンロード](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.1/ChatGPTLauncherSetup.exe)
+**旧版から更新する場合**は、[v1.5.2 の設定ツールをダウンロード](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.2/ChatGPTLauncherSetup.exe)して開きます。矢印の右側のバージョンを確認して、**今すぐ更新** を押してください。未保存の入力内容はそのまま残ります。
 
-**Codex の環境変数に適用** をオンにしている方は、先に ChatGPT と Codex での作業を保存してください。設定を保存すると、設定ツールが ChatGPT の終了を試みます。
-
-## 📌 重要な更新
-
-**次のバージョンが公開される前に v1.5.1 に更新してください。** v1.5.0 の自動更新チェックに必要なファイルは、次のバージョンから添付されません。通知を見逃した場合は、[GitHub のリリースページ](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/latest) から最新の設定ツールをダウンロードできます。
+v1.5.0 では今回の更新が通知されない場合があります。上のダウンロードボタンから手動で更新してください。
 
 ## ✨ 変更点
 
-- 設定ツールとランチャーは、更新情報ファイルを別途ダウンロードせずに次回以降のバージョンを確認できます。
-- ブランチを指定したときの更新チェックが速くなりました。リリースタグが示すコミットとブランチ上で確認したコミットが異なる場合、そのバージョンは案内しません。
-- 通信中に追加プログラムのファイルが差し替えられた場合や検証キャッシュが消去された場合は、古い検証結果を破棄します。
+- 画面上部の **設定ツールの更新** で設定ツールの最新版を確認できます。**今すぐ更新** はインストール済みのランチャーが古い場合にだけ表示されます。
+- 追加プログラムの詳細画面でメニューが隠れる問題を修正しました。通知する更新の種類と確認間隔を変更して保存できます。
+- 同じバージョンを再確認する際の通信回数を減らしました。インストール済みの更新確認プログラムを照合する際のメモリ使用量も削減しました。
 
 ## ⚠️ ChatRoute を使う場合
 
