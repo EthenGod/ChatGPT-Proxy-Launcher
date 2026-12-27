@@ -4,7 +4,7 @@
 #include "../extensions/chatroute/Session.h"
 namespace route {
 bool LibraryAvailable() { return true; }
-int Serve(Session& session,HANDLE owner,USHORT,const Signals& signals) {
+int Serve(Session& session,HANDLE owner,USHORT,Signals& signals) {
     if (GetEnvironmentVariableW(L"CGL_CONTEXT_FILE",nullptr,0)) return 15;
     auto mode=Env(L"ROUTE_TEST_MODE");
     if (mode==L"driver") { Set(session,DriverFailed); return 10; }
@@ -19,7 +19,7 @@ int Serve(Session& session,HANDLE owner,USHORT,const Signals& signals) {
     }
     Pulse(session);
     Set(session,Online);
-    if (!SetEvent(signals.ready.value)) return 14;
+    if (!signals.SignalReady() || signals.ready) return 14;
     if (mode==L"crash") { Sleep(320); return 12; }
     const auto until=GetTickCount64()+25000;
     while (!Stopped(session) && GetTickCount64()<until && signals.wait(owner))

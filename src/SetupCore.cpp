@@ -255,7 +255,7 @@ struct EnvChange {
         return {};
     }
 
-    Result Undo(const std::wstring& path, const std::vector<BYTE>& expected) {
+    Result Undo(const std::wstring& path, std::string_view expected) {
         bool stagedCopy = !installed && !backupPath.empty();
         auto retained = [&](DWORD code) {
             auto result = Fail(code, l10n::Format(original ? "error.env.restore" : "error.env.backupunverified",
@@ -265,7 +265,7 @@ struct EnvChange {
         };
         if (!backupPath.empty() && !original) return retained(ERROR_RETRY);
         if (!original) {
-            try { automation::RemoveUnchangedFile(path, Bytes(expected), &revision); }
+            try { automation::RemoveUnchangedFile(path, expected, &revision); }
             catch (const automation::IoError& e) { return Fail(e.code, l10n::Text("error.env.concurrent")); }
             pin.Reset();
             return {};
@@ -278,7 +278,7 @@ struct EnvChange {
             published.Reset(CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ,
                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
             if (!published) return retained(GetLastError());
-            try { automation::CheckFileContents(published.value, Bytes(expected), &revision); }
+            try { automation::CheckFileContents(published.value, expected, &revision); }
             catch (const automation::IoError& e) { return retained(e.code); }
             // Keep the verified version and its handle until the original has recovered its name.
             if (!rename(published.value, retainName)) return retained(GetLastError());
@@ -295,7 +295,7 @@ struct EnvChange {
             if (!SetFileInformationByHandle(published.value, FileDispositionInfo, &dispose, sizeof(dispose)))
                 return Fail(GetLastError(), l10n::Format("error.env.retainedstage", {{"path", stagedPath}}));
         } else {
-            try { automation::RemoveUnchangedFile(stagedPath, Bytes(expected), &revision); }
+            try { automation::RemoveUnchangedFile(stagedPath, expected, &revision); }
             catch (const automation::IoError& e) {
                 return Fail(e.code, l10n::Format("error.env.retainedstage", {{"path", stagedPath}}));
             }
@@ -309,16 +309,18 @@ void PrepareEnvRename(std::vector<BYTE>& buffer, const std::wstring& path) {
     rename.FileNameLength = static_cast<DWORD>(path.size() * sizeof(wchar_t));
     memcpy(rename.FileName, path.data(), rename.FileNameLength);
 }
-Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vector<BYTE>& bytes, EnvChange& change) {
+// An empty existing file and a file that does not exist are distinct.
+Result WriteEnv(const std::wstring& path, std::optional<std::string_view> before,
+                std::string_view bytes, EnvChange& change) {
     automation::Handle current;
     PSECURITY_DESCRIPTOR sd = nullptr;
     FILE_ID_INFO previousId{};
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
-    if (before.exists) {
+    if (before) {
         current.Reset(CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!current) return Fail(GetLastError(), l10n::Text("error.env.concurrent"));
-        try { automation::CheckFileContents(current.value, Bytes(before.data)); }
+        try { automation::CheckFileContents(current.value, *before); }
         catch (const automation::IoError& e) { return Fail(e.code, l10n::Text("error.env.concurrent")); }
         BY_HANDLE_FILE_INFORMATION info{};
         if (!GetFileInformationByHandleEx(current.value, FileIdInfo, &previousId, sizeof(previousId)))
@@ -344,7 +346,7 @@ Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vec
         return Fail(ERROR_GEN_FAILURE, l10n::Text("error.files.createtemp"));
     auto stagedPath = Join(Parent(path), std::wstring(name) + L".tmp");
     auto backupPath = stagedPath + L".bak";
-    if (before.exists) {
+    if (before) {
         change.stagedPath = stagedPath;
         PrepareEnvRename(change.restoreName, path);
         PrepareEnvRename(change.retainName, stagedPath);
@@ -360,7 +362,7 @@ Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vec
         if (!GetVolumeInformationByHandleW(writer.value, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0))
             return Fail(GetLastError(), l10n::Text("error.env.protection"));
         if (!(flags & FILE_PERSISTENT_ACLS)) return Fail(ERROR_NOT_SUPPORTED, l10n::Text("error.env.protection"));
-        if (const DWORD error = CheckStageAccess(writer.value, sd, before.exists))
+        if (const DWORD error = CheckStageAccess(writer.value, sd, before.has_value()))
             return Fail(error, l10n::Text("error.env.protection"));
         if (!GetFileInformationByHandleEx(writer.value, FileIdInfo, &change.revision.id, sizeof(change.revision.id)))
             return Fail(GetLastError(), l10n::Text("error.env.protection"));
@@ -373,7 +375,7 @@ Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vec
             || written != bytes.size() || !FlushFileBuffers(writer.value))
             return Fail(GetLastError(), l10n::Text("error.files.write"));
     }
-    if (before.exists) {
+    if (before) {
         // Strict merge preserves the original DACL, compression and named streams. Never ignore merge errors.
         const BOOL replaced = ReplaceFileW(path.c_str(), stage.path.c_str(), backupPath.c_str(), 0, nullptr, nullptr);
         const DWORD error = replaced ? ERROR_SUCCESS : GetLastError();
@@ -402,6 +404,10 @@ Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vec
     if (!change.installed)
         return Fail(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, l10n::Format("error.files.save", {{"path", path}}));
     return {};
+}
+Result WriteEnv(const std::wstring& path, const Snapshot& before, const std::vector<BYTE>& bytes, EnvChange& change) {
+    const auto expected = before.exists ? std::optional{Bytes(before.data)} : std::nullopt;
+    return WriteEnv(path, expected, Bytes(bytes), change);
 }
 Result Restore(const std::wstring& path, const Snapshot& snapshot, bool replace = true, const Payload* installed = nullptr) {
     if (installed) {
@@ -459,16 +465,19 @@ std::wstring ErrorText(DWORD error) {
 std::wstring Join(const std::wstring& directory, const std::wstring& file) {
     return directory + (!directory.empty() && directory.back() == L'\\' ? L"" : L"\\") + file;
 }
-Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+Result ReplaceCodexConfig(const std::wstring& path, std::string_view expected,
+    std::string_view replacement, const std::wstring& backupId, std::optional<std::string_view> rebased,
     bool updateReceipt) {
     if (path != Join(Parent(path), L"config.toml") || (rebased && backupId.empty()) || (!backupId.empty()
         && (backupId.size() != 32 || backupId.find_first_not_of(L"0123456789abcdef") != std::wstring::npos)))
         return {ERROR_INVALID_PARAMETER, {}};
     automation::CheckPlainPath(path);
-    Snapshot original{true, std::move(expected)};
     std::vector<BYTE> name;
-    const auto backup = path + L".launcher-" + backupId + L".bak";
+    std::wstring backup;
+    if (!backupId.empty()) {
+        backup.reserve(path.size() + backupId.size() + 14);
+        backup.append(path).append(L".launcher-").append(backupId).append(L".bak");
+    }
     if (!backupId.empty() && !rebased) PrepareEnvRename(name, backup);
     // Keep authorization in the same transaction as the user's edit. An offline
     // repair uses the existing receipt and must never grant itself new fields.
@@ -485,7 +494,7 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
         const auto prior=Bytes(oldReceipt.data);
         if (oldReceipt.exists && prior!=disabled && prior.substr(0,prefix.size())!=prefix)
             return {ERROR_INVALID_DATA,{}};
-        header=Bytes(replacement);
+        header=replacement;
         if (header.substr(0,3)=="\xef\xbb\xbf") header.remove_prefix(3);
         header=header.substr(0,header.find_first_of("\r\n"));
         if (header.substr(0,prefix.size())!=prefix) header=disabled;
@@ -494,7 +503,7 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
     }
     EnvChange change;
     EnvChange newBackup;
-    auto result = WriteEnv(path, original, replacement, change);
+    auto result = WriteEnv(path, expected, replacement, change);
     if (result && !change.original) return {ERROR_INVALID_HANDLE, {}, {}, CommitState::Incomplete};
     const Payload owner{reinterpret_cast<const BYTE*>(header.data()),header.size()};
     bool published=false;
@@ -510,7 +519,7 @@ Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
         // The displaced file still contains the previous managed fields. Publish
         // the clean baseline with current-user access and never replace a backup.
         // Keep the original handle for undo until the new backup is durable.
-        try { result = WriteEnv(backup, Snapshot{}, *rebased, newBackup); }
+        try { result = WriteEnv(backup, std::nullopt, *rebased, newBackup); }
         catch (const std::bad_alloc&) { result.code = ERROR_NOT_ENOUGH_MEMORY; }
         catch (...) { result.code = ERROR_GEN_FAILURE; }
     }
@@ -577,19 +586,36 @@ Result RestoreManagedEnv(const Paths& paths,const Options& options) {
     if (!result) return result;
     result=change.DiscardOriginal();
     if (!result) {
-        auto undo=change.Undo(paths.codexEnvFile,after);
+        auto undo=change.Undo(paths.codexEnvFile,Bytes(after));
         if (!undo) return undo;
     }
     return result;
 }
-Result GetPaths(Paths& paths) {
-    PWSTR local = nullptr, startup = nullptr;
-    HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+static Result ResolveSettingsPaths(Paths& paths) {
+    PWSTR local = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
     native::TaskPtr<wchar_t> ownedLocal(local);
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.paths.localappdata"));
     paths.defaultDirectory = Join(local, companions::Root);
     paths.settingsLink = Join(paths.defaultDirectory, automation::contract::SettingsLink);
-    hr = SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr, &startup);
+    return {};
+}
+static void ResolveCodexEnv(Paths& paths) {
+    PWSTR profile = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
+    native::TaskPtr<wchar_t> ownedProfile(profile);
+    paths.codexEnvFile = SUCCEEDED(hr) ? Join(Join(profile, L".codex"), L".env") : L"";
+}
+Result GetRepairPaths(Paths& paths) {
+    paths = {};
+    auto result = ResolveSettingsPaths(paths);
+    if (result) ResolveCodexEnv(paths);
+    return result;
+}
+Result GetPaths(Paths& paths) {
+    if (auto result = ResolveSettingsPaths(paths); !result) return result;
+    PWSTR startup = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr, &startup);
     native::TaskPtr<wchar_t> ownedStartup(startup);
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.paths.startup"));
     paths.startupLink = Join(startup, LinkName);
@@ -600,10 +626,7 @@ Result GetPaths(Paths& paths) {
     // The optional desktop entry must not prevent deployment when the desktop is unavailable.
     paths.desktopLink = SUCCEEDED(hr) ? Join(desktop, LinkName) : L"";
     paths.legacyDesktopLink = SUCCEEDED(hr) ? Join(desktop, LegacyLinkName) : L"";
-    PWSTR profile = nullptr;
-    hr = SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile);
-    native::TaskPtr<wchar_t> ownedProfile(profile);
-    paths.codexEnvFile = SUCCEEDED(hr) ? Join(Join(profile, L".codex"), L".env") : L"";
+    ResolveCodexEnv(paths);
     return {};
 }
 Result EnsureCompanionFolder(const Paths& paths, std::wstring& folder) {
@@ -708,29 +731,38 @@ Result NormalizeDirectory(const std::wstring& input, std::wstring& output) {
     return {};
 }
 Result ReadLink(const std::wstring& path, Link& value, bool expandedTarget, LinkIcon* icon) {
+    return LinkReader{}.Read(path, value, expandedTarget, icon);
+}
+Result LinkReader::Read(const std::wstring& path, Link& value, bool expandedTarget, LinkIcon* icon) {
     ComPtr<IShellLinkW> link;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link));
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.link.read"));
     ComPtr<IPersistFile> persist;
     if (FAILED(hr = link->QueryInterface(IID_PPV_ARGS(&persist)))
         || FAILED(hr = persist->Load(path.c_str(), STGM_READ))) return Hr(hr, l10n::Format("error.link.readpath", {{"path", path}}));
-    std::vector<wchar_t> text(32768);
+    if (text.empty()) text.resize(Capacity);
+    text[0] = 0;
     Link read;
-    auto field = [&](HRESULT status, std::wstring& destination) {
+    auto field = [&](HRESULT status, std::wstring& destination, int limit = Capacity) {
         hr = status;
-        if (SUCCEEDED(hr)) destination = text.data();
+        if (FAILED(hr)) return false;
+        const auto length = wcsnlen_s(text.data(), limit);
+        if (length == static_cast<size_t>(limit)) {
+            hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            return false;
+        }
+        destination.assign(text.data(), length);
         text[0] = 0;
-        return SUCCEEDED(hr);
+        return true;
     };
-    if (!field(link->GetPath(text.data(), 32768, nullptr, expandedTarget ? 0 : SLGP_RAWPATH), read.target)
-        || !field(link->GetArguments(text.data(), 32768), read.arguments)
-        || !field(link->GetWorkingDirectory(text.data(), 32768), read.directory)
-        || !field(link->GetDescription(text.data(), 1024), read.description)) return Hr(hr, l10n::Text("error.link.readproperties"));
+    if (!field(link->GetPath(text.data(), Capacity, nullptr, expandedTarget ? 0 : SLGP_RAWPATH), read.target)
+        || !field(link->GetArguments(text.data(), Capacity), read.arguments)
+        || !field(link->GetWorkingDirectory(text.data(), Capacity), read.directory)
+        || !field(link->GetDescription(text.data(), 1024), read.description, 1024)) return Hr(hr, l10n::Text("error.link.readproperties"));
     if (icon) {
         *icon = {};
         int index = 0;
-        if (link->GetIconLocation(text.data(), static_cast<int>(text.size()), &index) == S_OK)
-            *icon = {text.data(), index};
+        if (link->GetIconLocation(text.data(), Capacity, &index) == S_OK && field(S_OK, icon->path)) icon->index = index;
     }
     value = std::move(read);
     return {};
@@ -739,8 +771,9 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     loaded = {};
     loaded.options.directory = paths.defaultDirectory;
     Link saved;
+    LinkReader links;
     if (Exists(paths.settingsLink)) {
-        Result result = ReadLink(paths.settingsLink, saved);
+        Result result = links.Read(paths.settingsLink, saved);
         if (!result) return result;
         if (!Owned(saved)) return Conflict(l10n::Text("error.settings.conflict"), Parent(paths.settingsLink));
         if (!Same(Join(Parent(saved.target), LauncherName), saved.target))
@@ -753,7 +786,7 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     for (const auto* path : {&paths.legacyStartupLink, &paths.startupLink}) {
         if (path->empty() || !Exists(*path)) continue;
         Link startup;
-        Result result = ReadLink(*path, startup);
+        Result result = links.Read(*path, startup);
         if (!result) return result;
         if (Owned(startup) && Same(startup.target, loaded.managedTarget)) {
             loaded.options.startup = true;
@@ -765,7 +798,7 @@ static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop)
     // Presence of our link records the choice; do not import desktop arguments over saved settings.
     if (includeDesktop) for (const auto* path : {&paths.legacyDesktopLink, &paths.desktopLink}) {
         Link desktop;
-        if (!path->empty() && Exists(*path) && ReadLink(*path, desktop)
+        if (!path->empty() && Exists(*path) && links.Read(*path, desktop)
             && Owned(desktop) && Same(desktop.target, loaded.managedTarget))
             loaded.options.desktop = true;
     }
@@ -970,7 +1003,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
         restore(discoveryChanged, discoveryPath, oldDiscovery);
         if (envChange.installed || !envChange.backupPath.empty()) {
             try {
-                const auto restored = envChange.Undo(paths.codexEnvFile, envBytes);
+                const auto restored = envChange.Undo(paths.codexEnvFile, Bytes(envBytes));
                 if (!restored) { incomplete = true; restoreErrors += L"\n" + restored.message; }
             } catch (...) { incomplete = true; detailsUnavailable = true; }
         }

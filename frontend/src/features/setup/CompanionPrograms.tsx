@@ -1,5 +1,5 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Tooltip } from '@base-ui/react/tooltip'
 import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert, FileCode2, FileJson2, FileSymlink, FileTerminal, Folder, FolderOpen, Plus, RefreshCw } from 'lucide-react'
 import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
@@ -42,7 +42,7 @@ function ProgramBadge({ program, t }: { program: ListedProgram; t: Translate }) 
   const level = !adapted ? 'unadapted' : !kind ? 'adapted' : kind === 'source' || kind === 'directory' ? kind : 'verified'
   return <span className="program-badge" data-level={level}>
     {level === 'verified' && <BadgeCheck size={13} aria-hidden="true" />}
-    <span ref={observeTextReflow} data-motion-text>{t(`ui.programs.${level}`)}</span>
+    <span data-motion-text>{t(`ui.programs.${level}`)}</span>
   </span>
 }
 function ProgramState({ status, t }: StatusProps) {
@@ -53,14 +53,27 @@ function ProgramState({ status, t }: StatusProps) {
     <CircleAlert size={13} aria-hidden="true" /><span ref={observeTextReflow} data-motion-text>{t(labels[status])}</span></span>
 }
 
+type DisplayList = ProgramList & { language: string; rows: ListedProgram[] }
+
+function displayRows(entries: ListedProgram[], language: string) {
+  if (!entries.some(program => program.display)) return entries
+  const rows = entries.map(program => {
+    const display = program.display
+    if (!display) return program
+    const translated = display.translations?.[language]
+    return { ...program, name: translated?.displayName ?? display.displayName ?? program.name,
+      display: translated?.description == null ? display : { ...display, description: translated.description } }
+  })
+  if (rows.length < 2) return rows
+  const compare = new Intl.Collator(language).compare
+  return rows.sort((a, b) => compare(a.name, b.name) || a.id.localeCompare(b.id))
+}
+
 type ListLayout = { tops: Map<string, number>; height: number; added: string | undefined }
 const listMotion = { duration: 230, easing: 'cubic-bezier(.22,.61,.36,1)' }
 
-function captureListChange(container: HTMLElement, entries: ListedProgram[], afterAdd: boolean): ListLayout | null {
-  // A focus refresh often returns identical entries. Read geometry only for an actual list change.
+function captureListChange(container: HTMLElement, entries: ListedProgram[], afterAdd: boolean): ListLayout {
   const rows = [...container.querySelectorAll<HTMLLIElement>('.program-list > li')]
-  if (container.querySelector('.program-placeholder') ||
-    (rows.length === entries.length && rows.every((row, i) => row.dataset.programId === entries[i]?.id))) return null
   const origin = rows[0]?.parentElement?.getBoundingClientRect().top ?? 0
   const tops = new Map(rows.map(row => [row.dataset.programId!, row.getBoundingClientRect().top - origin]))
   const additions = afterAdd ? entries.filter(entry => !tops.has(entry.id)) : []
@@ -148,16 +161,57 @@ export function ProgramDetails({ program, t, service, onChanged, onSaved }: { on
   </div>
 }
 
-export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: {
-  onRefresh: (entries: ListedProgram[]) => void
+interface ProgramActions {
+  onDetails: (program: ListedProgram) => void
   onEnabled: (key: string, revision: string, enabled: boolean) => void
-  service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
-  reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onDetails: (program: ListedProgram) => void; onError: (error: ErrorInfo) => void
+}
+
+// A refresh temporarily locks switches. Keep the heavier tooltip and icon
+// stable. React compares every field, including the arguments and evidence
+// used when the user opens the details, even when the ID does not change.
+const ProgramButton = memo(function ProgramButton({ t, locked, onDetails, ...program }:
+  ListedProgram & Pick<ProgramActions, 'onDetails'> & { t: Translate; locked: boolean }) {
+  return <Tooltip.Trigger payload={program} delay={500} render={
+    <Button className="program-row"
+      disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
+      <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
+        <ProgramBadge program={program} t={t} /></span>
+      <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
+    </Button>} />
+})
+
+// Typing and validation in the form must not rebuild every tooltip and switch.
+const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitches, focusSwitch, onDetails, onEnabled }: ProgramActions & {
+  entries: ListedProgram[]; t: Translate; locked: boolean; disableSwitches: boolean; focusSwitch: RefObject<string | null>
 }) {
-  const [list, setList] = useState<ProgramList | null>(null)
+  return <ScrollBox className="program-scroll" label={t('ui.programs')}>
+    <ProgramHints><ul className="program-list">{entries.map(program => {
+      const key = program.revision?.startsWith('reg:') ? program.id : program.name
+      return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
+        <ProgramButton {...program} t={t} locked={locked} onDetails={onDetails} />
+        {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
+          checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
+          disabled={disableSwitches}
+          onChange={enabled => {
+            focusSwitch.current = key
+            if (program.revision) onEnabled(key, program.revision, enabled)
+          }} />}
+      </li>
+    })}</ul></ProgramHints>
+  </ScrollBox>
+})
+
+export function CompanionPrograms({ service, active, revision, locked, help, t, language, reveal, onAdd, onOpen, onDetails, onRefresh, onEnabled, onError }: ProgramActions & {
+  onRefresh: (entries: ListedProgram[]) => void
+  service: SetupService; active: boolean; revision: number; locked: boolean; help: ReactNode; t: Translate; language: string
+  reveal: RefObject<boolean>; onAdd: () => void; onOpen: () => void; onError: (error: ErrorInfo) => void
+}) {
+  const [list, setList] = useState<DisplayList | null>(null)
   const [issue, setIssue] = useState<ErrorInfo | null>(null)
   const [pending, setPending] = useState(false)
-  const showLoading = useDelayedLoading(active && pending && !list && !issue)
+  const showLoading = useDelayedLoading(active && pending && !issue)
+  // Disable immediately. Only fade existing switches if the read actually takes a while.
+  const quickRefresh = pending && !!list && !issue && !locked && !showLoading
   const [request, refresh] = useReducer(n => n + 1, 0)
   const forceCheck = useRef(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -168,6 +222,35 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const previousLayout = useRef<ListLayout | null>(null)
   const lastRevision = useRef(revision)
   const focusSwitch = useRef<string | null>(null)
+  const entries = useMemo(() => {
+    if (!list) return []
+    const rows = list.language === language ? list.rows : displayRows(list.entries, language)
+    // A failed refresh may keep the previous rows, but cannot confirm their files.
+    if (!issue) return rows
+    return rows.map(program => {
+      if (!program.verification) return program
+      const row = { ...program }
+      delete row.verification
+      delete row.verificationKind
+      delete row.sourceProof
+      delete row.signedIndex
+      return row
+    })
+  }, [list, language, issue])
+  // Reads and proof checks can outlive a language switch. Share the current
+  // display order with the dialog without restarting either request.
+  const publishList = useEffectEvent((result: ProgramList, readRevision?: number) => {
+    const rows = displayRows(result.entries, language)
+    if (readRevision !== undefined) {
+      const reordered = rows.length !== entries.length || rows.some((row, i) => row.id !== entries[i]?.id)
+      previousLayout.current = list && results.current && reordered
+        ? captureListChange(results.current, rows, lastRevision.current !== readRevision) : null
+      lastRevision.current = readRevision
+      setIssue(null)
+    }
+    setList({ ...result, language, rows })
+    onRefresh(rows)
+  })
   // The native verifier admits one background request. Keep only the newest refresh waiting behind it.
   const checks = useRef<{ busy: boolean; next?: () => void }>({ busy: false })
   // Keep the previous deadlines running while a replacement list is still being read.
@@ -201,8 +284,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
           next = Math.min(next, proof.remainingMs - elapsed)
           return { ...row, ...proof }
         })
-        setList({ ...result, entries })
-        onRefresh(entries)
+        publishList({ ...result, entries })
         if (Number.isFinite(next)) expiry.current = window.setTimeout(publish, Math.ceil(next))
         else setReviewStatus(previous => previous === 'confirmed' ? undefined : previous)
       }
@@ -238,11 +320,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     void service.listPrograms().then(result => {
       if (!current) return
       window.clearTimeout(expiry.current)
-      if (results.current) previousLayout.current = captureListChange(results.current, result.entries, lastRevision.current !== revision)
-      lastRevision.current = revision
-      setList(result)
-      setIssue(null)
-      onRefresh(result.entries)
+      publishList(result, revision)
       if (skipCheck.current) { skipCheck.current = false; return }
       if (result.incomplete || !service.verifySources || !result.entries.some(row => row.candidate)) return
       const run = () => {
@@ -269,8 +347,16 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   }, [service, active, revision, request, onRefresh])
   useEffect(() => {
     if (!active || locked || pending) return
-    window.addEventListener('focus', refresh)
-    return () => window.removeEventListener('focus', refresh)
+    const resume = () => {
+      // WebView2 drops keyboard focus when the refresh disables a switch.
+      const focused = document.activeElement
+      if (focused?.matches('[role="switch"]') && results.current?.contains(focused)) {
+        focusSwitch.current = focused.closest<HTMLElement>('[data-switch-key]')?.dataset.switchKey ?? null
+      }
+      refresh()
+    }
+    window.addEventListener('focus', resume)
+    return () => window.removeEventListener('focus', resume)
   }, [active, locked, pending])
 
   const section = useRef<HTMLElement>(null)
@@ -292,29 +378,6 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
     section.current?.scrollIntoView?.({ block: 'nearest' })
   }, [reveal, list, issue])
 
-  const entries = useMemo(() => {
-    if (!list) return []
-    const hasDisplay = list.entries.some(program => program.display)
-    if (!hasDisplay && !issue) return list.entries
-    const rows = list.entries.map(program => {
-      if (!program.display && !(issue && program.verification)) return program
-      const row = { ...program }
-      // A failed refresh may keep the previous rows, but cannot confirm their files.
-      if (issue) {
-        delete row.verification
-        delete row.verificationKind
-        delete row.sourceProof
-        delete row.signedIndex
-      }
-      if (program.display) {
-        const translated = program.display.translations?.[language]
-        row.name = translated?.displayName ?? program.display.displayName ?? program.name
-        if (translated?.description != null) row.display = { ...program.display, description: translated.description }
-      }
-      return row
-    })
-    return hasDisplay ? rows.sort((a, b) => a.name.localeCompare(b.name, language) || a.id.localeCompare(b.id)) : rows
-  }, [list, language, issue])
   return <section ref={section} className="programs-group" aria-labelledby="programs-title">
     <div ref={observeWrappedRow} className="programs-heading">
       <div className="programs-label"><h2 ref={observeTextReflow} id="programs-title">{t('ui.programs')}</h2>{help}</div>
@@ -342,28 +405,10 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       }} />}
     {reviewStatus && <div className="program-advice" role="status">{t(`ui.verify.${reviewStatus}`)}</div>}
     <span className="sr-only" aria-live="polite">{showLoading && t('ui.programs.loading')}</span>
-    <div ref={results} className="program-results" aria-busy={pending}>
-      {entries.length > 0 && <ScrollBox className="program-scroll" label={t('ui.programs')}>
-        <ProgramHints><ul className="program-list">{entries.map(program => {
-          const key = program.revision?.startsWith('reg:') ? program.id : program.name
-          return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
-            <Tooltip.Trigger payload={program} delay={500} render={
-              <Button className="program-row"
-                disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
-                <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
-                  <ProgramBadge program={program} t={t} /></span>
-                <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
-              </Button>} />
-            {program.revision && <SwitchControl label={t('ui.programs.toggle', { name: program.name })}
-              checked={program.status !== 'disabled' && program.status !== 'adapted-disabled'}
-              disabled={locked || pending || !!issue || lastRevision.current !== revision}
-              onChange={enabled => {
-                focusSwitch.current = key
-                if (program.revision) onEnabled(key, program.revision, enabled)
-              }} />}
-          </li>
-        })}</ul></ProgramHints>
-      </ScrollBox>}
+    <div ref={results} className="program-results" aria-busy={pending} data-refreshing={quickRefresh && lastRevision.current === revision || undefined}>
+      {entries.length > 0 && <ProgramRows entries={entries} t={t} locked={locked}
+        disableSwitches={locked || pending || !!issue || lastRevision.current !== revision}
+        focusSwitch={focusSwitch} onDetails={onDetails} onEnabled={onEnabled} />}
       {!list && !issue && <div className="program-placeholder" data-skeleton-wait={!showLoading || undefined} aria-hidden="true">{[0, 1].map(i => <div key={i}>
         <span className="skeleton-bar program-skeleton-icon" /><span className="skeleton-bar skeleton-label" /></div>)}</div>}
       {list && !entries.length && !issue && !list.incomplete && <p className="program-empty"><Folder size={18} aria-hidden="true" /><span ref={observeTextReflow} data-motion-text>{t('ui.programs.empty')}</span></p>}

@@ -3,6 +3,8 @@
 #include "AutomationIO.h"
 #include "SetupCore.h"
 #include "StartupApps.h"
+#include <algorithm>
+#include <array>
 
 namespace chain {
 using automation::Json;
@@ -21,6 +23,59 @@ struct Entry {
     std::vector<DWORD> exitCodes{0};
 };
 struct Record { std::wstring id, path, error; Entry entry; Json json; };
+// Borrow the validated paths for one directory scan. Ordinal case folding
+// preserves the UTF-16 length. A bit can reject a miss, never establish a hit.
+class ActiveTargets {
+    struct Path { PCWSTR text; int size; };
+    std::array<Path, automation::contract::Entries> targets;
+    size_t count = 0;
+    unsigned long long lengths = 0;
+    bool sorted = false;
+    size_t firstProbe = 0;
+    static unsigned long long Bit(size_t size) { return 1ull << (size % 64); }
+    static int Compare(Path a, Path b) {
+        if (a.size != b.size) return a.size < b.size ? -1 : 1;
+        return CompareStringOrdinal(a.text, a.size, b.text, b.size, TRUE) - CSTR_EQUAL;
+    }
+    static bool Less(Path a, Path b) { return Compare(a, b) < 0; }
+public:
+    ActiveTargets() = default;
+    ActiveTargets(const ActiveTargets&) = delete;
+    ActiveTargets& operator=(const ActiveTargets&) = delete;
+    void Add(const std::wstring& target) {
+        if (count == targets.size()) throw automation::Invalid("entry-limit");
+        targets[count++] = {target.c_str(), static_cast<int>(target.size())};
+        lengths |= Bit(target.size());
+        sorted = false;
+        firstProbe = count / 2;
+    }
+    void Add(std::wstring&&) = delete;
+    bool Contains(std::wstring_view target) {
+        if (!(lengths & Bit(target.size()))) return false;
+        const auto end = targets.begin() + count;
+        if (!sorted && count > 1) {
+            if (!std::is_sorted(targets.begin(), end, Less)) std::sort(targets.begin(), end, Less);
+            sorted = true;
+        }
+        const Path key{target.data(), static_cast<int>(target.size())};
+        size_t lo = 0, hi = count;
+        // Consecutive misses often lie on the same side of the sorted paths.
+        // The hint changes the first probe only. Every search covers the full range.
+        size_t mid = firstProbe;
+        while (lo < hi) {
+            const int order = Compare(targets[mid], key);
+            if (!order) {
+                firstProbe = count / 2;
+                return true;
+            }
+            if (order < 0) lo = mid + 1;
+            else hi = mid;
+            mid = (lo + hi) / 2;
+        }
+        firstProbe = !lo ? 0 : lo == count ? count - 1 : count / 2;
+        return false;
+    }
+};
 struct Policy {
     DWORD budget = automation::contract::BudgetDefaultMs;
     bool notify = true;
@@ -37,7 +92,7 @@ using ManifestSnapshots = std::map<std::wstring, ManifestSnapshot, std::less<>>;
 enum class RegistrationJson { Keep, Discard };
 bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
     RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
-std::wstring Join(const std::wstring& directory, const std::wstring& leaf);
+std::wstring Join(std::wstring_view directory, std::wstring_view leaf);
 bool ValidId(const std::wstring& id);
 int CompareVersion(const std::wstring& left, const std::wstring& right);
 Entry ReadManifest(const std::wstring& file, const Json& overrides = Json::Object(), ManifestPathFilter canRead = nullptr, ManifestSnapshot* snapshot = nullptr);
@@ -46,7 +101,10 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& manifest, const Json&
 void ValidateOverrides(const Json& overrides);
 // Disabled registrations remain manageable even when their package is unavailable.
 Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead = nullptr, ManifestSnapshot* snapshot = nullptr);
-std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
+std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep,
+    ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
+// For RegistryCommand only. The replaced entry is not runnable until revalidated.
+std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original);
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order);
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings,

@@ -1,8 +1,8 @@
 # 开发者接入指南
 
-面向希望随 ChatGPT 启动的程序、脚本和插件作者。适用于 v1.1.0 及后续兼容版本，接口仍为 v1。
+面向希望随 ChatGPT 启动的程序、脚本和插件作者。后台接口仍为 v1。使用优先级或可编辑设置时，请先检查安装版本声明的能力。维护本项目请直接看[项目地图](#项目地图)和[常用修改入口](#常用修改入口)。
 
-接入分两部分：**安装时查询、按需部署和注册；运行时读取上下文、初始化并报告状态**。不要每次启动插件都下载配置器、部署或注册。
+安装时先查询，按需部署和注册。运行时读取上下文，完成初始化后报告状态。不要每次启动插件都下载配置器、部署或注册。
 
 可复制的 PowerShell 全流程见[自动化用法](automation-usage.md)。完整字段见[后台接口](automation-design.md)和[链式启动规范](companion-protocol-v1.md)。
 
@@ -26,9 +26,9 @@ v1.5.0 的自动检查依赖旧清单。错过 v1.5.1 的用户可从 GitHub 下
 - “立即更新”按初次读取或保存成功后重新读取的安装位置、版本和内嵌文件执行。不能用表单里的临时目录。配置器版本较低时仍须单独确认回退。
 - 配置器显示窗口后异步检查。按版本、通道和分支缓存 10 分钟。手动检查会重新核对仓库、发布和标签引用，仍受限流约束。标签名、对象类型和对象摘要都相同时，可在本次进程内复用已核对的提交和更新等级文件。正式版和测试版各保留一份，最多 10 分钟。命中不续期。通过下载脚本打开时使用本次进程的来源标记。直接运行时也检查父进程。来源只改变提示方式。指令用已校验的标签和分支在本地拼接。
 - [更新检查程序](../src/LauncherUpdate.cpp) 在配置器资源 113。清单与展示文件使用 114、115。启动器资源 105 保存本次构建的程序摘要。安装状态与受管文件摘要在部署根目录的 `update-install.json`。该记录只用于补装和防止覆盖，不能授予验证标记。普通更新由 Windows 接受通知后按标签去重。重要更新每次到期确认后都提醒。三种提醒范围分别记录上次成功检查的时间。断网或限流时共用重试间隔。
-- 启动前先比较桌面程序的最后写入时间。首次部署后或时间变化时，检查同目录管理的辅助程序，离线运行 `--repair`，最多等待 1.5 秒。时间未变不解析用户配置。修复失败保留重试机会，5 分钟内不重复处理。独立检查、查询和预检不触发修复。
+- 启动前先比较桌面程序的最后写入时间。首次部署后或时间变化时，检查同目录管理的辅助程序，离线运行 `--repair`。启动器同时检查任务栏快捷方式。快捷方式检查结束后，只等待 1.5 秒预算中剩余的时间。时间戳未变时不解析用户配置。修复进程记录失败后，5 分钟内不重复处理。创建进程失败、路径不可用或未取得设置锁时，不写入重试时间。独立检查、查询和预检不触发修复。
 - `.env` 只按用户明确保存的选项修复。代理地址取自摘要匹配的管理快捷方式，不读取登录自启参数。只补缺少或清空的代理变量。遇到其他代理地址或文件缺失时保留现状。MCP 根据 `config.toml.launcher-owner`、原备份和保存时的摘要重建原授权。保留新服务和桌面端的新路径。命令、参数或插件来源无法确认时跳过。关闭选项、移除服务或没有授权记录时不自动开启。
-- [修复库](../frontend/repair/repair.rs) 与配置器共用 TOML 处理代码。完整构建支持两类修复。仅使用 MSVC 的开发构建只含 `.env` 修复。测试使用隔离目录和替身，不关闭 ChatGPT，不触发真实通知。
+- [修复库](../frontend/repair/repair.rs) 与配置器共用 TOML 处理代码。只有需要写回时，修复库才通过 [C++ 接口](../src/UpdateRepair.h)交回配置内容。完整构建支持两类修复。仅使用 MSVC 的开发构建只含 `.env` 修复。测试使用隔离目录和替身，不关闭 ChatGPT，不触发真实通知。
 
 ## 1. 先选接入方式
 
@@ -151,46 +151,60 @@ Send-CglReply -Context $context -Status ready
 
 新增源码、测试或文档时，更新 `tools/release-sources.ps1`。文档引用的本地文件也要随源码 ZIP 交付。编译、静态分析、完整测试和实际窗口验收的顺序见[开发命令](ui-refactor.md#开发命令)。
 
+性能复测先运行 `cmd /c tests\test-build.cmd`。再用 `powershell -NoProfile -ExecutionPolicy Bypass -File tests\performance-tests.ps1` 单独测耗时和分配。分组、界面测量和对照方法见[性能复测入口](performance-review.md#复测入口)。
+
 ## 项目地图
 
-目录树从仓库根目录起算，列出 Git 跟踪的目录。目录增删或移动时，用 `git ls-tree -dr --name-only HEAD` 核对已提交的结构。单个目录的完整文件清单可用 `git ls-files -- src/` 查看，把 `src/` 换成要查的目录即可。
+以下路径都从仓库根目录起算。点击路径可以打开目录。新增或移动目录时，同步更新这里和 [源码包清单](../tools/release-sources.ps1)。[文档检查](../tests/documentation-tests.ps1)会核对目录和链接，不需要 Git。也可以用 `git ls-tree -dr --name-only HEAD` 查看上次提交的目录。
 
-```text
-.
-├── assets/                 Windows 程序图标及来源说明
-├── docs/                   接入指南、设计与维护记录
-│   ├── examples/           部署请求、扩展清单和回执脚本示例
-│   └── schemas/            后台部署和扩展协议的 JSON Schema
-├── frontend/               配置器的前端工程和桌面构建脚本
-│   ├── .cargo/             Windows x64 MSVC 的 Rust 编译选项
-│   ├── src/                React / TypeScript 页面
-│   │   ├── assets/         附加程序示例图标
-│   │   ├── components/     共用控件、滚动和外观过渡
-│   │   ├── features/
-│   │   │   └── setup/      设置页、参数预览和附加程序列表
-│   │   ├── i18n/           前端语言选择与文本回退
-│   │   ├── platform/       桌面窗口接口、原生服务和模拟服务
-│   │   └── styles/         设置页布局和主题样式
-│   └── src-tauri/          Rust 桌面外壳、Tauri 配置和构建脚本
-│       ├── capabilities/   主窗口权限
-│       └── src/            配置器入口、任务队列和原生调用
-├── locales/                语言登记表、翻译文本和校验规则
-├── src/                    C++ 启动器、部署核心、兼容界面和 Windows 资源
-├── tests/                  原生测试、隔离窗口检查及测试脚本
-│   ├── fixtures/           供测试使用的设置快照
-│   ├── frontend/           前端组件和接口测试
-│   └── rust/               Rust 桥接契约和内嵌资源测试
-└── tools/                  原生构建、翻译生成和源码包清单
-```
+| 目录 | 用途 |
+| --- | --- |
+| [src/](../src/) | 启动器、部署核心、原生界面和 Windows 资源 |
+| [extensions/](../extensions/) | 随项目维护的附加程序 |
+| [extensions/chatroute/](../extensions/chatroute/) | ChatRoute 转发组件、控制器和清单 |
+| [frontend/](../frontend/) | 配置器工程和桌面构建入口 |
+| [frontend/.cargo/](../frontend/.cargo/) | Windows x64 的 Rust 编译选项 |
+| [frontend/repair/](../frontend/repair/) | 离线修复库，与配置器共用 TOML 处理逻辑 |
+| [frontend/src/](../frontend/src/) | 正式页面和模拟页面的入口 |
+| [frontend/src/assets/](../frontend/src/assets/) | 附加程序示例图标 |
+| [frontend/src/components/](../frontend/src/components/) | 共用控件、滚动和外观过渡 |
+| [frontend/src/features/](../frontend/src/features/) | 按功能组织的页面模块 |
+| [frontend/src/features/setup/](../frontend/src/features/setup/) | 设置页、更新、参数预览、附加程序和来源核验 |
+| [frontend/src/i18n/](../frontend/src/i18n/) | 语言选择与文本回退 |
+| [frontend/src/platform/](../frontend/src/platform/) | 窗口接口、原生服务和模拟服务 |
+| [frontend/src/styles/](../frontend/src/styles/) | 页面布局和主题样式 |
+| [frontend/src-tauri/](../frontend/src-tauri/) | Rust 桌面外壳、Tauri 配置和构建脚本 |
+| [frontend/src-tauri/capabilities/](../frontend/src-tauri/capabilities/) | 主窗口权限 |
+| [frontend/src-tauri/src/](../frontend/src-tauri/src/) | 配置器入口、任务队列和原生调用 |
+| [assets/](../assets/) | Windows 图标及来源说明 |
+| [locales/](../locales/) | 语言登记表、翻译文本和校验规则 |
+| [docs/](../docs/) | 接入指南、设计与维护记录 |
+| [docs/examples/](../docs/examples/) | 部署请求、扩展清单和回执脚本示例 |
+| [docs/schemas/](../docs/schemas/) | 后台部署和扩展协议的 JSON Schema |
+| [tests/](../tests/) | 原生测试、隔离窗口检查和复测脚本 |
+| [tests/fixtures/](../tests/fixtures/) | 合成的测试快照 |
+| [tests/frontend/](../tests/frontend/) | 组件和界面交互测试 |
+| [tests/rust/](../tests/rust/) | Rust 桥接契约和内嵌资源测试 |
+| [tools/](../tools/) | 原生构建、翻译生成、核验和打包工具 |
+| [.github/](../.github/) | GitHub 仓库配置 |
+| [.github/workflows/](../.github/workflows/) | 正式发布后通知发行索引的可选工作流 |
+
+### 常用修改入口
 
 | 要改的部分 | 从哪里读起 |
 | --- | --- |
+| 性能与内存 | [性能复测](performance-review.md#复测入口)按模块列出命令和样本。[资源释放和线程安全](memory-thread-review.md)说明内存、句柄和异步操作的边界。 |
+| 链式程序清单 | [CompanionManifest.cpp](../src/CompanionManifest.cpp) 解析并排序。[CompanionRegistry.cpp](../src/CompanionRegistry.cpp) 检查所有权和更新冲突。[设置规范](companion-protocol-v1.md)说明可编辑字段。 |
+| 附加程序核验 | [适配等级](companion-adaptation.md)区分构建、来源和项目。[验证服务器](verification-servers.md)说明签名索引、镜像及撤销。 |
+| 发布和更新 | [发布级别](#发布版本与提醒)决定提醒范围。[启动检查与修复](#启动检查与修复)说明本地更新和离线修复的边界。 |
 | 管理员权限 | [申请与审核规范](companion-elevation.md)规定准入条件。[离线检查工具](../tools/check-companion-elevation.cpp)核对申请和发布包。[调度器](../src/CompanionRunner.cpp)阻止附加程序继承管理员权限。 |
 | 启动 ChatGPT | [ChatGPTProxyLauncher.cpp](../src/ChatGPTProxyLauncher.cpp) 查找应用、处理启动参数并创建进程。普通附加程序由 [StartupApps.cpp](../src/StartupApps.cpp) 读取，注册扩展的调度见[后台接口模块表](automation-design.md#5-模块)。 |
 | 代理覆盖范围 | [分项对照](proxy-coverage.md)区分启动器、系统代理和 TUN。[代理路径与验证](launcher-review.md#代理路径与验证)说明独立进程、转发方案和验收方法。 |
 | 失败通知 | [NoticeClient.h](../src/NoticeClient.h) 校验并启动独立程序。[LauncherNotice.cpp](../src/LauncherNotice.cpp) 处理通知和点击。[NoticeWindow.cpp](../src/NoticeWindow.cpp) 与 [NoticeWindow.xaml](../src/NoticeWindow.xaml) 显示详情。 |
 | 通知错误与记录 | [错误码表](notice-errors.md) 按来源查原因和处理方法。[NoticeErrors.h](../src/NoticeErrors.h) 定义匹配规则。[NoticeLog.h](../src/NoticeLog.h) 处理可选的本地记录。 |
 | 通知滚动条 | [NoticeScroll.h](../src/NoticeScroll.h) 计算滑块位置与长度。[通知测试](../tests/notice-tests.cpp) 覆盖中途反向、连续缩放和关闭动画。 |
+| 多语言 | [翻译指南](translating.md)说明如何添加语言。[多语言设计](localization-design.md)说明哪些文本由前端、原生程序和下载脚本共用。 |
+| 排查旧版本 | [原生配置器设计](setup-design.md)、[后台接口早期实现](automation-review.md)和[历次维护审查](maintainability-review.md)保留当时的选择。先核对文档所用的版本。 |
 | 修改设置页 | [main.tsx](../frontend/src/main.tsx) 接入原生服务，[prototype.tsx](../frontend/src/prototype.tsx) 接入内存模拟服务。两者渲染同一个 [SetupPage.tsx](../frontend/src/features/setup/SetupPage.tsx)。 |
 | 修改配置器的原生行为 | [main.rs](../frontend/src-tauri/src/main.rs) 分流后台命令、兼容界面和默认窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/src-tauri/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
 | 修改部署和保存 | [SetupCommandLine.cpp](../src/SetupCommandLine.cpp) 解析后台请求。后台和图形界面共用 [SetupCore.cpp](../src/SetupCore.cpp) 的预检、写入和回滚逻辑。 |

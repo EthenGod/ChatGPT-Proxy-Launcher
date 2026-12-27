@@ -36,6 +36,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/locales.ps1
 
 - 画面には短い文を使います。ボタンには操作名を、エラーには問題と次にすることを書きます。
 - `setup.*` は設定ツール、`help.*` は ? のヘルプ、`error.*` は配置・入力エラー、`proxy.*` はポート検出、`startup.*` は自動起動の結果、`notice.*` は起動失敗の通知と詳細、`download.*` は PowerShell 用です。
+- ネイティブ側で `error.*` と `startup.*` を翻訳してから、画面に文全体を渡します。画面側で翻訳するエラーの説明には `ui.error.*` を使います。[画面で使うキーの定義](../frontend/src/i18n/messageKeys.ts)は、ビルドと型チェックで共用します。元の言語ファイルにあるネイティブ用の項目は削除しないでください。
 - ChatGPT、Codex、`.env`、HTTP、SOCKS5、PowerShell などの技術名はそのまま使います。
 - `--proxy-server` などの引数、JSON フィールド、機械処理用のエラーコード、ファイル名、環境変数名、管理用マーカーは翻訳しません。プログラムやスクリプトが固定値として使います。
 - 変数を含む文には名前付きプレースホルダーを使います。前後の断片を連結しないと意味が通じない文は避けてください。翻訳はプレーンテキストです。HTML や Markdown は使いません。ヘルプ内の改行はそのまま表示されます。

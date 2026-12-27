@@ -26,16 +26,18 @@ ReadyReply ParseReadyReply(const std::string& bytes, const ReplyIdentity& expect
         result.retryable = requested && !rules::PermanentError(result.errorCode);
         if (reply.Has(L"message")) reply.At(L"message").String(256);
     } else if (status == L"already-running") {
-        reply.Fields({L"schemaVersion", L"runId", L"attemptId", L"token", L"status", L"readyProcessId", L"readyProcessCreationTime"});
-        result.kind = ReplyKind::AlreadyRunning;
-        result.processId = static_cast<uint32_t>(reply.At(L"readyProcessId").Integer(1, UINT32_MAX));
-        const auto& stamp = reply.At(L"readyProcessCreationTime").String(16);
-        if (stamp.size() != 16 || stamp.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos)
-            throw Invalid("invalid-ready-process");
-        for (auto c : stamp) {
-            const unsigned digit = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : c - L'A' + 10;
-            result.processCreated = (result.processCreated << 4) | digit;
-        }
+        try {
+            reply.Fields({L"schemaVersion", L"runId", L"attemptId", L"token", L"status", L"readyProcessId", L"readyProcessCreationTime"});
+            result.kind = ReplyKind::AlreadyRunning;
+            result.processId = static_cast<uint32_t>(reply.At(L"readyProcessId").Integer(1, UINT32_MAX));
+            const auto& stamp = reply.At(L"readyProcessCreationTime").String(16);
+            if (stamp.size() != 16 || stamp.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos)
+                throw Invalid("invalid-ready-process");
+            for (auto c : stamp) {
+                const unsigned digit = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : c - L'A' + 10;
+                result.processCreated = (result.processCreated << 4) | digit;
+            }
+        } catch (const Invalid&) { throw InvalidHandoff{}; }
     } else throw Invalid("invalid-reply-status");
     return result;
 }

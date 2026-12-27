@@ -47,14 +47,21 @@ struct Key {
     Key(const Key&)=delete;
     Key& operator=(const Key&)=delete;
     ~Key(){BCryptDestroyKey(handle);}
-    Json Sign(const Json& doc) const {
+    Json SignPayload(const Json& doc) const {
         const auto bytes=automation::WriteJson(doc);
-        BYTE digest[32],signature[64]; DWORD n=sizeof(digest);
+        BYTE digest[32],signature[64];
+        DWORD digestSize=sizeof(digest), signatureSize=0;
         github::Check(CryptHashCertificate2(L"SHA256",0,nullptr,reinterpret_cast<const BYTE*>(bytes.data()),
-            static_cast<DWORD>(bytes.size()),digest,&n)!=FALSE);
-        github::Check(BCryptSignHash(handle,nullptr,digest,n,signature,sizeof(signature),&n,0)>=0 && n==64);
+            static_cast<DWORD>(bytes.size()),digest,&digestSize)!=FALSE && digestSize==sizeof(digest));
+        github::Check(BCryptSignHash(handle,nullptr,digest,sizeof(digest),signature,sizeof(signature),&signatureSize,0)>=0
+            && signatureSize==sizeof(signature));
         auto e=Json::Object();
-        e[L"keyId"]=Json(kid); e[L"document"]=Json(automation::FromUtf8(bytes)); e[L"signature"]=Json(HexBytes(signature));
+        e[L"document"]=Json(automation::FromUtf8(bytes)); e[L"signature"]=Json(HexBytes(signature));
+        return e;
+    }
+    Json Sign(const Json& doc) const {
+        auto e=SignPayload(doc);
+        e[L"keyId"]=Json(kid);
         return e;
     }
 };

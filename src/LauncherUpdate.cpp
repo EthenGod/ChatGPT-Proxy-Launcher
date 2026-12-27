@@ -10,7 +10,7 @@
 #include <thread>
 
 #ifdef LAUNCHER_TOML_REPAIR
-extern "C" size_t repair_mcp(const wchar_t*,size_t,const char*,size_t,const char*,size_t,BYTE*,size_t);
+#include "UpdateRepair.h"
 #endif
 
 namespace updates {
@@ -33,25 +33,18 @@ bool RepairTools(const setup::Paths& paths) {
     if (home.empty() || !companions::LocalPath(home.c_str())) return false;
     const auto path=setup::Join(home,L"config.toml");
     const auto receipt=path+L".launcher-owner";
-    automation::CheckPlainPath(receipt);
-    if (GetFileAttributesW(receipt.c_str())==INVALID_FILE_ATTRIBUTES)
-        return GetLastError()==ERROR_FILE_NOT_FOUND || GetLastError()==ERROR_PATH_NOT_FOUND;
+    if (automation::CheckPlainPath(receipt)==INVALID_FILE_ATTRIBUTES) return true;
     automation::UserLock lock;
     if (lock.Acquire(path,50)) return false;
-    automation::Handle pin(CreateFileW(receipt.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if (!pin) return false;
-    const auto header=automation::ReadBytes(receipt,256);
+    automation::Handle pin;
+    const auto header=automation::ReadLockedBytes(receipt,pin,256);
     if (header=="launcher-disabled") return true;
-    automation::CheckPlainPath(path);
-    const auto input=automation::ReadBytes(path,1024*1024);
-    std::vector<BYTE> output(1024*1024);
-    const auto n=repair_mcp(home.data(),home.size(),input.data(),input.size(),header.data(),header.size(),
-        output.data(),output.size());
-    if (!n || n>output.size()) return false;
-    output.resize(n);
-    if (input.size()==n && !memcmp(input.data(),output.data(),n)) return true;
-    return static_cast<bool>(setup::ReplaceCodexConfig(path,{input.begin(),input.end()},output,L"",nullptr));
+    const auto input=automation::ReadBytes(path,repair::Limit);
+    std::vector<BYTE> output;
+    if (!repair::Plan(home,input,header,output)) return false;
+    if (output.empty()) return true;
+    const std::string_view bytes(reinterpret_cast<const char*>(output.data()),output.size());
+    return static_cast<bool>(setup::ReplaceCodexConfig(path,input,bytes,L"",std::nullopt));
 #else
     (void)paths;
     return true;
@@ -61,7 +54,7 @@ int Repair(ULONGLONG stamp) {
     const auto start=GetTickCount64();
     setup::Paths paths;
     automation::UserLock lock;
-    if (!setup::GetPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
+    if (!setup::GetRepairPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
     const auto previous=ReadTime(L"Desktop");
     if (!previous || previous==stamp) return 0;
     bool ok=true;
@@ -80,6 +73,7 @@ int Repair(ULONGLONG stamp) {
     return ok?0:1;
 }
 bool Toast(const Recommendation& choice) {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     namespace w=winrt::Windows::UI::Notifications;
     constexpr wchar_t app[]=L"Community.ChatGPTLauncher.Updates";
     const auto key=std::wstring(L"Software\\Classes\\AppUserModelId\\")+app;
@@ -102,20 +96,25 @@ int CheckInstalled() {
     Require(Env(L"CGL_ENTRY_ID")==CheckerId && Env(L"CGL_CHAIN_PROTOCOL")==L"1");
     automation::UserLock instance;
     if (instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0)) return 0;
-    const auto file=PathVariable(L"CGL_CONTEXT_FILE");
-    Require(!file.empty() && companions::LocalPath(file.c_str()));
-    automation::CheckPlainPath(file);
-    const auto payload=automation::ParseJson(automation::ReadBytes(file));
-    Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
-        payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
-    const auto schedule=ParseSchedule(payload.At(L"input").At(L"config"));
-    const auto now=Now();
-    if (!Due(now,ReadTime(schedule.last),ReadTime(L"Retry"),schedule.hours)) return 0;
-    const auto version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
-    Require(!version.empty());
+    // Keep just the validated schedule and version while waiting for the network.
+    Schedule schedule{};
+    ULONGLONG now=0;
+    std::wstring version;
+    {
+        const auto file=PathVariable(L"CGL_CONTEXT_FILE");
+        Require(!file.empty() && companions::LocalPath(file.c_str()));
+        const auto payload=automation::ParseJson(automation::ReadBytes(file));
+        Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
+            payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
+        schedule=ParseSchedule(payload.At(L"input").At(L"config"));
+        now=Now();
+        if (!Scheduled(schedule,now,ReadTime)) return 0;
+        version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
+        Require(!version.empty());
+    }
     try {
-        const auto until=Time(Read(L"Rate"),L"until");
-        if (until>now && until-now<=86400) { SetTime(L"Retry",until); return 0; }
+        const auto until=RateUntil();
+        if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
         api::Transport get(4500);
         const auto choice=Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version));
         SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
@@ -144,11 +143,11 @@ int CheckInstalled() {
 int wmain(int argc,wchar_t** argv) try {
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)) return 2;
     TOKEN_ELEVATION e{}; DWORD n=0;
-    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&e,sizeof(e),&n) || e.TokenIsElevated) return 2;
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&e,sizeof(e),&n) || n!=sizeof(e) || e.TokenIsElevated) return 2;
     if (argc==3 && !wcscmp(argv[1],L"--repair")) {
         const auto stamp=std::stoull(argv[2]);
         if (stamp<2 || std::to_wstring(stamp)!=argv[2]) return 2;
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
         return updates::Repair(stamp);
     }
     if (argc!=2 || wcscmp(argv[1],L"--check")) return 2;

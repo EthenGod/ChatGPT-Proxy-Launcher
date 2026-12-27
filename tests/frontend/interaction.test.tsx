@@ -304,6 +304,10 @@ describe('settings prototype behavior', () => {
       expect(toggle).toHaveAttribute('aria-checked', checked === 'true' ? 'false' : 'true')
       await user.keyboard(' ')
       expect(toggle).toHaveAttribute('aria-checked', checked)
+      await user.keyboard('{Enter}')
+      expect(toggle).toHaveAttribute('aria-checked', checked === 'true' ? 'false' : 'true')
+      await user.keyboard('{Enter}')
+      expect(toggle).toHaveAttribute('aria-checked', checked)
     }
     await user.click(screen.getByRole('heading', { name: '代理' }))
     expect(screen.getByRole('switch', { name: '使用指定代理' })).toHaveAttribute('aria-checked', 'true')
@@ -988,6 +992,57 @@ describe('settings prototype behavior', () => {
       expect(dialog).toHaveTextContent(label)
       expect(dialog).toHaveTextContent(badge)
     })
+  it('skips unrelated program rows during edits but reads a replacement on focus', async () => {
+    const service = new MockSetupService('normal', 0)
+    const draw = vi.fn()
+    const entry = { id: 'sample', status: 'ordinary' as const, name: 'sample.cmd', path: 'D:\\sample.cmd', arguments: '',
+      get icon() { draw(); return undefined } }
+    const list = vi.spyOn(service, 'listPrograms').mockResolvedValue({ entries: [entry], incomplete: false })
+    mount(service, true)
+    await screen.findByText('sample.cmd')
+    const directory = screen.getByRole('textbox', { name: '部署目录' })
+    expect(draw).toHaveBeenCalled()
+    draw.mockClear()
+    for (const value of ['D:\\a', 'D:\\ab', 'D:\\abc']) fireEvent.change(directory, { target: { value } })
+    expect(directory).toHaveValue('D:\\abc')
+    expect(draw).not.toHaveBeenCalled()
+    expect(list).toHaveBeenCalledOnce()
+    list.mockResolvedValueOnce({ entries: [{ ...entry, name: 'changed.cmd' }], incomplete: false })
+    fireEvent.focus(window)
+    await screen.findByText('changed.cmd')
+    expect(screen.queryByText('sample.cmd')).toBeNull()
+  })
+  it('updates hidden launch details on an otherwise identical row after refresh', async () => {
+    const service = new MockSetupService('normal', 0)
+    const row = { id: 'sample', status: 'ordinary' as const, name: 'sample.cmd', path: 'D:\\sample.cmd',
+      arguments: '--before', revision: 'on:1:2:3' }
+    let finish!: (result: ProgramList) => void
+    vi.spyOn(service, 'listPrograms').mockResolvedValueOnce({ entries: [row], incomplete: false })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { user } = mount(service, true)
+    const item = (await screen.findByText(row.name)).closest('li')!
+    const toggle = within(item).getByRole('switch')
+    const change = vi.spyOn(service, 'setProgramEnabled')
+    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.focus(window)
+    const results = item.closest('.program-results')!
+    expect(results).toHaveAttribute('data-refreshing')
+    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(results).not.toHaveAttribute('data-refreshing'))
+    expect(toggle).toBeDisabled()
+    fireEvent.click(toggle)
+    expect(change).not.toHaveBeenCalled()
+    await act(async () => finish({ entries: [{ ...row, arguments: '--after' }], incomplete: false }))
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+    expect(results).not.toHaveAttribute('data-refreshing')
+    expect(toggle).toBeEnabled()
+    await user.click(within(item).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText('--after')).toBeVisible()
+    expect(dialog.queryByText('--before')).toBeNull()
+  })
   it('keeps program results, empty states and errors visible while refreshing', async () => {
     const service = new MockSetupService('first', 0)
     let finish!: (result: ProgramList) => void
@@ -1577,6 +1632,48 @@ describe('settings prototype behavior', () => {
     expect(openProgramLink).toHaveBeenLastCalledWith('org.example.tool', 'issuesUrl', display.issuesUrl, false)
     expect(await dialog.findByText(/无法打开链接/)).toBeInTheDocument()
     expect(service.calls.save).toBe(0)
+  })
+  it('keeps translated list order and open details in sync across focus and proof updates', async () => {
+    Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' })
+    const source = new MockSetupService('normal', 0)
+    const item = { id: 'org.example.tool', name: 'A', status: 'adapted' as const, path: 'tool.exe', arguments: '',
+      candidate: 'b'.repeat(64), display: { version: '1.0.0', displayName: 'Default', description: 'Original',
+        translations: { 'zh-CN': { displayName: 'Z 工具', description: '整理任务' } } } }
+    source.programs = [item, { id: 'org.example.other', name: 'B', status: 'adapted', path: 'other.exe', arguments: '' }]
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const service = Object.assign(source, { verifySources: vi.fn(async (items: { id: string; candidate: string }[]) => {
+      await pending
+      return items.map(entry => ({ ...entry, sourceProof: 'c'.repeat(64), verificationKind: 'source' as const,
+        verification: 'https://github.com/example/tool/releases/tag/v1.0.0', remainingMs: 60_000 }))
+    }) })
+    const { user } = mount(service, true)
+    await screen.findByText('Default')
+    await user.click(screen.getByRole('button', { name: 'Language' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '简体中文' }))
+    const row = (await screen.findByText('Z 工具')).closest('li')!
+    expect(service.verifySources).toHaveBeenCalledOnce()
+    expect(service.calls.list).toBe(1)
+    expect(row.previousElementSibling).toHaveTextContent('B')
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(dialog.getByText('整理任务')).toBeVisible()
+    await act(async () => { finish(); await pending })
+    await dialog.findByText('发布来源匹配')
+    expect(dialog.getByText('Z 工具')).toBeVisible()
+    expect(dialog.getByText('整理任务')).toBeVisible()
+    const measure = vi.spyOn(row, 'getBoundingClientRect')
+    fireEvent.focus(window)
+    await waitFor(() => expect(service.verifySources).toHaveBeenCalledTimes(2))
+    expect(measure).not.toHaveBeenCalled()
+    expect(dialog.getByText('整理任务')).toBeVisible()
+    item.display.translations['zh-CN'] = { displayName: 'A 工具', description: '更新说明' }
+    fireEvent.focus(window)
+    await dialog.findByText('更新说明')
+    expect(dialog.getByText('A 工具')).toBeVisible()
+    expect(row.nextElementSibling).toHaveTextContent('B')
+    expect(measure).toHaveBeenCalled()
+    expect(service.verifySources).toHaveBeenLastCalledWith([{ id: item.id, candidate: item.candidate }], false)
   })
   it('opens the full program path and arguments from the keyboard and returns to the same row', async () => {
     const { user, service } = mount(new MockSetupService('programs', 0), true)

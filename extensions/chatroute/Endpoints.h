@@ -100,31 +100,55 @@ struct OwnerRows {
     }
 };
 // The dispatcher may screen SYNs already returned by ONE receive together.
-// Never use this snapshot to authorize a redirect, or for later receives.
+// Keep the two families separate when Windows interleaves their connections.
+// Neither snapshot authorizes a redirect or survives the next receive.
 struct TcpOwners {
-    OwnerRows rows{16384,16*1024*1024};
-    ADDRESS_FAMILY family=AF_UNSPEC;
-    void invalidate() { family=AF_UNSPEC; }
+    static constexpr DWORD limit=16*1024*1024,keep=512*1024;
+    struct Snapshot {
+        OwnerRows rows{16384,limit};
+        bool fresh=false;
+    } v4,v6;
+    void invalidate() { v4.fresh=v6.fresh=false; }
     void beforeReceive() {
+        // Do not let a large, unused family evict the active one every batch.
+        const bool prefer6=v6.fresh && (!v4.fresh || v6.rows.capacity>v4.rows.capacity);
+        auto& first=prefer6 ? v6.rows : v4.rows;
+        auto& second=prefer6 ? v4.rows : v6.rows;
+        first.releasePeak(keep);
+        second.releasePeak(keep-first.capacity);
         invalidate();
-        rows.releasePeak(512*1024);
     }
     template<class Query=decltype(&GetExtendedTcpTable)>
     DWORD lookup(const Endpoint& from,const Endpoint& to,Query query=GetExtendedTcpTable) {
         if(from.si_family!=to.si_family || (from.si_family!=AF_INET && from.si_family!=AF_INET6))return 0;
-        if(family!=from.si_family) {
-            invalidate();
-            const auto stride=from.si_family==AF_INET6 ? sizeof(MIB_TCP6ROW_OWNER_PID) : sizeof(MIB_TCPROW_OWNER_PID);
-            if(!rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
+        const bool ipv6=from.si_family==AF_INET6;
+        auto& table=ipv6 ? v6 : v4;
+        if(!table.fresh) {
+            const auto stride=ipv6 ? sizeof(MIB_TCP6ROW_OWNER_PID) : sizeof(MIB_TCPROW_OWNER_PID);
+            // Preserve one shared memory budget, even for two large tables.
+            auto allocate=[&](DWORD bytes) {
+                auto& other=ipv6 ? v4 : v6;
+                // A shrink keeps the old allocation until its replacement succeeds.
+                if(table.rows.capacity>limit-bytes)return static_cast<BYTE*>(nullptr);
+                if(other.rows.capacity>limit-bytes-table.rows.capacity) {
+                    other.fresh=false;
+                    other.rows.releasePeak(0);
+                }
+                return OwnerRows::allocate(bytes);
+            };
+            if(!table.rows.read(static_cast<DWORD>(stride),[&](BYTE* data,DWORD* size){
                 return query(data,size,FALSE,from.si_family,TCP_TABLE_OWNER_PID_CONNECTIONS,0);
-            }))return 0;
-            family=from.si_family;
+            },allocate)) {
+                invalidate();
+                return 0;
+            }
+            table.fresh=true;
         }
-        return find(from,to);
+        return find(table.rows,from,to);
     }
     template<class Query=decltype(&GetExtendedTcpTable)>
     bool confirm(const Endpoint& from,const Endpoint& to,DWORD pid,Query query=GetExtendedTcpTable) {
-        invalidate();
+        (from.si_family==AF_INET6 ? v6 : v4).fresh=false;
         const bool match=pid && lookup(from,to,query)==pid;
         // This newer table can screen the next SYN in this batch. Each
         // redirect still needs a separate refresh immediately beforehand.
@@ -132,9 +156,9 @@ struct TcpOwners {
         return match;
     }
 private:
-    DWORD find(const Endpoint& from,const Endpoint& to) const;
+    static DWORD find(const OwnerRows& rows,const Endpoint& from,const Endpoint& to);
 };
-inline DWORD TcpOwners::find(const Endpoint& from,const Endpoint& to) const {
+inline DWORD TcpOwners::find(const OwnerRows& rows,const Endpoint& from,const Endpoint& to) {
     if (from.si_family == AF_INET6) {
         const auto table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(rows.data.get());
         for (DWORD k=0; k<table->dwNumEntries; ++k) {

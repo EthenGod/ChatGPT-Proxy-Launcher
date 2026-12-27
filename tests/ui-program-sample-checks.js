@@ -169,8 +169,8 @@ async page => {
   await page.keyboard.press('Tab');
   const archiveSwitch = group.getByRole('switch', { name: '启用 Meeting Notes and Transcription Archive' });
   if (!await archiveSwitch.evaluate(el => el === document.activeElement)) throw Error('Tab did not focus the switch');
-  for (const checked of [true, false]) {
-    await page.keyboard.press('Space');
+  for (const [key, checked] of [['Space', true], ['Enter', false]]) {
+    await page.keyboard.press(key);
     await group.getByRole('switch', { name: '启用 Meeting Notes and Transcription Archive', checked, disabled: false }).waitFor();
     if (await dialog.isVisible() || !await archiveSwitch.evaluate(el => el === document.activeElement)) throw Error('Switch lost focus or opened details');
   }

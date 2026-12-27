@@ -2,6 +2,7 @@
 #pragma once
 #include "AutomationIO.h"
 #include "FileSha256.h"
+#include <iterator>
 
 namespace updates {
 inline constexpr wchar_t CheckerId[]=L"io.github.ethengod.launcher-update";
@@ -34,6 +35,16 @@ inline ULONGLONG ReadTime(PCWSTR name) {
 inline bool SetTime(PCWSTR name,ULONGLONG value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_QWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
+inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
+    // No previous check or rate limit is the common case.
+    if (data.object.empty()) return 0;
+    try { return static_cast<ULONGLONG>(data.At(key).Integer(0,LLONG_MAX)); }
+    catch (...) { return 0; }
+}
+inline ULONGLONG RateUntil() { return Time(Read(L"Rate"),L"until"); }
+inline bool Backoff(ULONGLONG now,ULONGLONG until,ULONGLONG maximum=86400) {
+    return until>now && until-now<=maximum;
+}
 // The checker and the dispatcher must agree on the range and on the clock.
 // Changing channel must not inherit the previous channel's successful check.
 struct Schedule {
@@ -52,14 +63,34 @@ inline Schedule ParseSchedule(const Json& config) {
         static_cast<unsigned>(std::stoul(interval)),preview,important};
 }
 inline bool Due(ULONGLONG now,ULONGLONG last,ULONGLONG retry,unsigned hours) {
-    if (retry>now && retry-now<=86400) return false;
+    if (Backoff(now,retry)) return false;
     return !hours || !last || now<last || now-last>=3600ULL*hours;
+}
+template<class ReadClock>
+bool Scheduled(const Schedule& schedule,ULONGLONG now,ReadClock readClock) {
+    if (schedule.hours && !Due(now,readClock(schedule.last),0,schedule.hours)) return false;
+    return !Backoff(now,readClock(L"Retry"));
+}
+// Avoid pinning or starting the helper when the configurator has already
+// received a rate limit. The helper checks again immediately before networking.
+template<class ReadClock,class ReadRate>
+bool CheckDue(const Schedule& schedule,ULONGLONG now,ReadClock readClock,ReadRate readRate) {
+    return Scheduled(schedule,now,readClock) && !Backoff(now,readRate());
+}
+inline bool CheckDue(const Schedule& schedule,ULONGLONG now) {
+    return CheckDue(schedule,now,ReadTime,RateUntil);
 }
 inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
     return !recommended.empty() && (important || recommended!=delivered);
 }
-inline std::wstring Directory(const std::wstring& root) { return root+L"\\LauncherUpdate"; }
-inline std::wstring Image(const std::wstring& root) { return Directory(root)+L"\\"+CheckerFile; }
+inline constexpr wchar_t CheckerDirectory[]=L"\\LauncherUpdate";
+inline std::wstring Directory(const std::wstring& root) { return root+CheckerDirectory; }
+inline std::wstring Image(const std::wstring& root) {
+    std::wstring image;
+    image.reserve(root.size()+std::size(CheckerDirectory)+std::size(CheckerFile)-1);
+    image.append(root).append(CheckerDirectory).append(L"\\").append(CheckerFile);
+    return image;
+}
 // Returned bytes are valid only while the containing PE image remains mapped.
 inline std::string_view ResourceBytes(HMODULE module,WORD id,DWORD limit) noexcept {
     const auto res=FindResourceW(module,MAKEINTRESOURCEW(id),RT_RCDATA);
@@ -73,36 +104,66 @@ inline bool Pinned(const std::wstring& root,automation::Handle& lock) {
     const auto hash=ResourceBytes(nullptr,105,32);
     if (hash.size()!=32) return false;
     const auto image=Image(root);
-    automation::CheckPathUnderRoot(image,root);
+    if (!automation::PlainFileAvailable(automation::CheckPathUnderRoot(image,root))) return false;
     lock.Reset(CreateFileW(image.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_OPEN_NO_RECALL,nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
     return lock && GetFileInformationByHandle(lock.value,&info) && !info.nFileSizeHigh && info.nNumberOfLinks==1 &&
-        !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE)) &&
+        automation::PlainFileAvailable(info.dwFileAttributes) &&
         info.nFileSizeLow<=8*1024*1024 && integrity::MatchesSha256(lock.value,info.nFileSizeLow,hash.data());
 }
-// The launcher never opens TOML or .env. A changed desktop image is the only automatic trigger.
-inline void BeforeLaunch(const std::wstring& root,PCWSTR chat) noexcept try {
-    const auto previous=ReadTime(L"Desktop");
-    if (!previous || root.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(chat,GetFileExInfoStandard,&data)) return;
-    const auto stamp=(static_cast<ULONGLONG>(data.ftLastWriteTime.dwHighDateTime)<<32)|data.ftLastWriteTime.dwLowDateTime;
-    if (!stamp || stamp==previous) return;
-    // A fresh deployment may have been followed by a desktop update before its first run.
-    const auto retry=ReadTime(L"RepairRetry"),now=Now();
-    if (retry>now && retry-now<=300) return;
+inline bool RepairAllowed() {
     TOKEN_ELEVATION elevation{}; DWORD n=0;
-    if (!GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) ||
-        n!=sizeof(elevation) || elevation.TokenIsElevated) return;
-    automation::Handle pin;
-    if (!Pinned(root,pin)) return;
-    const auto image=Image(root);
-    auto cmd=automation::Quote(image)+L" --repair "+std::to_wstring(stamp);
-    STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
-        Directory(root).c_str(),&si,&pi)) return;
-    automation::Handle process(pi.hProcess),thread(pi.hThread);
-    WaitForSingleObject(process.value,1500);
+    return GetTokenInformation(GetCurrentProcessToken(),TokenElevation,&elevation,sizeof(elevation),&n) &&
+        n==sizeof(elevation) && !elevation.TokenIsElevated;
+}
+// The child repairs only owned user settings. The launcher can do its
+// independent taskbar check while the child starts, without a second thread.
+struct PendingRepair {
+    automation::Handle pin, process;
+    ULONGLONG started = 0;
+    static constexpr DWORD Budget = 1500;
+    void Start(const std::wstring& root, ULONGLONG stamp) {
+        if (!Pinned(root, pin)) return;
+        const auto image = Image(root);
+        std::wstring command;
+        command.reserve(image.size() + 32);
+        automation::AppendQuoted(command, image);
+        command.append(L" --repair ").append(std::to_wstring(stamp));
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, Directory(root).c_str(), &si, &pi)) return;
+        automation::Handle thread(pi.hThread);
+        process.Reset(pi.hProcess);
+        started = GetTickCount64();
+    }
+    template<class CheckShortcut, class Clock, class Wait>
+    void Finish(CheckShortcut check, Clock now, Wait wait) const noexcept {
+        check();
+        if (!process) return;
+        const auto elapsed = now() - started;
+        if (elapsed < Budget) wait(process.value, static_cast<DWORD>(Budget - elapsed));
+    }
+};
+// The launcher never opens TOML or .env. A changed desktop image is the only
+// automatic trigger, and offline repairs have a separate five-minute backoff.
+template<class GetRoot,class ReadClock,class Allowed,class Start>
+void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp,ReadClock readClock,Allowed allowed,Start start) noexcept try {
+    if (!stamp) return;
+    const auto previous=readClock(L"Desktop");
+    if (!previous || stamp==previous) return;
+    const auto retry=readClock(L"RepairRetry");
+    if ((retry && Backoff(Now(),retry,300)) || !allowed()) return;
+    const auto& root=getRoot();
+    if (!root.empty()) start(root,stamp);
 } catch (...) { /* Repair failure never blocks a normal launch. */ }
+template<class GetRoot, class CheckShortcut>
+inline void BeforeLaunch(GetRoot getRoot, ULONGLONG stamp, CheckShortcut check) noexcept {
+    PendingRepair repair;
+    BeforeLaunch(getRoot, stamp, ReadTime, RepairAllowed,
+        [&](const std::wstring& root, ULONGLONG value) { repair.Start(root, value); });
+    repair.Finish(check, GetTickCount64, WaitForSingleObject);
+}
 }

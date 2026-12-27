@@ -1,10 +1,13 @@
-@import 'tailwindcss' source('../');
+@import 'tailwindcss' source(none);
 @import '@radix-ui/colors/gray.css';
 @import '@radix-ui/colors/blue.css';
 @import '@radix-ui/colors/red.css';
 @import '@radix-ui/colors/gray-dark.css';
 @import '@radix-ui/colors/blue-dark.css';
 @import '@radix-ui/colors/red-dark.css';
+
+/* Scan JSX templates only. Plain TypeScript contains animation properties, not utility classes. */
+@source '../**/*.tsx';
 
 :root { color-scheme: dark; font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif; background: var(--gray-1); color: var(--gray-12); }
 :root.light { color-scheme: light; }

@@ -61,7 +61,8 @@ static DWORD NewestPackage(PWSTR const* names, UINT32 count, PCWSTR& newest) {
     return newest ? ERROR_SUCCESS : ERROR_NOT_FOUND;
 }
 
-static DWORD FindExecutable(wchar_t* executable, size_t capacity) {
+static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* stamp = nullptr) {
+    if (stamp) *stamp = 0;
     DWORD lastError = ERROR_RETRY;
     // A store update can replace the package between enumeration and path lookup.
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -96,57 +97,65 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity) {
         if (!length || length==capacity) return ERROR_INVALID_DATA;
         if (length + sizeof(suffix) / sizeof(wchar_t) > capacity) return ERROR_FILENAME_EXCED_RANGE;
         CopyMemory(executable + length, suffix, sizeof(suffix));
-        DWORD attributes = GetFileAttributesW(executable);
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW(executable, GetFileExInfoStandard, &data)) {
             lastError = GetLastError();
             if (PathChanged(lastError)) continue;
             return lastError;
         }
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) return ERROR_FILE_NOT_FOUND;
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return ERROR_FILE_NOT_FOUND;
+        // Bind the optional repair trigger to the same package observation.
+        if (stamp) *stamp = (static_cast<ULONGLONG>(data.ftLastWriteTime.dwHighDateTime) << 32)
+            | data.ftLastWriteTime.dwLowDateTime;
         return ERROR_SUCCESS;
     }
     return lastError;
 }
 
-static size_t CommandCapacity(PCWSTR executable, PCWSTR arguments) {
-    const size_t pathLength = wcslen(executable), argumentLength = wcslen(arguments);
+static size_t CommandCapacity(std::wstring_view executable, std::wstring_view arguments) {
+    const size_t pathLength = executable.size(), argumentLength = arguments.size();
     if (!pathLength || pathLength > 32767 || argumentLength > 32767) return 0;
     const size_t required = pathLength + argumentLength + (argumentLength ? 4 : 3);
     return required <= 32767 ? required : 0;
 }
 
-static DWORD BuildCommand(PCWSTR executable, PCWSTR arguments, wchar_t* command, size_t capacity) {
+static DWORD BuildCommand(std::wstring_view executable, std::wstring_view arguments, wchar_t* command, size_t capacity) {
     const size_t required = CommandCapacity(executable, arguments);
     if (!required || required > capacity) return ERROR_FILENAME_EXCED_RANGE;
-    const size_t pathLength = wcslen(executable), argumentLength = wcslen(arguments);
+    const size_t pathLength = executable.size(), argumentLength = arguments.size();
     // Explicit application path plus a quoted argv[0]. Preserve the argument tail exactly.
     command[0] = L'"';
-    CopyMemory(command + 1, executable, pathLength * sizeof(wchar_t));
+    CopyMemory(command + 1, executable.data(), pathLength * sizeof(wchar_t));
     command[pathLength + 1] = L'"';
     size_t offset = pathLength + 2;
-    if (argumentLength) command[offset++] = L' ';
-    CopyMemory(command + offset, arguments, (argumentLength + 1) * sizeof(wchar_t));
+    if (argumentLength) {
+        command[offset++] = L' ';
+        CopyMemory(command + offset, arguments.data(), argumentLength * sizeof(wchar_t));
+    }
+    command[offset + argumentLength] = L'\0';
     return ERROR_SUCCESS;
 }
 
 static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cwd, int show, wchar_t* environment,
                                   PCWSTR alias = nullptr) {
-    const size_t required = CommandCapacity(executable, arguments);
+    const std::wstring_view image(executable), tail(arguments);
+    const size_t required = CommandCapacity(image, tail);
     if (!required) return ERROR_FILENAME_EXCED_RANGE;
-    const size_t length = wcslen(executable);
     PCWSTR separator = wcsrchr(executable, L'\\');
     if (!separator) return ERROR_BAD_PATHNAME;
-    // Command and optional working directory share one short-lived allocation.
-    Buffer storage((required + (cwd ? 0 : length + 1)) * sizeof(wchar_t));
-    if (!storage.get()) return ERROR_NOT_ENOUGH_MEMORY;
-    PWSTR command = static_cast<PWSTR>(storage.get());
-    DWORD result = BuildCommand(executable, arguments, command, required);
+    // CreateProcessW may modify the command. Do not reuse it across calls.
+    wchar_t local[512];
+    size_t directoryLength = static_cast<size_t>(separator - executable);
+    if (directoryLength == 2 && executable[1] == L':') ++directoryLength; // Keep the slash in C:\.
+    const size_t units = required + (cwd ? 0 : directoryLength + 1);
+    std::optional<Buffer> storage;
+    PWSTR command = units <= _countof(local) ? local
+        : static_cast<PWSTR>(storage.emplace(units * sizeof(wchar_t)).get());
+    if (!command) return ERROR_NOT_ENOUGH_MEMORY;
+    DWORD result = BuildCommand(image, tail, command, required);
     if (result) return result;
     if (!cwd) {
         PWSTR directory = command + required;
-        size_t directoryLength = static_cast<size_t>(separator - executable);
-        // Preserve the slash of a drive root: C:\app.exe must use C:\, not C:.
-        if (directoryLength == 2 && executable[1] == L':') ++directoryLength;
         CopyMemory(directory, executable, directoryLength * sizeof(wchar_t));
         directory[directoryLength] = L'\0';
         cwd = directory;
@@ -163,8 +172,8 @@ static DWORD StartWithEnvironment(PCWSTR executable, PCWSTR arguments, PCWSTR cw
     return ERROR_SUCCESS;
 }
 
-static DWORD StartApplication(PCWSTR executable, PCWSTR arguments, PCWSTR cwd = nullptr, int show = -1) {
-    return StartWithEnvironment(executable, arguments, cwd, show, nullptr);
+static DWORD StartApplication(PCWSTR executable, PCWSTR arguments, PCWSTR cwd = nullptr, int show = -1, PWSTR environment = nullptr) {
+    return StartWithEnvironment(executable, arguments, cwd, show, environment);
 }
 
 static std::wstring_view NodeProxyName(std::wstring_view key) noexcept {
@@ -215,10 +224,12 @@ static void WriteText(DWORD stream, PCWSTR text) {
     }
     const int bytes = WideCharToMultiByte(CP_UTF8, 0, text, length, nullptr, 0, nullptr, nullptr);
     if (!bytes) return;
-    Buffer encoded(bytes);
-    if (!encoded.get()) return;
-    WideCharToMultiByte(CP_UTF8, 0, text, length, static_cast<char*>(encoded.get()), bytes, nullptr, nullptr);
-    WriteFile(output, encoded.get(), bytes, &written, nullptr);
+    char local[512];
+    std::optional<Buffer> storage;
+    char* encoded = bytes <= static_cast<int>(sizeof(local)) ? local
+        : static_cast<char*>(storage.emplace(bytes).get());
+    if (!encoded || WideCharToMultiByte(CP_UTF8, 0, text, length, encoded, bytes, nullptr, nullptr) != bytes) return;
+    WriteFile(output, encoded, bytes, &written, nullptr);
 }
 
 static int ReportError(DWORD error) {
@@ -256,15 +267,15 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
         return status;
     };
     // Most package paths fit in 1 KiB. Keep the existing long-path ceiling on overflow.
-    constexpr size_t commonCapacity=512;
+    wchar_t local[512];
     std::optional<Buffer> storage;
-    auto* chat=static_cast<PWSTR>(storage.emplace(commonCapacity*sizeof(wchar_t)).get());
-    if (!chat) return error(ERROR_NOT_ENOUGH_MEMORY);
-    DWORD result=FindExecutable(chat,commonCapacity);
+    auto* chat = local;
+    ULONGLONG stamp = 0;
+    DWORD result = FindExecutable(chat, _countof(local), &stamp);
     if (result==ERROR_INSUFFICIENT_BUFFER || result==ERROR_FILENAME_EXCED_RANGE) {
         chat=static_cast<PWSTR>(storage.emplace(PathCapacity*sizeof(wchar_t)).get());
         if (!chat) return error(ERROR_NOT_ENOUGH_MEMORY);
-        result=FindExecutable(chat,PathCapacity);
+        result = FindExecutable(chat, PathCapacity, &stamp);
     }
     if (result) return error(result, notice::Stage::Find);
     if (invocation.mode == chain::Invocation::Mode::Check) {
@@ -280,12 +291,14 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
     if (!CommandCapacity(chat, forwarded))
         return error(ERROR_FILENAME_EXCED_RANGE);
 #ifndef CHATGPT_NO_USER_REPAIR
-    try {
-        if (invocation.options.root.empty()) invocation.options.root = chain::RootDirectory();
-        updates::BeforeLaunch(invocation.options.root,chat);
-    } catch (...) { /* The optional repair cannot prevent launching ChatGPT. */ }
-#endif
+    updates::BeforeLaunch([&]() -> const std::wstring& {
+        auto& root = invocation.options.root;
+        if (root.empty()) root = chain::RootDirectory();
+        return root;
+    }, stamp, [&]() noexcept { RepairTaskbarShortcut(chat); });
+#else
     RepairTaskbarShortcut(chat);
+#endif
     packaged::StartResult start{};
     try { start=StartPackagedChat(chat,invocation); }
     catch (const std::bad_alloc&) { return error(ERROR_NOT_ENOUGH_MEMORY); }
@@ -312,12 +325,7 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
             chain::NotifyLaunch(invocation.options,notice::Stage::Result,invocation.writeError);
         return status;
     } catch (...) {
-        int status=0;
-        if (explicitChain) try {
-            auto report=automation::Json::Object(); report[L"entries"]=automation::Json::Array();
-            report[L"exitCode"]=automation::Json::Number(10); report[L"chainStatus"]=automation::Json(L"partial");
-            status=invocation.Finish(0,&report);
-        } catch (...) { status=70; invocation.writeError=ERROR_NOT_ENOUGH_MEMORY; }
+        const int status=explicitChain ? invocation.Finish(0) : 0;
         chain::NotifyLaunch(invocation.options,notice::Stage::Chain,ERROR_GEN_FAILURE,nullptr,invocation.writeError);
         return status;
     }

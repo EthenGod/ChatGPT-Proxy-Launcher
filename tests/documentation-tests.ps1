@@ -28,6 +28,7 @@ function Resolve-PackagedLink([string]$Document, [string]$Target, [switch]$Allow
     throw "Link target missing from source package in ${Document}: $Target"
 }
 
+$userDocs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $count = 0
 foreach ($group in $groups) {
     $baseName = ($group -split '/')[-1]
@@ -35,6 +36,7 @@ foreach ($group in $groups) {
     $baseDownloads = $null
     foreach ($suffix in $suffixes) {
         $name = $group + $suffix + '.md'
+        [void]$userDocs.Add($name)
         $path = Join-Path $ProjectRoot $name
         $text = [IO.File]::ReadAllText($path)
         if ($sources -cnotcontains $name) { throw "Document missing from release sources: $name" }
@@ -99,10 +101,23 @@ foreach ($group in $groups) {
 }
 Write-Host "PASS documentation: $count documents, language navigation, local links, UI captions, identical commands/downloads and source-package inclusion"
 
-# Developer docs are Chinese reference material. Validate their local links and runnable syntax too.
-$developerDocs = @('docs/developer-guide.md', 'docs/automation-usage.md', 'docs/automation-design.md',
-    'docs/companion-protocol-v1.md', 'docs/companion-adaptation.md', 'docs/automation-maintenance.md', 'docs/ui-refactor.md',
-    'docs/notice-errors.md', 'docs/launcher-review.md', 'docs/chatroute.md', 'docs/companion-elevation.md')
+# The archive has no .git directory. Derive the map and developer pages from
+# the same source list used for packaging, excluding localized user guides.
+$developerDocs = @('AGENTS.md', 'HANDOFF.md', 'docs/developer-guide.md')
+$developerDocs += @($sources | Where-Object {
+    $_ -cmatch '^docs/[^/]+\.md$' -and $_ -cne 'docs/developer-guide.md' -and !$userDocs.Contains($_)
+})
+$folders = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($file in $sources) {
+    for ($i = $file.IndexOf('/'); $i -ge 0; $i = $file.IndexOf('/', $i + 1)) {
+        [void]$folders.Add($file.Substring(0, $i + 1))
+    }
+}
+$guide = [IO.File]::ReadAllText((Join-Path $ProjectRoot 'docs/developer-guide.md'))
+foreach ($folder in $folders) {
+    if (!$guide.Contains("[$folder](../$folder)")) { throw "Missing project map entry: $folder" }
+}
+Write-Host "PASS project map: $($folders.Count) source directories"
 $powerShellBlocks = 0; $jsonBlocks = 0
 foreach ($name in $developerDocs) {
     $path = Join-Path $ProjectRoot $name

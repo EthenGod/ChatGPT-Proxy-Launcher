@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/CompanionRunner.h"
+#include "../src/CompanionProtocol.h"
 #include <winsock2.h>
 #include <atomic>
 #include "../src/LauncherAutomation.h"
@@ -15,11 +16,37 @@
 static unsigned notifications = 0, legacyCalls = 0;
 static notice::Report lastNotice;
 static bool rejectJob = false, rejectJobQuery = false;
+static unsigned taskExitReads = 0, jobChecks = 0, stableWaits = 0, memberWaits = 0;
+static bool rejectMemberList = false;
+enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting, LateFirst, LateExit };
+static Family familySample = Family::Actual;
+static unsigned accountingReads = 0;
+static ULONGLONG contextDelay = 0;
+enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory, AfterDrain };
+static Handoff handoff = Handoff::Normal;
+static bool measuringReady = false, rejectExistingWait = false;
+static bool failCheckerCollection = false;
+static BOOL WINAPI TestExitCode(HANDLE process, LPDWORD result) {
+    ++taskExitReads;
+    if (std::exchange(failCheckerCollection, false)) throw std::bad_alloc();
+    if (familySample == Family::LateExit) contextDelay = 3050;
+    return GetExitCodeProcess(process, result);
+}
+static DWORD WINAPI TestWaitMany(DWORD n, const HANDLE* handles, BOOL all, DWORD ms) {
+    if (all && ms) {
+        ++memberWaits;
+        if (familySample == Family::MemberTimeout) return WAIT_TIMEOUT;
+    }
+    if (measuringReady && n == 1 && ms && ms <= automation::contract::StabilityMs) ++stableWaits;
+    return WaitForMultipleObjects(n, handles, all, ms);
+}
 static thread_local PCWSTR syntheticEnvironment = nullptr;
 static std::wstring protocolTempRoot;
 static bool measureDispatch = false;
 static size_t dispatchAllocations = 0, dispatchBytes = 0;
 static LARGE_INTEGER dispatchStarted{}, dispatchCreated{};
+static const chain::Entry* monitoredInput = nullptr;
+static bool inputsReleased = false;
 static bool checkLaunchLifetime = false, launchScratchReleased = false, launchThreadClosed = false;
 static HANDLE launchedProcess = nullptr, launchedThread = nullptr;
 static PWSTR failedFolderBuffer = nullptr;
@@ -32,8 +59,27 @@ static void WINAPI TestTaskFree(void* value) {
     if (value == failedFolderBuffer) failedFolderBuffer = nullptr;
     CoTaskMemFree(value);
 }
-static bool slowContext = false;
-static ULONGLONG contextDelay = 0;
+static bool slowContext = false, lateWake = false;
+static void WINAPI TestSleep(DWORD ms) {
+    if (lateWake) contextDelay = automation::contract::BudgetDefaultMs - 500;
+    else Sleep(ms);
+}
+namespace chain {
+static ReadyReply TestReply(const std::string& bytes, const ReplyIdentity& identity) {
+    // Simulate a reply becoming readable only when the last descendant exits.
+    if (handoff == Handoff::AfterDrain && accountingReads < 2) throw automation::Invalid("incomplete-reply");
+    auto reply = ParseReadyReply(bytes, identity);
+    if (reply.kind == ReplyKind::AlreadyRunning) switch (handoff) {
+        case Handoff::Late: contextDelay = 3050; break;
+        case Handoff::Short: contextDelay = 2350; break;
+        case Handoff::Reused: ++reply.processCreated; break;
+        case Handoff::Busy: throw automation::IoError(ERROR_SHARING_VIOLATION);
+        case Handoff::OutOfMemory: throw std::bad_alloc();
+        default: break;
+    }
+    return reply;
+}
+}
 static ULONGLONG WINAPI TestTickCount() { return GetTickCount64() + contextDelay; }
 static DWORD WINAPI TestTempPath(DWORD capacity, LPWSTR buffer) {
     if (slowContext) contextDelay = 1500;
@@ -45,6 +91,10 @@ static DWORD WINAPI TestTempPath(DWORD capacity, LPWSTR buffer) {
 static BOOL WINAPI TestCreateProcess(LPCWSTR app, LPWSTR command, LPSECURITY_ATTRIBUTES processSecurity,
     LPSECURITY_ATTRIBUTES threadSecurity, BOOL inherit, DWORD flags, LPVOID environment,
     LPCWSTR directory, LPSTARTUPINFOW startup, LPPROCESS_INFORMATION process) {
+    if (monitoredInput) {
+        inputsReleased = !monitoredInput->arguments.capacity() && monitoredInput->config.object.empty() &&
+            monitoredInput->config.array.empty() && monitoredInput->config.text.empty();
+    }
     if (measureDispatch) {
         dispatchAllocations = memory_fault::calls; dispatchBytes = memory_fault::bytes;
         QueryPerformanceCounter(&dispatchCreated);
@@ -58,6 +108,10 @@ static BOOL WINAPI TestCreateProcess(LPCWSTR app, LPWSTR command, LPSECURITY_ATT
     return created;
 }
 static DWORD WINAPI TestWaitForProcess(HANDLE handle, DWORD timeout) {
+    if (rejectExistingWait && !timeout && GetProcessId(handle) == GetCurrentProcessId()) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return WAIT_FAILED;
+    }
     if (checkLaunchLifetime && handle == launchedProcess) {
         DWORD flags = 0;
         launchThreadClosed = !GetHandleInformation(launchedThread, &flags) && GetLastError() == ERROR_INVALID_HANDLE;
@@ -77,8 +131,35 @@ static HANDLE WINAPI TestCreateJob(LPSECURITY_ATTRIBUTES attributes, LPCWSTR nam
     return CreateJobObjectW(attributes, name);
 }
 static BOOL WINAPI TestQueryJob(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID value, DWORD size, LPDWORD returned) {
-    if (rejectJobQuery) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    ++jobChecks;
+    if (rejectJobQuery || (rejectMemberList && kind == JobObjectBasicProcessIdList)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    if (familySample != Family::Actual) {
+        if (kind == JobObjectBasicAccountingInformation && size >= sizeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)) {
+            auto* info = static_cast<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION*>(value);
+            ++accountingReads;
+            info->ActiveProcesses = accountingReads == 1 && familySample != Family::LateFirst && familySample != Family::LateExit ? 1 : 0;
+            if (familySample == Family::LateFirst) contextDelay = 3050;
+            if (familySample == Family::LateAccounting && accountingReads == 2) contextDelay = 3050;
+            return TRUE;
+        }
+        if (kind == JobObjectBasicProcessIdList && size >= sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST)) {
+            JOBOBJECT_BASIC_PROCESS_ID_LIST list{};
+            if (familySample != Family::Drained) {
+                list.NumberOfAssignedProcesses = list.NumberOfProcessIdsInList = 1;
+                list.ProcessIdList[0] = GetCurrentProcessId();
+            }
+            CopyMemory(value, &list, sizeof(list));
+            return TRUE;
+        }
+    }
     return QueryInformationJobObject(job, kind, value, size, returned);
+}
+static BOOL WINAPI TestIsMember(HANDLE process, HANDLE job, PBOOL member) {
+    if (familySample != Family::Actual && GetProcessId(process) == GetCurrentProcessId()) {
+        *member = familySample == Family::MemberTimeout;
+        return TRUE;
+    }
+    return IsProcessInJob(process, job, member);
 }
 namespace notice {
 static bool TestStartNotice(const std::wstring& payload) {
@@ -120,8 +201,11 @@ struct TestChainLock {
 }
 #include "../src/UpdateSchedule.h"
 namespace updates {
-static bool approved=false,notDue=false;
+static bool approved=false,notDue=false,rateLimited=false;
 static ULONGLONG FakeTime(PCWSTR key) { return notDue && !wcscmp(key,L"Last.Important")?Now():0; }
+static bool FakeCheckDue(const Schedule& schedule, ULONGLONG now) {
+    return CheckDue(schedule, now, FakeTime, [now] { return rateLimited ? now + 60 : 0ULL; });
+}
 static bool TestPinned(const std::wstring&,automation::Handle&) { return approved; }
 }
 namespace chain {
@@ -131,36 +215,55 @@ static automation::Json CountDeployment(const std::wstring& root) {
     return DeploymentInfo(root);
 }
 }
+namespace companions {
+static unsigned reserveScans = 0;
+static bool CountEntries(const std::wstring& folder, ULONGLONG deadline) {
+    ++reserveScans;
+    return HasEntries(folder, deadline);
+}
+}
+#define HasEntries CountEntries
 #define DeploymentInfo CountDeployment
-#define ReadTime FakeTime
+#define CheckDue FakeCheckDue
 #define Pinned TestPinned
 #define UserLock TestChainLock
 #define GetTokenInformation TestTokenInformation
 #define CreateJobObjectW TestCreateJob
 #define QueryInformationJobObject TestQueryJob
+#define IsProcessInJob TestIsMember
+#define ParseReadyReply TestReply
 #define GetEnvironmentStringsW TestEnvironmentStrings
 #define FreeEnvironmentStringsW TestFreeEnvironment
+#define Sleep TestSleep
 #define GetTickCount64 TestTickCount
 #define GetTempPathW TestTempPath
 #define CreateProcessW TestCreateProcess
 #define WaitForSingleObject TestWaitForProcess
+#define WaitForMultipleObjects TestWaitMany
+#define GetExitCodeProcess TestExitCode
 #define SHGetKnownFolderPath TestKnownFolder
 #include "../src/CompanionRunner.cpp"
 #undef GetTokenInformation
 #undef UserLock
 #undef DeploymentInfo
-#undef ReadTime
+#undef HasEntries
+#undef CheckDue
 #undef Pinned
 #undef SHGetKnownFolderPath
 #undef native
 #undef CreateJobObjectW
 #undef QueryInformationJobObject
+#undef IsProcessInJob
+#undef ParseReadyReply
 #undef GetEnvironmentStringsW
 #undef FreeEnvironmentStringsW
 #undef GetTickCount64
+#undef Sleep
 #undef GetTempPathW
 #undef CreateProcessW
 #undef WaitForSingleObject
+#undef WaitForMultipleObjects
+#undef GetExitCodeProcess
 using automation::Json;
 using automation::Handle;
 using automation::Invalid;
@@ -185,7 +288,8 @@ static int Fixture(int argc, wchar_t** argv) {
     captured[L"protocol"] = Json(Env(L"CGL_CHAIN_PROTOCOL")); captured[L"runId"] = c.At(L"runId"); captured[L"token"] = c.At(L"token");
     wchar_t directory[32768]{}; GetCurrentDirectoryW(32768, directory); captured[L"directory"] = Json(directory);
     if (mode == L"child-alive" || mode == L"task-child") {
-        std::wstring command = automation::Quote(argv[0]) + L" --linger"; STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
+        std::wstring command = automation::Quote(argv[0]) + (config.Has(L"shortChild") ? L" --short-child" : L" --linger");
+        STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
         if (!CreateProcessW(argv[0], command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 90;
         Handle child(pi.hProcess), thread(pi.hThread); captured[L"childPid"] = Json::Number(pi.dwProcessId); captured[L"childCreated"] = Json(Stamp(child.value));
     }
@@ -199,13 +303,13 @@ static int Fixture(int argc, wchar_t** argv) {
         }
         return GetFileAttributesW(Env(L"CGL_CONTEXT_FILE").c_str())==INVALID_FILE_ATTRIBUTES?34:0;
     }
-    if (mode == L"task" || mode == L"task-child") return 0;
+    if (mode == L"task" || mode == L"task-child" || (mode == L"silent-once" && attempt == 1)) return 0;
     if (mode == L"idle30") { Sleep(31000); return 0; }
     if (mode == L"timeout") { Sleep(1800); return 0; }
     if (mode == L"late") Sleep(1500);
     auto reply = Json::Object(); reply[L"schemaVersion"] = Json::Number(1); reply[L"runId"] = c.At(L"runId");
     reply[L"attemptId"] = c.At(L"attemptId"); reply[L"token"] = c.At(L"token"); reply[L"status"] = Json(L"ready");
-    if ((mode == L"retry" && attempt == 1) || mode == L"permanent" || mode == L"child-alive") {
+    if ((mode == L"retry" && attempt == 1) || mode == L"permanent" || mode == L"child-alive" || mode == L"declined") {
         reply[L"status"] = Json(L"failed"); reply[L"errorCode"] = Json(L"fixture-failure"); reply[L"retryable"] = Json(mode != L"permanent");
     }
     if (mode == L"wrong-token") reply[L"token"] = Json(L"incorrect");
@@ -216,15 +320,20 @@ static int Fixture(int argc, wchar_t** argv) {
     if (mode == L"already-running") {
         const DWORD pid = static_cast<DWORD>(config.At(L"existingPid").Integer(1, MAXDWORD)); Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
         if (!process) return 91; reply[L"status"] = Json(L"already-running"); reply[L"readyProcessId"] = Json::Number(pid); reply[L"readyProcessCreationTime"] = Json(Stamp(process.value));
+        if (config.Has(L"badStamp")) reply[L"readyProcessCreationTime"].text.pop_back();
     }
     const auto path = c.At(L"replyPath").String(); Write(path + L".tmp", reply);
     if (!MoveFileExW((path + L".tmp").c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return 92;
+    if (mode == L"declined") {
+        Handle release(OpenEventW(SYNCHRONIZE, FALSE, config.At(L"release").String().c_str()));
+        return release && WaitForSingleObject(release.value, 20000) == WAIT_OBJECT_0 ? 0 : 94;
+    }
     if (mode == L"invalid-failure") { Sleep(1800); return 0; }
     if (reply.At(L"status").String() == L"failed" || mode == L"crash" || mode == L"already-running") return mode == L"crash" ? 4 : 0;
     Sleep(1300); return 0;
 }
 static std::wstring legacyAfter,releaseChecker;
-static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int) {
+static DWORD Legacy(PCWSTR, PCWSTR, PCWSTR, int, PWSTR) {
     ++legacyCalls;
     if (!releaseChecker.empty()) Write(releaseChecker,Json::Object(),true);
     return legacyAfter.empty() || GetFileAttributesW(legacyAfter.c_str()) != INVALID_FILE_ATTRIBUTES ? ERROR_SUCCESS : ERROR_NOT_READY;
@@ -257,13 +366,277 @@ struct Case {
         command.replaceManifest = replace; command.request = request; return setup::RunAutomation(command, paths, {nullptr, 0}, Disable, true);
     }
     void Register() { auto r = Call(L"companion-register"); if (r.At(L"exitCode").Integer(0, 255)) throw Invalid(automation::Utf8(r.At(L"code").String()).c_str()); }
-    Json Run() { chain::RunOptions o; o.root = paths.defaultDirectory; o.launcher = Join(root, L"ChatGPTProxyLauncher.exe"); o.feedback = 0; return chain::Run(o, L"C:\\isolated\\ChatGPT.exe", Legacy); }
+    Json Run(bool full = true) {
+        chain::RunOptions o;
+        o.root = paths.defaultDirectory;
+        o.launcher = Join(root, L"ChatGPTProxyLauncher.exe");
+        o.feedback = 0;
+        o.needResult = full;
+        return chain::Run(o, L"C:\\isolated\\ChatGPT.exe", Legacy);
+    }
     Json Capture(unsigned attempt = 1) { return automation::ParseJson(automation::ReadBytes(Join(root, L"capture-" + std::to_wstring(attempt) + L".json"))); }
 };
 static const Json& Last(const Json& report) { return report.At(L"entries").array.back(); }
 static ULONGLONG CpuTime() {
     FILETIME born{}, end{}, kernel{}, user{}; GetProcessTimes(GetCurrentProcess(), &born, &end, &kernel, &user);
     return (static_cast<ULONGLONG>(kernel.dwHighDateTime) << 32) + kernel.dwLowDateTime + (static_cast<ULONGLONG>(user.dwHighDateTime) << 32) + user.dwLowDateTime;
+}
+static int TargetIndexTests() {
+    std::array<std::wstring, automation::contract::Entries> paths;
+    chain::ActiveTargets index;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        paths[i] = L"C:\\目录\\É😀\\" + std::to_wstring((i * 17) % paths.size())
+            + std::wstring((i % 3) * 64, L'x') + L".exe";
+        index.Add(paths[i]);
+        for (size_t j = 0; j <= i; ++j) {
+            auto target = paths[j];
+            target[0] = L'c';
+            target[6] = L'é';
+            for (size_t attempt = 0; attempt < 3; ++attempt) {
+                const bool expected = std::any_of(paths.begin(), paths.begin() + i + 1,
+                    [&](const auto& path) { return automation::SamePath(path, target); });
+                {
+                    memory_fault::Scope fail(0);
+                    REQUIRE(index.Contains(target) == expected);
+                }
+                if (!attempt) target.back() = L'q';
+                else if (attempt == 1) target.append(64, L'x'); // Same length mask as the preceding query.
+            }
+        }
+    }
+    try { index.Add(paths[0]); REQUIRE(false); }
+    catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "entry-limit"); }
+    REQUIRE(index.Contains(paths[0]));
+    // Equal lengths deliberately defeat the length mask. Exercise both ends of
+    // the sorted range, gaps between entries and insertion after a lookup.
+    std::array<std::wstring, automation::contract::Entries> equal;
+    chain::ActiveTargets ordered;
+    REQUIRE(!ordered.Contains(L"C:\\例\\1000.exe"));
+    for (size_t i = 0; i < equal.size(); ++i) {
+        equal[i] = L"C:\\例\\" + std::to_wstring(1000 + 2 * ((17 * i) % equal.size())) + L".exe";
+        ordered.Add(equal[i]);
+        for (size_t value = 1000; value <= 1000 + 2 * equal.size(); ++value) {
+            const auto probe = L"c:\\例\\" + std::to_wstring(value) + L".EXE";
+            const bool matched = std::any_of(equal.begin(), equal.begin() + i + 1,
+                [&](const auto& path) { return automation::SamePath(path, probe); });
+            memory_fault::Scope fail(0);
+            REQUIRE(ordered.Contains(probe) == matched);
+        }
+        REQUIRE(!ordered.Contains(L"C:\\例\\0000.exe"));
+    }
+    puts("PASS target index: ordinal case, mask collisions, shuffled hits, gaps, bounds and capacity");
+    return 0;
+}
+enum class PathSample { Mixed, SameLength, AllHit, AllMiss };
+static int ConflictBenchmark(size_t registered, size_t ordinary, PathSample sample = PathSample::Mixed) {
+    const bool shuffled = sample == PathSample::AllHit || sample == PathSample::AllMiss;
+    const auto stem = L"C:\\Sample\\附加程序\\Tools\\Tool-";
+    std::vector<chain::Record> entries(registered);
+    for (size_t i = 0; i < registered; ++i) {
+        entries[i].entry.enabled = true;
+        const auto suffix = shuffled ? 2 * ((i * 17) % registered) : i;
+        entries[i].entry.target = stem + std::to_wstring(1000 + suffix) + L".exe";
+    }
+    std::vector<std::wstring> targets;
+    for (size_t i = 0; i < ordinary; ++i) {
+        if (shuffled) {
+            const auto suffix = 2 * ((i * 13) % registered) + (sample == PathSample::AllMiss ? 1 : 0);
+            targets.push_back(stem + std::to_wstring(1000 + suffix) + L".EXE");
+        } else if ((i + 1) % 8 == 0) targets.push_back(L"c:\\sample\\附加程序\\TOOLS\\tool-" + std::to_wstring(1000 + i % registered) + L".EXE");
+        else if (sample == PathSample::SameLength) targets.push_back(stem + std::to_wstring(2000 + i) + L".exe");
+        else targets.push_back(L"C:\\Sample\\StartupApps\\Ordinary-" + std::to_wstring(i) + L".exe");
+    }
+    const auto expected = shuffled ? (sample == PathSample::AllHit ? ordinary : 0) : ordinary / 8;
+    const char* label = sample == PathSample::SameLength ? " (same length)" : sample == PathSample::AllHit
+        ? " (shuffled hits)" : sample == PathSample::AllMiss ? " (shuffled misses)" : "";
+    std::array<double, 21> elapsed{};
+    LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+    const size_t rounds = ordinary >= 64 ? 12 : 1000;
+    Json output = Json::Array();
+    size_t calls = 0, bytes = 0;
+    for (auto& time : elapsed) {
+        LARGE_INTEGER first{}, last{};
+        size_t skipped = 0;
+        QueryPerformanceCounter(&first);
+        {
+            memory_fault::Scope count;
+            for (size_t i = 0; i < rounds; ++i) {
+                chain::LegacyObserver observer(output, entries, true);
+                for (const auto& target : targets) if (!observer.Allow(target)) ++skipped;
+            }
+            calls = memory_fault::calls / rounds;
+            bytes = memory_fault::bytes / rounds;
+        }
+        QueryPerformanceCounter(&last);
+        REQUIRE(skipped == expected * rounds);
+        time = (last.QuadPart - first.QuadPart) * 1e6 / frequency.QuadPart / rounds;
+    }
+    std::sort(elapsed.begin(), elapsed.end());
+    printf("CONFLICT %zu registered x %zu ordinary%s: median=%.3f us, %zu allocations, %zu bytes (includes index, excludes file I/O)\n",
+        registered, ordinary, label, elapsed[elapsed.size()/2], calls, bytes);
+    return 0;
+}
+// Real directory and lock, simulated ordinary CreateProcess successes. This also
+// accounts for environment preparation, filtering and the launcher's result.
+static int OrdinaryBenchmark(const std::wstring& base, bool batch) {
+    chain::RunOptions options{Join(base, batch ? L"scripts" : L"ordinary"), L"", 0, false};
+    REQUIRE(CreateDirectoryW(options.root.c_str(), nullptr));
+    const auto folder = Join(options.root, companions::Folder);
+    REQUIRE(CreateDirectoryW(folder.c_str(), nullptr));
+    constexpr unsigned count = 256;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto path = Join(folder, L"Sample-" + std::to_wstring(i) + (batch ? L".cmd" : L".exe"));
+        Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        REQUIRE(file);
+    }
+    LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+    for (bool full : {false, true}) {
+        options.needResult = full;
+        chain::Run(options, L"ChatGPT.exe", Legacy);
+        std::array<double, 21> duration{};
+        size_t calls = 0, bytes = 0;
+        for (auto& elapsed : duration) {
+            legacyCalls = 0;
+            LARGE_INTEGER begin{}, end{};
+            QueryPerformanceCounter(&begin);
+            {
+                memory_fault::Scope measure;
+                const auto result = chain::Run(options, L"ChatGPT.exe", Legacy);
+                calls = memory_fault::calls;
+                bytes = memory_fault::bytes;
+                REQUIRE(result.At(L"exitCode").Integer(0, 255) == 0 && legacyCalls == count);
+                if (full) REQUIRE(result.At(L"entries").array.size() == count);
+            }
+            QueryPerformanceCounter(&end);
+            elapsed = (end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart;
+        }
+        std::sort(duration.begin(), duration.end());
+        printf("ORDINARY %s %s 256 files: median=%.3f us, %zu allocations, %zu bytes (includes file I/O, excludes CreateProcess)\n",
+            batch ? "batch" : "exe", full ? "explicit" : "automatic", duration[duration.size()/2], calls, bytes);
+    }
+    legacyCalls = 0;
+    return 0;
+}
+static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!ConflictBenchmark(1, 1) && !ConflictBenchmark(8, 8));
+    REQUIRE(!ConflictBenchmark(32, 256) && !ConflictBenchmark(32, 256, PathSample::SameLength));
+    REQUIRE(!ConflictBenchmark(32, 256, PathSample::AllHit) && !ConflictBenchmark(32, 256, PathSample::AllMiss));
+    REQUIRE(!OrdinaryBenchmark(base, false) && !OrdinaryBenchmark(base, true));
+    Case item(base, L"registration", self, L"task");
+    item.Register();
+    auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
+    request[L"overrides"][L"config"][L"padding"] = Json(std::wstring(24000, L'x'));
+    auto configure = [&] {
+        bool committed = false;
+        auto warnings = Json::Array();
+        chain::RegistryCommand(L"companion-configure", item.paths, L"", L"", request, false, committed, warnings);
+        return committed;
+    };
+    REQUIRE(configure());
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    std::array<double, 15> times{};
+    size_t calls = 0, bytes = 0;
+    for (auto& time : times) {
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        {
+            memory_fault::Scope scope;
+            REQUIRE(!configure());
+            calls = memory_fault::calls;
+            bytes = memory_fault::bytes;
+        }
+        QueryPerformanceCounter(&end);
+        time = (end.QuadPart - begin.QuadPart) * 1000.0 / frequency.QuadPart;
+    }
+    std::sort(times.begin(), times.end());
+    printf("REGISTRY unchanged overrides: %zu allocations, %zu requested bytes; p50=%.3f ms (24 KB config, 15 checks)\n",
+        calls, bytes, times[times.size() / 2]);
+    const auto records = chain::ReadRegistry(item.paths.defaultDirectory);
+    REQUIRE(records.size() == 1 && records.front().error.empty());
+    REQUIRE(records.front().entry.config.At(L"padding").String().size() == 24000);
+    return 0;
+}
+static int CheckContextEncoding(bool benchmark) {
+    using namespace automation::contract;
+    chain::Entry entry;
+    entry.id = L"org.example.test";
+    entry.version = L"1.0.1";
+    entry.config = automation::ParseJson(R"({"settings":[true,12,"字符串",null,{"unicode":"\ud83d\ude00"}]})");
+    entry.arguments = {L"", L"\t\\\"", L"日文 和 中文", L"final\\", L"\x0001\x001f"};
+    chain::Execution run;
+    run.launcher = L"C:\\路径\\Test.exe";
+    run.deployment = L"managed";
+    const chain::ReplyIdentity identity{L"run", L"attempt", L"token"};
+    const auto encode = [&] {
+        return chain::EncodeContext(entry, run, identity, 2, L"deadline", L"reply");
+    };
+    auto expected = automation::ParseJson(R"({"chatgpt":{"readiness":"unknown","processCreated":true},
+        "token":"token","runId":"run","attemptId":"attempt","deadlineUtc":"deadline",
+        "launcher":{"deploymentState":"managed"},"entry":{"id":"org.example.test","version":"1.0.1","attempt":2},
+        "input":{"arguments":[]}})");
+    expected[L"protocolVersion"] = Json::Number(ChainProtocol);
+    expected[L"schemaVersion"] = Json::Number(ContextSchema);
+    expected[L"launcher"][L"path"] = Json(run.launcher);
+    expected[L"launcher"][L"version"] = Json(automation::FromUtf8(APP_VERSION_TEXT));
+    expected[L"input"][L"config"] = entry.config;
+    for (const auto& arg : entry.arguments) expected[L"input"][L"arguments"].array.emplace_back(arg);
+    for (const bool signal : {false, true}) {
+        entry.signal = signal;
+        if (signal) expected[L"replyPath"] = Json(L"reply");
+        try { memory_fault::Scope fail(0); (void)encode(); REQUIRE(false); }
+        catch (const std::bad_alloc&) {}
+        REQUIRE(encode() == automation::WriteJson(expected));
+        REQUIRE(automation::SameJson(entry.config, expected.At(L"input").At(L"config")));
+    }
+    const automation::JsonField duplicate[] = {{L"duplicate", L"one"}, {L"duplicate", L"two"}};
+    try { (void)automation::WriteBoundedObject(duplicate, JsonBytes, "too-large"); REQUIRE(false); }
+    catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "unordered-json-fields"); }
+    entry.arguments.assign(Arguments, std::wstring(200, L'x'));
+    const auto encoded = encode();
+    size_t calls = 0, bytes = 0;
+    {
+        memory_fault::Scope measure;
+        REQUIRE(encode() == encoded);
+        calls = memory_fault::calls; bytes = memory_fault::bytes;
+    }
+    REQUIRE(calls == 1);
+    if (benchmark) {
+        LARGE_INTEGER begin{}, end{}, frequency{};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&begin);
+        for (unsigned i = 0; i < 2000; ++i) REQUIRE(encode().size() == encoded.size());
+        QueryPerformanceCounter(&end);
+        printf("CONTEXT encoding 128 arguments: %zu allocations, %zu requested bytes, us=%.3f\n",
+               calls, bytes, (end.QuadPart - begin.QuadPart) * 500.0 / frequency.QuadPart);
+    }
+    entry.config = Json::Object();
+    entry.config[L"padding"] = Json(L"");
+    entry.config[L"padding"].text.assign(JsonBytes - encode().size(), L'x');
+    REQUIRE(encode().size() == JsonBytes);
+    entry.config[L"padding"].text.push_back(L'x');
+    try { (void)encode(); REQUIRE(false); }
+    catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "context-too-large"); }
+    entry.config[L"padding"].text.assign(12000, L'\n');
+    try { (void)encode(); REQUIRE(false); }
+    catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "context-too-large"); }
+    REQUIRE(entry.config.At(L"padding").text == std::wstring(12000, L'\n'));
+    {
+        memory_fault::Scope noAllocation(0);
+        chain::ReleaseInput(entry);
+        chain::ReleaseInput(entry);
+        REQUIRE(!memory_fault::calls && entry.config.object.empty() && !entry.arguments.capacity());
+    }
+    entry.config = Json::Object();
+    auto* node = &entry.config;
+    for (unsigned i = 2; i < OutputDepth; ++i) {
+        *node = Json::Array(); node->array.emplace_back(); node = &node->array.back();
+    }
+    REQUIRE(!encode().empty());
+    *node = Json::Array(); node->array.emplace_back();
+    try { (void)encode(); REQUIRE(false); }
+    catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "json-too-deep"); }
+    return 0;
 }
 static int ContextBenchmark(const std::wstring& base, const std::wstring& self) {
     LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
@@ -291,6 +664,75 @@ static int ContextBenchmark(const std::wstring& base, const std::wstring& self) 
     std::sort(times.begin(), times.end());
     printf("CONTEXT preparation: %zu allocations, %zu requested bytes; p50=%.3f ms min=%.3f max=%.3f (24 KB config; includes local IO, excludes process creation)\n",
         dispatchAllocations, dispatchBytes, times[2], times.front(), times.back());
+    return 0;
+}
+enum class FailureCase { NoTracking, LastAttempt, DefaultTimeout, NoRetryBudget, ShortRetryWindow };
+static int TerminalFailure(const std::wstring& base, const std::wstring& self, FailureCase test) {
+    const bool tracked = test != FailureCase::NoTracking;
+    const bool brief = test == FailureCase::ShortRetryWindow;
+    const bool limited = test == FailureCase::NoRetryBudget || brief;
+    const auto eventName = L"Local\\CGL.terminal." + std::to_wstring(GetCurrentProcessId()) + L"." +
+        std::to_wstring(GetTickCount64());
+    Handle released(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()));
+    REQUIRE(released && GetLastError() != ERROR_ALREADY_EXISTS);
+    Case item(base, limited ? (brief ? L"short-window" : L"no-budget") : (tracked ? L"last-attempt" : L"no-retry"),
+              self, L"declined", tracked, limited ? 2 : 1);
+    if (test == FailureCase::DefaultTimeout) item.document[L"readiness"].object.erase(L"timeoutMs");
+    if (limited) item.document[L"retry"][L"delayMs"] = Json::Number(3000);
+    item.document[L"config"][L"release"] = Json(eventName);
+    item.Save(); item.Register();
+    if (limited) {
+        // Budget for the next cleanup, delay and observation is either gone or about to expire.
+        auto policy = automation::ParseJson(R"({"schemaVersion":1,"budgetMs":3500,"feedback":"quiet"})");
+        if (brief) policy[L"budgetMs"] = Json::Number(5000);
+        Write(Join(item.paths.defaultDirectory, L"companion-policy.json"), policy);
+    }
+    LARGE_INTEGER frequency{}, start{}, end{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    const auto result = item.Run();
+    QueryPerformanceCounter(&end);
+    const auto& entry = Last(result);
+    const auto pid = static_cast<DWORD>(item.Capture().At(L"pid").Integer(1, MAXDWORD));
+    Handle child(OpenProcess(SYNCHRONIZE, FALSE, pid));
+    const bool running = child && WaitForSingleObject(child.value, 0) == WAIT_TIMEOUT;
+    REQUIRE(SetEvent(released.value) && running && WaitForSingleObject(child.value, 3000) == WAIT_OBJECT_0);
+    printf("TERMINAL tracked=%d limited=%d ms=%.3f\n", int(tracked), int(limited), (end.QuadPart - start.QuadPart) * 1e3 / frequency.QuadPart);
+    REQUIRE(entry.At(L"status").String() == L"failed" && entry.At(L"code").String() == L"fixture-failure");
+    REQUIRE(entry.At(L"attempts").Integer(1, 3) == 1);
+    return 0;
+}
+static int DrainBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!TerminalFailure(base, self, FailureCase::NoRetryBudget));
+    REQUIRE(!TerminalFailure(base, self, FailureCase::DefaultTimeout));
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    for (bool fallback : {false, true}) {
+        std::array<double, 7> times{};
+        unsigned waits = 0;
+        for (unsigned i = 0; i <= times.size(); ++i) {
+            Case item(base, (std::wstring(fallback ? L"poll-" : L"member-") + std::to_wstring(i)).c_str(),
+                      self, L"task-child", true, 2);
+            item.document[L"config"][L"shortChild"] = Json(true);
+            item.Save(); item.Register();
+            LARGE_INTEGER start{}, end{};
+            rejectMemberList = fallback;
+            taskExitReads = memberWaits = 0;
+            QueryPerformanceCounter(&start);
+            const auto report = item.Run();
+            QueryPerformanceCounter(&end);
+            rejectMemberList = false;
+            REQUIRE(Last(report).At(L"status").String() == L"completed" && taskExitReads == 1);
+            REQUIRE(Last(report).At(L"attempts").Integer(1, 2) == 1);
+            if (!i) continue;
+            times[i-1] = (end.QuadPart - start.QuadPart) * 1e3 / frequency.QuadPart;
+            waits += memberWaits;
+        }
+        if (fallback) REQUIRE(!waits);
+        std::sort(times.begin(), times.end());
+        printf("DRAIN fallback=%d p50=%.3f ms member_waits=%u samples=%zu\n",
+               int(fallback), times[times.size()/2], waits, times.size());
+    }
     return 0;
 }
 static int Benchmark(const std::wstring& base, const std::wstring& self) {
@@ -329,34 +771,44 @@ static int Benchmark(const std::wstring& base, const std::wstring& self) {
 #include "../extensions/chatroute/Restart.h"
 #include "chatroute-tests.h"
 int wmain(int argc, wchar_t** argv) {
+    if (argc > 1 && !wcscmp(argv[1], L"--short-child")) { Sleep(40); return 0; }
     if (argc > 1 && !wcscmp(argv[1], L"--linger")) { Sleep(2200); return 0; }
     try {
         if (!Env(L"CGL_CONTEXT_FILE").empty()) return Fixture(argc, argv);
         const bool benchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark");
+        const bool registration = argc == 3 && !wcscmp(argv[2], L"--benchmark-registration");
+        const bool drain = argc == 3 && !wcscmp(argv[2], L"--benchmark-drain");
         const bool contextBenchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark-context");
         const bool routeTest = argc == 3 && !wcscmp(argv[2], L"--chatroute");
-        if (argc != 2 && !benchmark && !contextBenchmark && !routeTest) return 2;
+        if (argc != 2 && !drain && !benchmark && !contextBenchmark && !registration && !routeTest) return 2;
         REQUIRE(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
         SetEnvironmentVariableW(L"CHATGPT_PROXY_LAUNCHER_COMPANION", nullptr);
         const auto base = Join(argv[1], L"chain-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(base.c_str(), nullptr)); wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
         protocolTempRoot = base + L"\\";
         if (routeTest) { const auto code = chatroute_tests::Run(base, self); CoUninitialize(); return code; }
-        if (benchmark || contextBenchmark) elevationTest = ElevationTest::Actual;
+        if (registration) { const auto code = RegistrationBenchmark(base, self); CoUninitialize(); return code; }
+        if (benchmark || contextBenchmark || drain) elevationTest = ElevationTest::Actual;
+        if (drain) { const auto code = DrainBenchmark(base, self); CoUninitialize(); return code; }
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
+        REQUIRE(!CheckContextEncoding(contextBenchmark));
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
         {
-            auto context = automation::ParseJson(R"({"input":{"config":null}})");
-            auto config = automation::ParseJson(R"({"settings":[true,12,"字符串"]})");
-            const auto expected = automation::WriteJson(config);
-            bool failed = false;
-            try { memory_fault::Scope fault(0); (void)chain::EncodeContext(context, config); }
-            catch (const std::bad_alloc&) { failed = true; }
-            REQUIRE(failed && automation::WriteJson(config) == expected);
-            REQUIRE(context.At(L"input").At(L"config").type == Json::Type::Null);
-            const auto retry = automation::ParseJson(chain::EncodeContext(context, config));
-            REQUIRE(automation::WriteJson(retry.At(L"input").At(L"config")) == expected);
-            REQUIRE(automation::WriteJson(config) == expected);
+            const std::wstring maximum = L"2147483647.2147483647.2147483647";
+            const std::wstring zero = L"0.0.0";
+            {
+                memory_fault::Scope fault(0);
+                REQUIRE(chain::CompareVersion(maximum, zero) == 1);
+                REQUIRE(chain::CompareVersion(zero, maximum) == -1);
+                REQUIRE(chain::CompareVersion(maximum, maximum) == 0);
+            }
+            for (auto bad : {L"", L"1", L"1.2", L"0..0", L".2.0", L"1.2.", L"1.2.3.", L"1.2.3.4",
+                L"1.2.+3", L"1.02.3", L"０.0.0", L"21474836470.0.0", L"0.1.999999999x"}) {
+                try { chain::CompareVersion(bad, zero); REQUIRE(false); }
+                catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-version"); }
+            }
+            try { chain::CompareVersion(L"0.2147483648.0", zero); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "version-overflow"); }
         }
         {
             const auto resultPath = Join(base, L"failed-folder-result.json");
@@ -384,9 +836,8 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(GetFileAttributesW(Join(unreadablePolicy.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
         {
             syntheticEnvironment = L"Alpha=old\0=C:=C:\\example\0Keep=value\0";
-            const std::map<std::wstring, std::wstring> changes{{L"alpha", L"新 值"}, {L"Beta", L"a=b"}};
             const wchar_t expected[] = L"=C:=C:\\example\0Alpha=新 值\0Beta=a=b\0Keep=value\0";
-            const auto block = chain::Environment(changes);
+            const auto block = chain::Environment({{L"alpha", L"新 值"}, {L"Beta", L"a=b"}, {L"Unused", L"disabled", false}});
             REQUIRE(block == std::vector<wchar_t>(expected, expected + _countof(expected)));
             syntheticEnvironment = L"\0";
             REQUIRE(chain::Environment({}) == std::vector<wchar_t>({0, 0}));
@@ -412,7 +863,7 @@ int wmain(int argc, wchar_t** argv) {
                     explicitCalls=memory_fault::calls;
                 }
                 if (guarded) REQUIRE(SetEnvironmentVariableW(automation::contract::Guard,nullptr));
-                REQUIRE(ordinary.object.empty() && ordinaryCalls<explicitCalls);
+                REQUIRE(ordinary.object.empty() && !ordinaryCalls && ordinaryCalls<explicitCalls);
                 REQUIRE(explicitResult.At(L"entries").array.empty());
                 REQUIRE(explicitResult.At(L"chainStatus").String()==(guarded ? L"not-started" : L"completed"));
                 REQUIRE(explicitResult.At(L"exitCode").Integer(0,10)==(guarded ? 10 : 0));
@@ -458,9 +909,48 @@ int wmain(int argc, wchar_t** argv) {
                 ++completedReports;
                 REQUIRE(report.At(L"exitCode").Integer(0, 255) == 0);
             }
-            REQUIRE(chain::legacyResults == nullptr && chain::activeRecords == nullptr);
         }
         REQUIRE(failedReports > 0 && completedReports > 0);
+        REQUIRE(chain::Run(emptyOptions, L"ChatGPT.exe", Legacy).At(L"exitCode").Integer(0, 255) == 0);
+        for (bool full : {false, true}) {
+            const std::vector<chain::Record> none;
+            auto items = Json::Array();
+            chain::LegacyObserver observer(items, none, full);
+            observer.Report(L"C:\\Tools\\budget.exe", ERROR_TIMEOUT);
+            observer.BudgetExhausted();
+            REQUIRE(items.array.size() == 2);
+            const auto& failed = items.array.front();
+            REQUIRE(failed.At(L"id").String() == L"legacy:budget.exe" && failed.At(L"status").String() == L"failed");
+            REQUIRE(failed.At(L"code").String() == L"start-failed" && failed.At(L"attempts").Integer(0, 1) == 1);
+            const auto& skipped = items.array.back();
+            REQUIRE(skipped.At(L"id").String() == L"legacy:budget" && skipped.At(L"status").String() == L"skipped-budget");
+            REQUIRE(skipped.At(L"code").String() == L"budget-exhausted" && skipped.At(L"attempts").Integer(0, 1) == 0);
+        }
+        {
+            REQUIRE(!TargetIndexTests());
+            // Nested dispatches never share a report or a borrowed target. Failure
+            // to append an item must not leave the next dispatch attached to it.
+            std::vector<chain::Record> records(4);
+            for (size_t i = 0; i < records.size(); ++i) {
+                records[i].entry.target = L"C:\\工具\\App-" + std::to_wstring(i) + L".exe";
+                records[i].entry.enabled = i != 2;
+            }
+            records[1].error = L"invalid";
+            auto first = Json::Array(), second = Json::Array();
+            chain::LegacyObserver outer(first, records, true);
+            {
+                const std::vector<chain::Record> none;
+                chain::LegacyObserver inner(second, none, true);
+                memory_fault::Scope fail(0);
+                REQUIRE(inner.Allow(records[0].entry.target.c_str()));
+                REQUIRE(!outer.Allow(L"c:\\工具\\APP-0.EXE") && !outer.Allow(records[3].entry.target.c_str()));
+                REQUIRE(outer.Allow(records[1].entry.target.c_str()) && outer.Allow(records[2].entry.target.c_str()));
+                try { inner.Report(L"inner.exe", ERROR_ACCESS_DENIED); REQUIRE(false); } catch (const std::bad_alloc&) {}
+            }
+            outer.Report(L"outer.exe", ERROR_ALREADY_EXISTS);
+            REQUIRE(first.array.size() == 1 && first.array.front().At(L"id").String() == L"legacy:outer.exe");
+            REQUIRE(second.array.empty());
+        }
         REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handlesAfterFaults));
         if (handlesBeforeFaults != handlesAfterFaults) printf("Fault-loop handles: %lu -> %lu\n", handlesBeforeFaults, handlesAfterFaults);
         REQUIRE(handlesBeforeFaults == handlesAfterFaults);
@@ -494,6 +984,25 @@ int wmain(int argc, wchar_t** argv) {
                 printf("Lifetime probe: pending=%d buffer=%d thread=%d\n", checkLaunchLifetime, launchScratchReleased, launchThreadClosed);
             REQUIRE(!checkLaunchLifetime && launchScratchReleased && launchThreadClosed);
         }
+        {
+            Case finalInput(base, L"release-input", self, L"task");
+            finalInput.document[L"config"][L"large"] = Json(std::wstring(24000, L'p'));
+            finalInput.Save(); finalInput.Register();
+            chain::RunOptions options;
+            options.root = finalInput.paths.defaultDirectory;
+            options.launcher = Join(finalInput.root, L"ChatGPTProxyLauncher.exe");
+            auto records = chain::ReadRegistry(options.root);
+            REQUIRE(records.size() == 1 && records[0].error.empty());
+            auto& entry = records[0].entry;
+            REQUIRE(!entry.arguments.empty() && !entry.config.object.empty());
+            chain::Execution execution;
+            execution.Prepare(options);
+            monitoredInput = &entry;
+            const auto outcome = chain::Attempt(entry, execution, 1, GetTickCount64() + 5000, false, nullptr);
+            monitoredInput = nullptr;
+            REQUIRE(inputsReleased && outcome.status == L"completed");
+            REQUIRE(finalInput.Capture().At(L"input").At(L"config").At(L"large").String().size() == 24000);
+        }
         puts("PASS launch lifetime: environment buffer and initial thread handle released before readiness/task waits; child context remains valid");
         const chain::ReplyIdentity identity{L"run", L"attempt", L"token"};
         auto reply = automation::ParseJson("{\"schemaVersion\":1,\"runId\":\"run\",\"attemptId\":\"attempt\",\"token\":\"token\",\"status\":\"failed\",\"errorCode\":\"invalid-config\",\"retryable\":true}");
@@ -518,20 +1027,105 @@ int wmain(int argc, wchar_t** argv) {
         auto removed = full.Call(L"companion-remove");
         REQUIRE(removed.At(L"exitCode").Integer(0, 255) == 10 && removed.At(L"committed").Bool());
         REQUIRE(GetFileAttributesW(Join(Join(full.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.addon.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        {
+            chain::Entry e;
+            e.kind = companions::Kind::Exe;
+            e.target = L"C:\\Test path\\App.exe";
+            e.arguments = {L"", L"中文", L"\t", L"a\\\\", L"two words\\\\", L"\"\"",
+                L"\\\"a b", L"\\\\\"\\", L"%PATH% & ! ^", L"\\\"quoted\\\""};
+            for (unsigned n = 0; n < 30; ++n) {
+                e.arguments.push_back(std::wstring(n, L'\\') + L"\" X " + std::wstring(n, L'\\'));
+            }
+            const auto command = chain::CommandLine(e, e.target);
+            int count = 0;
+            chain_test_native::LocalPtr<LPWSTR> args(CommandLineToArgvW(command.c_str(), &count));
+            REQUIRE(args && count == static_cast<int>(e.arguments.size()) + 1 && e.target == args.get()[0]);
+            for (size_t i = 0; i < e.arguments.size(); ++i) REQUIRE(e.arguments[i] == args.get()[i + 1]);
+            e.arguments.assign(1, std::wstring(32766 - e.target.size() - 3, L'a'));
+            REQUIRE(chain::CommandLine(e, e.target).size() == 32766);
+            e.arguments[0].push_back(L'a');
+            try { (void)chain::CommandLine(e, e.target); REQUIRE(false); }
+            catch (const Invalid& error) { REQUIRE(std::string_view(error.what()) == "command-too-long"); }
+        }
         Case ready(base, L"ready 中文", self, L"ready");
         ready.document[L"entry"][L"arguments"].array.emplace_back(L""); ready.document[L"entry"][L"arguments"].array.emplace_back(L"空格 quote\" slash\\ & % !"); ready.Save(); ready.Register();
-        auto r = ready.Run(); REQUIRE(r.At(L"exitCode").Integer(0, 255) == 0 && Last(r).At(L"status").String() == L"ready");
+        measuringReady = true;
+        auto r = ready.Run();
+        measuringReady = false;
+        REQUIRE(stableWaits > 0);
+        REQUIRE(r.At(L"exitCode").Integer(0, 255) == 0 && Last(r).At(L"status").String() == L"ready");
         auto captured = ready.Capture(); REQUIRE(captured.At(L"args").array[1].String().empty() && captured.At(L"args").array[2].String() == L"空格 quote\" slash\\ & % !");
         REQUIRE(captured.At(L"guard").String() == L"1" && captured.At(L"protocol").String() == L"1" && captured.At(L"directory").String() == ready.package);
-        Case retry(base, L"retry", self, L"retry", true, 2); retry.Register(); r = retry.Run();
+        Case retry(base, L"retry", self, L"retry", true, 2);
+        retry.document[L"entry"][L"arguments"].array.emplace_back(std::wstring(1500, L'测'));
+        retry.document[L"config"][L"nested"] = automation::ParseJson(R"({"values":[1,true,"二"]})");
+        retry.Save(); retry.Register(); r = retry.Run();
         REQUIRE(Last(r).At(L"status").String() == L"ready" && Last(r).At(L"attempts").Integer(1, 3) == 2);
-        REQUIRE(retry.Capture(1).At(L"token").String() != retry.Capture(2).At(L"token").String());
-        Case permanent(base, L"permanent", self, L"permanent", true, 3); permanent.Register(); r = permanent.Run();
+        const auto firstTry = retry.Capture(1), secondTry = retry.Capture(2);
+        REQUIRE(firstTry.At(L"token").String() != secondTry.At(L"token").String());
+        REQUIRE(firstTry.At(L"runId").String() == secondTry.At(L"runId").String());
+        REQUIRE(automation::SameJson(firstTry.At(L"input"), secondTry.At(L"input")));
+        REQUIRE(automation::SameJson(firstTry.At(L"args"), secondTry.At(L"args")));
+        Case slowWake(base, L"late-retry", self, L"retry", true, 2);
+        slowWake.Register();
+        lateWake = true;
+        r = slowWake.Run();
+        lateWake = false;
+        REQUIRE(contextDelay == automation::contract::BudgetDefaultMs - 500);
+        contextDelay = 0;
+        REQUIRE(Last(r).At(L"code").String() == L"fixture-failure" && Last(r).At(L"attempts").Integer(1, 3) == 1);
+        REQUIRE(GetFileAttributesW(Join(slowWake.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        Case permanent(base, L"permanent", self, L"permanent", true, 3); permanent.Register();
+        jobChecks = 0;
+        rejectJobQuery = true;
+        r = permanent.Run();
+        rejectJobQuery = false;
+        REQUIRE(!jobChecks && Last(r).At(L"code").String() == L"fixture-failure");
         REQUIRE(Last(r).At(L"status").String() == L"failed" && Last(r).At(L"attempts").Integer(1, 3) == 1);
+        for (const auto test : {FailureCase::NoTracking, FailureCase::LastAttempt, FailureCase::NoRetryBudget, FailureCase::ShortRetryWindow})
+            REQUIRE(!TerminalFailure(base, self, test));
         Case residual(base, L"child-alive", self, L"child-alive", true, 3); residual.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); residual.Save(); residual.Register(); r = residual.Run();
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
-        Case taskChild(base, L"task-child", self, L"task-child", true, 2); taskChild.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); taskChild.Save(); taskChild.Register(); r = taskChild.Run();
+        Case taskChild(base, L"task-child", self, L"task-child", true, 2); taskChild.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); taskChild.Save(); taskChild.Register();
+        taskExitReads = jobChecks = 0;
+        r = taskChild.Run();
+        REQUIRE(taskExitReads == 1 && jobChecks > 0);
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
+        for (auto test : {Family::Drained, Family::Unrelated, Family::MemberTimeout, Family::LateAccounting}) {
+            Case changed(base, (L"job-race-" + std::to_wstring(static_cast<int>(test))).c_str(), self, L"task", true, 2);
+            changed.Register();
+            familySample = test;
+            rejectMemberList = test == Family::LateAccounting;
+            memberWaits = accountingReads = 0;
+            r = changed.Run();
+            familySample = Family::Actual;
+            rejectMemberList = false;
+            contextDelay = 0;
+            if (test == Family::MemberTimeout || test == Family::LateAccounting) {
+                const bool waited = test == Family::MemberTimeout;
+                REQUIRE(memberWaits == (waited ? 1u : 0u) && accountingReads == (waited ? 1u : 2u));
+                REQUIRE(Last(r).At(L"status").String() == L"timeout-running");
+                REQUIRE(Last(r).At(L"code").String() == L"task-left-children");
+            } else {
+                REQUIRE(!memberWaits && accountingReads == 2);
+                REQUIRE(Last(r).At(L"status").String() == L"completed");
+            }
+            REQUIRE(Last(r).At(L"attempts").Integer(1, 3) == 1);
+        }
+        for (auto test : {Family::LateFirst, Family::LateExit}) {
+            const bool tracked = test == Family::LateFirst;
+            Case changed(base, tracked ? L"late-first-accounting" : L"late-exit-code", self, L"task", tracked, tracked ? 2 : 1);
+            changed.Register();
+            familySample = test;
+            accountingReads = 0;
+            r = changed.Run();
+            familySample = Family::Actual;
+            contextDelay = 0;
+            REQUIRE(accountingReads == (tracked ? 1u : 0u));
+            REQUIRE(Last(r).At(L"status").String() == L"timeout-running");
+            REQUIRE(Last(r).At(L"code").String() == L"ready-timeout");
+            REQUIRE(Last(r).At(L"attempts").Integer(1, 3) == 1);
+        }
         Case late(base, L"late", self, L"late", true, 2); late.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); late.Save(); late.Register(); r = late.Run();
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
         Case timeout(base, L"timeout", self, L"timeout", true, 3); timeout.document[L"readiness"][L"timeoutMs"] = Json::Number(1000); timeout.Save(); timeout.Register(); r = timeout.Run();
@@ -544,6 +1138,49 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(Last(r).At(L"status").String() == L"failed" && Last(r).At(L"attempts").Integer(1, 3) == 2);
         Case existing(base, L"existing", self, L"already-running"); existing.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId()); existing.Save(); existing.Register(); r = existing.Run();
         REQUIRE(Last(r).At(L"status").String() == L"already-running");
+        Case malformed(base, L"malformed-instance", self, L"already-running", true, 2);
+        malformed.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
+        malformed.document[L"config"][L"badStamp"] = Json(true);
+        malformed.Save(); malformed.Register();
+        r = malformed.Run();
+        REQUIRE(Last(r).At(L"status").String() == L"tracking-unknown");
+        REQUIRE(GetFileAttributesW(Join(malformed.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        Case silent(base, L"silent-retry", self, L"silent-once", true, 2);
+        silent.Register();
+        r = silent.Run();
+        REQUIRE(Last(r).At(L"status").String() == L"ready" && Last(r).At(L"attempts").Integer(1, 3) == 2);
+        Case unknownInstance(base, L"unknown-existing", self, L"already-running", true, 2);
+        unknownInstance.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
+        unknownInstance.Save(); unknownInstance.Register();
+        rejectExistingWait = true;
+        r = unknownInstance.Run();
+        rejectExistingWait = false;
+        REQUIRE(Last(r).At(L"status").String() == L"tracking-unknown" &&
+            Last(r).At(L"code").String() == L"process-query-failed" &&
+            Last(r).At(L"attempts").Integer(1, 3) == 1);
+        REQUIRE(GetFileAttributesW(Join(unknownInstance.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+        for (auto test : {Handoff::Late, Handoff::Short, Handoff::Reused, Handoff::Busy, Handoff::OutOfMemory, Handoff::AfterDrain}) {
+            Case instance(base, (L"handoff-" + std::to_wstring(static_cast<int>(test))).c_str(), self, L"already-running", true, 2);
+            instance.document[L"config"][L"existingPid"] = Json::Number(GetCurrentProcessId());
+            instance.Save(); instance.Register();
+            handoff = test;
+            accountingReads = 0;
+            if (test == Handoff::AfterDrain) familySample = Family::Drained;
+            r = instance.Run();
+            if (test == Handoff::AfterDrain) REQUIRE(accountingReads == 2);
+            familySample = Family::Actual;
+            handoff = Handoff::Normal;
+            contextDelay = 0;
+            const auto& result = Last(r);
+            REQUIRE(result.At(L"attempts").Integer(1, 3) == 1);
+            REQUIRE(GetFileAttributesW(Join(instance.root, L"capture-2.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+            if (test == Handoff::OutOfMemory)
+                REQUIRE(result.At(L"status").String() == L"failed" && result.At(L"code").String() == L"launch-error");
+            else if (test == Handoff::Late || test == Handoff::Short)
+                REQUIRE(result.At(L"status").String() == L"timeout-running" && result.At(L"code").String() == L"ready-timeout");
+            else REQUIRE(result.At(L"status").String() == L"tracking-unknown");
+        }
+        puts("PASS Job drain, stale/late or malformed handoff, read failure and memory pressure do not authorize a retry");
         Case task(base, L"task", self, L"task", true); task.Register(); r = task.Run(); REQUIRE(Last(r).At(L"status").String() == L"completed");
         Case noTracking(base, L"tracking-unavailable", self, L"task", true, 3); noTracking.Register();
         rejectJob = true; r = noTracking.Run(); rejectJob = false;
@@ -562,12 +1199,45 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(execution.size() == 1 && execution[0].json.type == Json::Type::Null);
         REQUIRE(!execution[0].entry.enabled && execution[0].entry.arguments == entries[0].entry.arguments);
         REQUIRE(execution[0].entry.config.At(L"sample").String() == L"kept");
+        companions::reserveScans = 0;
         REQUIRE(Last(task.Run()).At(L"status").String() == L"disabled");
+        REQUIRE(companions::reserveScans == 0);
         const auto old = task.manifest; task.manifest = Join(task.package, L"moved.json"); task.Save();
         REQUIRE(task.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
         REQUIRE(task.Call(L"companion-register", Json::Object(), true).At(L"exitCode").Integer(0, 255) == 0);
         REQUIRE(task.Call(L"companion-remove").At(L"exitCode").Integer(0, 255) == 0 && chain::ReadRegistry(task.paths.defaultDirectory).empty());
         REQUIRE(GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(Join(task.package, L"Addon.exe").c_str()) != INVALID_FILE_ATTRIBUTES);
+        {
+            Case edit(base, L"replace-one", self, L"task");
+            edit.Register();
+            std::string bytes;
+            const auto pending = chain::ReadRegistryForEdit(edit.paths.defaultDirectory, L"org.example.addon", bytes);
+            REQUIRE(pending.size() == 1 && !pending.front().error.empty() && !bytes.empty());
+            const auto& file = pending.front().path;
+            REQUIRE(bytes == automation::ReadBytes(file));
+            auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
+            auto warnings = Json::Array();
+            bool committed = false;
+            auto save = [&](const std::string& expected) {
+                chain::RegistryCommand(L"companion-configure", edit.paths, L"", L"", request, false, committed, warnings, &expected);
+            };
+            try { save(bytes + "\n"); REQUIRE(false); }
+            catch (const automation::IoError& ex) { REQUIRE(ex.code == ERROR_RETRY); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            request[L"overrides"][L"config"][L"large"] = Json(std::wstring(12000, L'\n'));
+            try { save(bytes); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "registration-too-large"); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            request[L"overrides"][L"config"] = Json::Object();
+            edit.document[L"version"] = Json(L"bad"); edit.Save();
+            try { save(bytes); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-version"); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            edit.document[L"version"] = Json(L"1.2.3"); edit.Save();
+            save(bytes);
+            const auto checked = chain::ReadRegistry(edit.paths.defaultDirectory);
+            REQUIRE(committed && checked.size() == 1 && checked.front().error.empty() && checked.front().entry.version == L"1.2.3");
+        }
         Case unsafe(base, L"unsafe", self, L"task", false, 2); REQUIRE(unsafe.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 20);
         unsafe.document[L"retry"][L"maxAttempts"] = Json::Number(1); unsafe.document[L"entry"][L"path"] = Json(L"..\\outside.exe"); unsafe.Save();
         REQUIRE(unsafe.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 20);
@@ -604,6 +1274,14 @@ int wmain(int argc, wchar_t** argv) {
             add(L"org.example.c", nullptr, L"org.example.z");
             add(L"org.example.z", L"high", nullptr);
             add(L"org.example.a", L"high", L"org.example.b", true);
+            std::string beforeEdit;
+            const auto graph = chain::ReadRegistryForEdit(mixed.paths.defaultDirectory, L"org.example.a", beforeEdit);
+            REQUIRE(graph.size() == 4 && graph[0].id == L"org.example.a" && !beforeEdit.empty());
+            REQUIRE(!graph[0].error.empty() && graph[0].json.type == Json::Type::Object);
+            for (size_t i = 1; i < graph.size(); ++i) {
+                REQUIRE(graph[i].error.empty() && graph[i].json.type == Json::Type::Null);
+                REQUIRE(!graph[i].entry.version.empty());
+            }
             REQUIRE(mixed.Call(L"companion-register").At(L"code").String() == L"launcher-v2-required");
             REQUIRE(CopyFileW(self,Join(mixed.package,L"Other.exe").c_str(),TRUE));
             REQUIRE(setup::AddCompanionProgram(mixed.paths,Join(mixed.package,L"Other.exe")));
@@ -705,6 +1383,17 @@ int wmain(int argc, wchar_t** argv) {
             doc[L"settings"].array[1][L"key"]=Json(L"requestElevation"); REQUIRE(reject());
             puts("PASS six setting types, hidden defaults, invalid values, cycles, collisions, no elevation or switch injection");
         }
+        Case slowStart(base, L"slow-start", self, L"ready");
+        slowStart.Register();
+        Write(Join(slowStart.paths.defaultDirectory, L"companion-policy.json"),
+              automation::ParseJson(R"({"schemaVersion":1,"budgetMs":2300,"feedback":"quiet"})"));
+        slowContext = true;
+        r = slowStart.Run();
+        slowContext = false;
+        REQUIRE(contextDelay == 1500);
+        contextDelay = 0;
+        REQUIRE(Last(r).At(L"status").String() == L"skipped-budget");
+        REQUIRE(GetFileAttributesW(Join(slowStart.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
         Case budget(base, L"budget", self, L"timeout"); budget.document[L"id"] = Json(L"org.example.a"); budget.Save(); budget.Register();
         budget.manifest = Join(budget.package, L"second.json"); budget.document[L"id"] = Json(L"org.example.b"); budget.Save(); budget.Register();
         Write(Join(budget.paths.defaultDirectory, L"companion-policy.json"), automation::ParseJson("{\"schemaVersion\":1,\"budgetMs\":1000,\"feedback\":\"quiet\"}"));
@@ -718,13 +1407,26 @@ int wmain(int argc, wchar_t** argv) {
         const auto aFile = graph.manifest; auto aDoc = graph.document;
         graph.manifest = Join(graph.package, L"b.json"); graph.document[L"id"] = Json(L"org.example.b"); graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"capture-b"));
         graph.document[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.a\",\"minimumVersion\":\"1.0.0\"}]"); graph.Save(); graph.Register();
+        companions::reserveScans = 0;
         r = graph.Run(); REQUIRE(r.At(L"entries").array.size() == 2 && r.At(L"entries").array[0].At(L"id").String() == L"org.example.a" && Last(r).At(L"status").String() == L"completed");
+        REQUIRE(companions::reserveScans == 1);
+        // Each isolated child creates its capture exclusively. Give the second run fresh destinations.
+        aDoc[L"config"][L"capture"] = Json(Join(graph.root, L"ordinary-a"));
+        Write(aFile, aDoc, true);
+        graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"ordinary-b"));
+        graph.Save();
+        chain::RunOptions ordinary{graph.paths.defaultDirectory, self, 0, false};
+        const auto completed = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(completed.At(L"exitCode").Integer(0, 255) == 0 && completed.At(L"entries").array.empty());
         aDoc[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.b\"}]"); Write(aFile, aDoc, true);
         r = graph.Run(); REQUIRE(r.At(L"exitCode").Integer(0, 255) == 10 && Last(r).At(L"code").String() == L"invalid-graph");
         aDoc.object.erase(L"dependsOn"); Write(aFile, aDoc, true);
         config[L"id"] = Json(L"org.example.a");
         REQUIRE(graph.Call(L"companion-configure", config).At(L"exitCode").Integer(0, 255) == 10);
         r = graph.Run(); REQUIRE(Last(r).At(L"status").String() == L"skipped-dependency");
+        const auto unavailable = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(unavailable.At(L"exitCode").Integer(0, 255) == 10 && unavailable.At(L"entries").array.size() == 1);
+        REQUIRE(Last(unavailable).At(L"code").String() == L"dependency-unavailable");
         config[L"id"] = Json(L"org.example.b");
         Write(Join(Join(graph.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.b.json"), Json::Object(), true);
         REQUIRE(graph.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
@@ -733,6 +1435,12 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(automation::ReadBytes(Join(Join(graph.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.b.json")) == automation::WriteJson(Json::Object()));
         Case duplicate(base, L"legacy-duplicate", self, L"task"); duplicate.Register(); REQUIRE(setup::AddCompanionProgram(duplicate.paths, Join(duplicate.package, L"Addon.exe")));
         r = duplicate.Run(); REQUIRE(legacyCalls == 0 && Last(r).At(L"code").String() == L"legacy-entry-conflict" && r.At(L"entries").array[0].At(L"status").String() == L"completed");
+        duplicate.document[L"config"][L"capture"] = Json(Join(duplicate.root, L"ordinary"));
+        duplicate.Save();
+        ordinary.root = duplicate.paths.defaultDirectory;
+        const auto conflict = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
+        REQUIRE(!legacyCalls && conflict.At(L"exitCode").Integer(0, 255) == 10 && conflict.At(L"entries").array.size() == 1);
+        REQUIRE(Last(conflict).At(L"code").String() == L"legacy-entry-conflict");
         REQUIRE(duplicate.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 30);
         {
             automation::UserLock lock; REQUIRE(lock.Acquire(Join(duplicate.paths.defaultDirectory, L"chain-start")) == 0);
@@ -818,11 +1526,18 @@ int wmain(int argc, wchar_t** argv) {
             checker.Save();
             updates::notDue=true;
             const auto reads=chain::deploymentReads;
+            companions::reserveScans = 0;
             const auto idle=checker.Run();
             REQUIRE(chain::deploymentReads==reads);
             REQUIRE(Last(idle).At(L"status").String()==L"completed" && Last(idle).At(L"attempts").Integer(0,3)==0);
             checker.document[L"config"][L"channel"]=Json(L"stable");
             checker.Save();
+            updates::rateLimited = true;
+            const auto limited = checker.Run();
+            updates::rateLimited = false;
+            REQUIRE(Last(limited).At(L"status").String() == L"completed" && Last(limited).At(L"attempts").Integer(0,3) == 0);
+            REQUIRE(chain::deploymentReads == reads);
+            REQUIRE(companions::reserveScans == 0);
             // The new channel must go through pinning even when the old one is current.
             REQUIRE(Last(checker.Run()).At(L"status").String()==L"failed");
             REQUIRE(chain::deploymentReads==reads);
@@ -837,8 +1552,31 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(Last(deferred).At(L"status").String()==L"completed" && Last(deferred).At(L"attempts").Integer(0,3)==0);
             REQUIRE(setup::AddCompanionProgram(checker.paths,Join(checker.package,L"Addon.exe")));
             releaseChecker=Join(checker.root,L"legacy-started.json");
+            companions::reserveScans = 0;
             const auto result=checker.Run();
+            REQUIRE(companions::reserveScans == 1);
             REQUIRE(chain::deploymentReads==reads+2);
+            // Simulate one transient allocation failure during final collection.
+            // Neither the public result nor the notification may contain an interim status.
+            for (const bool includeSuccesses : {true, false}) {
+                checker.document[L"config"][L"capture"] = Json(Join(checker.root, includeSuccesses ? L"failed" : L"quiet-failed"));
+                checker.Save();
+                failCheckerCollection = true;
+                const auto interrupted = checker.Run(includeSuccesses);
+                REQUIRE(!failCheckerCollection && interrupted.At(L"exitCode").Integer(0,255) == 10);
+                REQUIRE(interrupted.At(L"chainStatus").String() == L"partial");
+                const auto& partial = interrupted.At(L"entries").array;
+                REQUIRE(partial.size() == (includeSuccesses ? 2u : 1u));
+                REQUIRE(partial.front().At(L"id").String() == updates::CheckerId);
+                REQUIRE(partial.front().At(L"status").String() == L"tracking-unknown");
+                REQUIRE(partial.front().At(L"code").String() == L"exit-query-failed");
+                REQUIRE(!includeSuccesses || partial.back().At(L"status").String() == L"started-unverified");
+            }
+            checker.document[L"config"][L"capture"] = Json(Join(checker.root, L"quiet"));
+            checker.Save();
+            const auto quiet = checker.Run(false);
+            REQUIRE(quiet.At(L"exitCode").Integer(0,255) == 0 && quiet.At(L"entries").array.empty());
+            REQUIRE(GetFileAttributesW(Join(checker.root, L"quiet-1.json").c_str()) != INVALID_FILE_ATTRIBUTES);
             releaseChecker.clear();
             updates::approved=false;
             REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==2);

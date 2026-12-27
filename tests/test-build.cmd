@@ -16,13 +16,17 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\localization-tests.obj /Fe:wo
 if errorlevel 1 exit /b %errorlevel%
 work\localization-tests.exe
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\update-tests.obj /Fe:work\update-tests.exe tests\update-tests.cpp work\AutomationJson.obj /link /LTCG crypt32.lib advapi32.lib
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\update-tests.obj /Fe:work\update-tests.exe tests\update-tests.cpp work\AutomationJson.obj work\repair-target\release\launcher_repair.lib /link /LTCG crypt32.lib advapi32.lib ws2_32.lib userenv.lib ntdll.lib bcrypt.lib
 if errorlevel 1 exit /b %errorlevel%
 work\update-tests.exe
+if errorlevel 1 exit /b %errorlevel%
+work\update-tests.exe --repair "%CD%\work"
 if errorlevel 1 exit /b %errorlevel%
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0release-level-tests.ps1"
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /permissive- /bigobj /external:anglebrackets /external:W0 /O1 /MT /Fo:work\notice-tests.obj /Fe:work\notice-tests.exe tests\notice-tests.cpp work\notice\Localization.obj work\AutomationJson.obj work\AutomationIO.obj work\LauncherResources.res /link /LTCG /SUBSYSTEM:CONSOLE windowsapp.lib ole32.lib shell32.lib user32.lib advapi32.lib uuid.lib
+if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\notice-perf-tests.obj /Fe:work\notice-perf-tests.exe tests\notice-perf.cpp work\notice\Localization.obj work\AutomationJson.obj /link /LTCG /SUBSYSTEM:CONSOLE advapi32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\notice-tests.exe "%CD%"
 if errorlevel 1 exit /b %errorlevel%
@@ -45,6 +49,10 @@ if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\launcher-tests.obj /Fe:work\launcher-tests.exe tests\launcher-tests.cpp work\AutomationJson.obj work\AutomationIO.obj work\DeploymentDiscovery.obj work\CompanionManifest.obj work\LauncherAutomation.obj work\Localization.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib advapi32.lib version.lib user32.lib comctl32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\launcher-tests.exe "%CD%\work\launcher-tests"
+if errorlevel 1 exit /b %errorlevel%
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\startup-flow-tests.obj /Fe:work\startup-flow-tests.exe tests\startup-flow-tests.cpp work\AutomationJson.obj work\AutomationIO.obj work\DeploymentDiscovery.obj work\CompanionManifest.obj work\LauncherAutomation.obj work\Localization.obj work\CompanionRunner.obj work\CompanionProtocol.obj work\StartupApps.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib advapi32.lib version.lib user32.lib comctl32.lib bcrypt.lib ws2_32.lib
+if errorlevel 1 exit /b %errorlevel%
+work\startup-flow-tests.exe "%CD%\work"
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\companion-tests.obj /Fe:work\companion-tests.exe tests\companion-tests.cpp work\SetupCore.obj %SETUP_VALUE_OBJECTS% work\Localization.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib version.lib
 if errorlevel 1 exit /b %errorlevel%

@@ -23,6 +23,29 @@ void ExpectBytes(SOCKET socket, const std::string& expected) {
 void SendBytes(SOCKET socket, std::string bytes) {
     CHECK(transfer(socket, bytes.data(), static_cast<int>(bytes.size()), true));
 }
+void CheckRelayScratch() {
+    Scratch scratch;
+    Buffer request,response;
+    scratch.prepare(256);
+    CHECK(!scratch.heap.bytes && scratch.length()==Buffer::small);
+    memset(scratch.data(),'a',Buffer::small);
+    CHECK(!scratch.retain(request,Buffer::small+1) && !request.bytes);
+    CHECK(scratch.retain(request,Buffer::small));
+    // A blocked request and a blocked response must both outlive local reuse.
+    memset(scratch.data(),'b',Buffer::small);
+    CHECK(scratch.retain(response,256));
+    memset(scratch.data(),'c',Buffer::small);
+    CHECK(!scratch.heap.bytes && scratch.length()==Buffer::small);
+    CHECK(std::string_view(request.bytes.get(),Buffer::small)==std::string(Buffer::small,'a'));
+    CHECK(std::string_view(response.bytes.get(),256)==std::string(256,'b'));
+    scratch.prepare(Buffer::small);
+    CHECK(scratch.heap.bytes && scratch.length()==capacity);
+    scratch.prepare(capacity);
+    CHECK(scratch.length()==Buffer::bulk);
+    auto bulk=scratch.data();
+    CHECK(scratch.retain(request,Buffer::bulk) && request.bytes.get()==bulk);
+    CHECK(!scratch.heap.bytes && scratch.length()==Buffer::small);
+}
 void LoopbackCase(const std::string& host, bool deny, bool v6=false, size_t helloSize=0) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -100,6 +123,7 @@ void LoopbackCase(const std::string& host, bool deny, bool v6=false, size_t hell
     CHECK(counts.accepted==1 && !counts.rejected && counts.upstream==1 && counts.response==1);
 }
 int LoopbackTests() {
+    CheckRelayScratch();
     WSADATA data{};
     CHECK(!WSAStartup(MAKEWORD(2, 2), &data));
     LoopbackCase("chatgpt.com", false);

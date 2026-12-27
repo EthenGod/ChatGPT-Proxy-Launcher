@@ -5,7 +5,7 @@
 #include "../../src/AutomationIO.h"
 #include <appmodel.h>
 #include <appxpackaging.h>
-#include <bcrypt.h>
+#include "../../src/FileSha256.h"
 #include <shlwapi.h>
 #include <softpub.h>
 #include <wintrust.h>
@@ -18,17 +18,8 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t relative[]=L"app\\resources\\skydive\\Skydive.exe";
 
 template<class Read> bool digest(LONGLONG remaining,char (&hex)[65],Read read) {
-    BCRYPT_HASH_HANDLE ctx{};
-    if(remaining<=0 || BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&ctx,nullptr,0,nullptr,0,0)<0)return false;
-    struct Release { BCRYPT_HASH_HANDLE h; ~Release(){BCryptDestroyHash(h);} } release{ctx};
-    BYTE block[8192],sum[32];
-    while(remaining>0) {
-        const auto want=static_cast<DWORD>(std::min<LONGLONG>(remaining,sizeof(block)));
-        DWORD n{};
-        if(!read(block,want,&n) || n!=want || BCryptHashData(ctx,block,n,0)<0)return false;
-        remaining-=n;
-    }
-    if(BCryptFinishHash(ctx,sum,sizeof(sum),0)<0)return false;
+    BYTE sum[32];
+    if(remaining<=0 || !integrity::HashContents(static_cast<ULONGLONG>(remaining),sum,read))return false;
     constexpr char digits[]="0123456789ABCDEF";
     for(size_t i=0;i<sizeof(sum);++i) {
         hex[2*i]=digits[sum[i]>>4];

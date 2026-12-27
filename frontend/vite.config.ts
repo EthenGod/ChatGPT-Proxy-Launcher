@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import registry from '../locales/languages.json' with { type: 'json' }
+import { includeMessage } from './src/i18n/messageKeys.ts'
 
 const localeModule = 'virtual:setup-locales'
 const publishedCatalogs = registry.languages.map(({ tag }) =>
@@ -15,14 +16,12 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), {
     name: 'registered-setup-locales',
     enforce: 'pre',
-    // Strip messages owned by the native notice or downloader before Vite turns JSON into JS.
     // Apply the same filter to direct imports of the Chinese fallback.
     transform(code, id) {
       if (!publishedCatalogs.includes(normalizePath(id))) return
       const catalog = JSON.parse(code)
       for (const key of Object.keys(catalog.strings)) {
-        if (key.startsWith('notice.') || (key.startsWith('download.') && key !== 'download.cancel'))
-          delete catalog.strings[key]
+        if (!includeMessage(key)) delete catalog.strings[key]
       }
       return JSON.stringify(catalog)
     },

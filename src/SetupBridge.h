@@ -38,6 +38,8 @@ uint32_t setup_bridge_action(uint32_t action, const uint8_t* request, size_t req
     SetupBridgeBuffer* output, uint32_t* commit) SETUP_NOEXCEPT;
 int32_t setup_bridge_headless(const uint16_t* tail, size_t tailLength,
     const uint8_t* paths, size_t pathsLength) SETUP_NOEXCEPT;
+// Borrowed input ranges must stay valid and immutable until this call returns.
+// A null rebased buffer means no rebase. A non-null empty buffer is an empty backup.
 uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t* backupId,
     const uint8_t* before, size_t beforeLength, const uint8_t* after, size_t afterLength,
     const uint8_t* rebased, size_t rebasedLength, uint32_t* commit) SETUP_NOEXCEPT;

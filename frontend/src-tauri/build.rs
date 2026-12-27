@@ -220,6 +220,7 @@ fn main() {
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "read_setup_state",
                 "setup_window_ready",
+                "set_setup_appearance",
                 "close_setup_window",
                 "validate_setup",
                 "detect_setup_port",

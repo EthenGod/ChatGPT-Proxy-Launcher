@@ -5,6 +5,7 @@ param(
     [switch]$RemoteDebugging,
     [switch]$Functional,
     [switch]$UpdateFixture,
+    [ValidateRange(0,256)][int]$ProgramCount=0,
     [switch]$Sample,
     [ValidateRange(0,5000)][int]$SaveDelayMilliseconds=0,
     [ValidateRange(1,600)][int]$IdleSeconds=60,
@@ -17,6 +18,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'ui-process-job.ps1')
 $projectRoot=Split-Path $PSScriptRoot
 if($UpdateFixture -and (!$Functional -or $Action -ne 'Start')) { throw 'Use -UpdateFixture only with -Functional -Action Start' }
+if($ProgramCount -and (!$Functional -or $Action -ne 'Start')) { throw 'Use -ProgramCount only with -Functional -Action Start' }
 if($Sample -and $Functional) { throw 'Select either the sample or the functional build' }
 $exe=Join-Path $projectRoot $(if($Sample) {'work\ui-sample\ChatGPTLauncherSetup-Sample.exe'} elseif($Functional) {'work\ui-stage1-test\ChatGPTLauncherSetup.exe'} else {'work\ui-prototype\ChatGPTLauncherSetup.exe'})
 $parent=Join-Path $projectRoot $(if($Sample) {'work\ui-sample-tests'} elseif($Functional) {'work\ui-functional-tests'} else {'work\ui-prototype-tests'})
@@ -136,6 +138,13 @@ function Start-Preview {
         # Simulate pending registration, so the isolated UI can install its own embedded checker.
         $state=New-Item -ItemType Directory -Path (Join-Path $root 'state') -ErrorAction Stop
         [IO.File]::WriteAllText((Join-Path $state.FullName 'update-install.json'), '{"id":"io.github.ethengod.launcher-update","pending":true,"files":{}}')
+    }
+    if($ProgramCount) {
+        # Empty files in this fresh test session only. The setup UI lists them without executing them.
+        $folder=[IO.Directory]::CreateDirectory((Join-Path $root 'state\StartupApps'))
+        for($i=1; $i -le $ProgramCount; $i++) {
+            [IO.File]::Open((Join-Path $folder.FullName ('sample-{0:D3}.cmd' -f $i)),[IO.FileMode]::CreateNew).Dispose()
+        }
     }
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$exe; $info.WorkingDirectory=$root; $info.UseShellExecute=$false

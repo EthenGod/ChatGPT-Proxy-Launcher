@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <appmodel.h>
 #include <stdio.h>
+#include <map>
 #include <string>
 #include <vector>
 #include "../src/TaskbarShortcut.h"
@@ -35,13 +36,12 @@ static unsigned companionCalls = 0;
 static unsigned companionFailure = 0;
 static bool testCompanion = false;
 static DWORD companionStartCode = 0;
-void companions::Run(PCWSTR, Start) noexcept { ++companionCalls; }
 automation::Json chain::Run(RunOptions&, PCWSTR, companions::Start start) {
     if (companionFailure) {
         if (companionFailure == 2) memory_fault::remaining = 0;
         throw std::bad_alloc();
     }
-    if (testCompanion) companionStartCode = start(L"C:\\Fixture\\companion.exe", L"", nullptr, -1);
+    if (testCompanion) companionStartCode = start(L"C:\\Fixture\\companion.exe", L"", nullptr, -1, nullptr);
     ++companionCalls; auto result = automation::Json::Object(); result[L"entries"] = automation::Json::Array();
     result[L"chainStatus"] = automation::Json(L"completed"); result[L"exitCode"] = automation::Json::Number(0); return result;
 }
@@ -53,7 +53,7 @@ void RepairTaskbarShortcut(PCWSTR) noexcept { ++repairCalls; }
 static LONG WINAPI TestPackages(PCWSTR, UINT32*, PWSTR*, UINT32*, PWSTR);
 static LONG WINAPI TestIdentity(PCWSTR, UINT32, UINT32*, BYTE*);
 static LONG WINAPI TestPath(PCWSTR, UINT32*, PWSTR);
-static DWORD WINAPI TestAttributes(PCWSTR);
+static BOOL WINAPI TestAttributes(PCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
 static BOOL WINAPI TestCreate(PCWSTR, PWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
     BOOL, DWORD, LPVOID, PCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
 static DWORD WINAPI TestMessage(DWORD, LPCVOID, DWORD, DWORD, LPWSTR, DWORD, va_list*);
@@ -86,7 +86,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 #define GetPackagesByPackageFamily TestPackages
 #define PackageIdFromFullName TestIdentity
 #define GetPackagePathByFullName TestPath
-#define GetFileAttributesW TestAttributes
+#define GetFileAttributesExW TestAttributes
 #define CreateProcessW TestCreate
 #define FormatMessageW TestMessage
 #define HeapAlloc TestAllocate
@@ -103,7 +103,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 #undef GetPackagesByPackageFamily
 #undef PackageIdFromFullName
 #undef GetPackagePathByFullName
-#undef GetFileAttributesW
+#undef GetFileAttributesExW
 #undef CreateProcessW
 #undef FormatMessageW
 #undef HeapAlloc
@@ -212,10 +212,16 @@ static LONG WINAPI TestPath(PCWSTR name, UINT32* length, PWSTR path) {
     return ERROR_SUCCESS;
 }
 
-static DWORD WINAPI TestAttributes(PCWSTR path) {
-    if (!fakePackages) return GetFileAttributesW(path);
-    if (scenario == Scenario::MissingExe) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_FILE_ATTRIBUTES; }
-    return scenario == Scenario::Directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+static unsigned attributeReads = 0;
+static BOOL WINAPI TestAttributes(PCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID output) {
+    if (!fakePackages) return GetFileAttributesExW(path, level, output);
+    ++attributeReads;
+    if (scenario == Scenario::MissingExe) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
+    if (level != GetFileExInfoStandard || !output) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    auto& data = *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(output);
+    data.dwFileAttributes = scenario == Scenario::Directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    data.ftLastWriteTime = {0xfedcba98, 0x01234567};
+    return TRUE;
 }
 
 static BOOL WINAPI TestCreate(PCWSTR exe, PWSTR command, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
@@ -292,7 +298,12 @@ static int CheckLookup() {
     wchar_t path[32768];
     for (const auto& item : cases) {
         scenario = item.state; packageCalls = identityCalls = allocationCalls = 0; selected.clear();
-        REQUIRE(FindExecutable(path, 32768) == item.result);
+        attributeReads = 0;
+        ULONGLONG stamp = 1;
+        REQUIRE(FindExecutable(path, 32768, &stamp) == item.result);
+        REQUIRE(stamp == (item.result ? 0 : 0x01234567fedcba98ULL));
+        if (!item.result) REQUIRE(attributeReads == 1);
+        if (item.state == Scenario::MissingExe) REQUIRE(attributeReads == 3);
         REQUIRE(liveAllocations == 0);
         REQUIRE(packageCalls == item.calls);
         if (scenario == Scenario::Normal) REQUIRE(identityCalls == Packages().size() && allocationCalls == 0);
@@ -368,12 +379,12 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     createCalls = aliasCalls = activationCalls = companionCalls = environmentReads = launchNotices = 0;
     allocationCalls=0;
     REQUIRE(wWinMain(nullptr, nullptr, check.data(), 0) == 0);
-    REQUIRE(firstRequest==1024 && largestRequest==1024 && !liveAllocations);
+    REQUIRE(!allocationCalls && !liveAllocations);
     longPackagePath=true;
     REQUIRE(wWinMain(nullptr,nullptr,check.data(),0)==0);
-    REQUIRE(largestRequest==65536 && !liveAllocations);
+    REQUIRE(firstRequest==65536 && largestRequest==65536 && !liveAllocations);
     longPackagePath=false;
-    puts("PASS package path buffer: 1024 bytes on common path, 65536 bytes on demand");
+    puts("PASS one package attribute read with timestamp, common path on stack, long paths on demand");
     REQUIRE(!aliasCalls && !activationCalls && !createCalls && !companionCalls && !environmentReads);
     REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
     REQUIRE(aliasCalls == 1 && !activationCalls && createCalls == 1 && companionCalls == 1);
@@ -472,7 +483,106 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     return 0;
 }
 
+static int CheckArgumentViews() {
+    // No decoded token may outlive its owner. The raw tail must never change.
+    const std::wstring first = L"\"--launcher-\"fallback=app-id ";
+    for (PCWSTR server : {L"\"--proxy-server=http://fixture.invalid:80\"",
+                          L"--proxy-server=\"http://fixture.invalid:80\"",
+                          L"\"--proxy-\"server=http://fixture.invalid:80"}) {
+        auto raw = first + server + L" \"\" \"two words\" --x=\"one two\" --p=\\\"a\\\" -- /proxy-server";
+        chain::Invocation invocation;
+        REQUIRE(invocation.Parse(raw.c_str()) == 0 && invocation.fallback == launch::Fallback::AppId);
+        REQUIRE(invocation.forwarded == raw.c_str() + first.size());
+        raw.assign(8192, L'!');
+        REQUIRE(invocation.cloudProxy == L"http://fixture.invalid:80");
+    }
+    // Adjacent quotes and trailing slashes require Windows decoding.
+    for (PCWSTR tail : {L" \"--no-\"proxy-server", L" /proxy-\"server\"=other",
+                        L" \"--proxy-pac-url=dir\\\\\"", L" \"--invalid\\\""}) {
+        auto raw = std::wstring(L"--proxy-server=http://fixture.invalid:80") + tail;
+        chain::Invocation invocation;
+        REQUIRE(invocation.Parse(raw.c_str()) == 0 && invocation.cloudProxy.empty());
+    }
+    std::wstring many = L"\"--proxy-server=http://fixture.invalid:80\"";
+    for (unsigned i = 0; i < 128; ++i) many += L" \"--feature=two words\"";
+    many += L" --xx=" + std::wstring(24000, L'x');
+    chain::Invocation invocation;
+    {
+        memory_fault::Scope failSecond(1);
+        REQUIRE(!invocation.Parse(many.c_str()) && invocation.cloudProxy == L"http://fixture.invalid:80");
+    }
+    return 0;
+}
+
+static int CheckEnvironmentOrder() {
+    const auto compare = [](std::wstring_view a, std::wstring_view b) {
+        return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE);
+    };
+    for (size_t index : {0u, 1u, 7u, 8u, 9u, 15u, 16u, 17u, 63u}) {
+        const auto prefix = std::wstring(index, L'A');
+        for (wchar_t x : std::wstring_view(L"!09:AZ[az_{Éé中文")) {
+            for (wchar_t y : std::wstring_view(L"09:AZ[az_{Éé中文")) {
+                const auto a = prefix + x + L".X", b = prefix + y + L".x";
+                REQUIRE(native::EnvironmentKeyOrder(a, b) == compare(a, b));
+                REQUIRE(native::EnvironmentKeyOrder(a, prefix) == compare(a, prefix));
+            }
+        }
+    }
+    const auto saved = fixtureEnvironment;
+    for (unsigned count : {94u, 95u, 96u, 97u, 192u, 409u}) {
+        for (bool disordered : {false, true}) {
+            fixtureEnvironment.clear();
+            const auto less = [compare](const auto& x, const auto& y) { return compare(x, y) == CSTR_LESS_THAN; };
+            std::map<std::wstring, std::wstring, decltype(less)> reference(less);
+            const auto add = [&](const std::wstring& key, const std::wstring& value) {
+                fixtureEnvironment.append(key).push_back(L'=');
+                fixtureEnvironment.append(value).push_back(0);
+                reference[std::wstring(NodeProxyName(key))] = value;
+            };
+            add(L"=C:", L"C:\\test");
+            add(L"hTTps_proxy", L"ignored");
+            for (unsigned i = 0; i < count; ++i) {
+                auto key = L"KEY_" + std::to_wstring(1000 + i);
+                add(key, i % 9 ? L"short=值" : L"");
+                if (i == 94 || i % 41 == 0) { key[0] = L'k'; add(key, L"last"); }
+                if (i % 29 == 5) fixtureEnvironment.append(L"malformed").push_back(0);
+            }
+            add(L"nOde_usE_env_proxy", L"0");
+            add(L"no_proxy", L"first");
+            add(L"NO_PROXY", L"last");
+            if (disordered) { add(L"key_1004", L"late"); add(L"a", L"first"); }
+            fixtureEnvironment.push_back(0);
+            reference[L"HTTPS_PROXY"] = L"http://fixture.invalid:80";
+            reference[L"KEY_1029"] = L"overridden";
+            reference[L"KEY_1030_extra"] = L"new";
+            reference[L"KEY_1093"] = L"boundary";
+            reference[L"NODE_USE_ENV_PROXY"] = L"1";
+            std::wstring expected;
+            for (const auto& [key, value] : reference) {
+                expected.append(key).push_back(L'=');
+                expected.append(value).push_back(0);
+            }
+            expected.push_back(0);
+            auto build = [] {
+                return native::Environment({{L"HTTPS_PROXY", L"http://fixture.invalid:80"}, {L"KEY_1029", L"overridden"},
+                    {L"KEY_1030_extra", L"new"}, {L"KEY_1093", L"boundary"}, {L"NODE_USE_ENV_PROXY", L"1"}, {L"skip", L"", false}}, NodeProxyName);
+            };
+            const auto block = build();
+            REQUIRE(std::equal(block.begin(), block.end(), expected.begin(), expected.end()));
+            for (const auto fail : {0, 1}) {
+                const auto frees = environmentFrees;
+                try { memory_fault::Scope reject(fail); (void)build(); } catch (const std::bad_alloc&) {}
+                REQUIRE(environmentFrees == frees + 1);
+            }
+        }
+    }
+    fixtureEnvironment = saved;
+    return 0;
+}
+
 static int CheckCloudDispatch(const std::wstring& outputDir) {
+    REQUIRE(!CheckEnvironmentOrder());
+    REQUIRE(!CheckArgumentViews());
     const std::wstring args = L"\"--proxy-server=https://[::1]:9443\"\t --text=\"中文 空格\" \"\" -- --no-proxy-server";
     const std::wstring disabled = L"\"--launcher-no-cloud-proxy\"   " + args;
     const std::vector<std::wstring> expected{L"=C:=C:\\fixture", L"HTTPS_PROXY=https://[::1]:9443",
@@ -485,6 +595,30 @@ static int CheckCloudDispatch(const std::wstring& outputDir) {
         constexpr wchar_t merged[]=L"=C:=C:\\dir\0a=2\0B=added\0First=new=value\0z=last\0空=\0";
         const auto block=native::Environment({{L"A",L"2"},{L"B",L"added"}});
         REQUIRE(block==std::vector<wchar_t>(merged,merged+_countof(merged)));
+        // Exercise both sides of the inline workspace and its allocation failure path.
+        for (const unsigned count : {1u, 93u, 94u, 95u, 96u, 97u, 640u}) {
+            fixtureEnvironment.clear();
+            for (unsigned i = 0; i < count; ++i) {
+                fixtureEnvironment += L"KEY_" + std::to_wstring(1000 + i) + L"=value=文";
+                fixtureEnvironment.push_back(0);
+            }
+            fixtureEnvironment.push_back(0);
+            auto wanted = std::wstring(L"A=first");
+            wanted.push_back(0);
+            wanted += fixtureEnvironment;
+            wanted.pop_back();
+            wanted += L"Z=last";
+            wanted.append(2, 0);
+            const auto build = [] { return native::Environment({{L"Z",L"last"}, {L"A",L"first"}}); };
+            const auto result = build();
+            REQUIRE(std::equal(result.begin(), result.end(), wanted.begin(), wanted.end()));
+            const auto reads = environmentReads;
+            const auto frees = environmentFrees;
+            bool failed = false;
+            try { memory_fault::Scope fail(0); (void)build(); }
+            catch (const std::bad_alloc&) { failed = true; }
+            REQUIRE(failed && environmentReads == reads + 1 && environmentFrees == frees + 1);
+        }
         fixtureEnvironment=saved;
     }
     testCompanion = true;
@@ -597,7 +731,9 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
     std::wstring check = L"--launcher-check";
     launchNotices = 0;
     allocationCalls = 0; failAllocation = 1; createCalls = 0;
+    longPackagePath = true;
     REQUIRE(wWinMain(nullptr, nullptr, &check[0], 0) == ERROR_NOT_ENOUGH_MEMORY);
+    longPackagePath = false;
     REQUIRE(createCalls == 0 && liveAllocations == 0);
     failAllocation = 0;
     scenario = Scenario::Empty;
@@ -617,20 +753,35 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
     }
     for (unsigned failure = 1; failure <= 2; ++failure) {
         companionFailure = failure;
-        const int chainError = failure == 2 ? 70 : 10;
         const auto output = outputDir + L"\\failure-" + std::to_wstring(failure) + L".json";
         for (unsigned explicitChain = 0; explicitChain <= 1; ++explicitChain) {
             std::wstring tail = explicitChain ? L"--launcher-chain --result \"" + output + L"\" --feedback quiet --" : L"--test";
             int code = -1;
             { memory_fault::Scope fault; code = wWinMain(nullptr, nullptr, tail.data(), 0); }
-            const int expected = explicitChain ? chainError : 0;
+            const int expected = explicitChain ? 10 : 0;
             if (code != expected) printf("Failure case %u, explicit chain %u: expected %d, got %d\n", failure, explicitChain, expected, code);
             REQUIRE(code == expected);
+            if (explicitChain) {
+                const auto bytes = automation::ReadBytes(output);
+                const auto result = automation::ParseJson(bytes);
+                REQUIRE(bytes == automation::WriteJson(result));
+                REQUIRE(result.At(L"schemaVersion").Integer(1, 1) == automation::contract::ChainProtocol);
+                REQUIRE(result.At(L"operation").String() == L"chain-run" && result.At(L"exitCode").Integer(0, 255) == code);
+                REQUIRE(result.At(L"chainStatus").String() == L"partial" &&
+                        result.At(L"entries").type == automation::Json::Type::Array && result.At(L"entries").array.empty());
+                REQUIRE(result.At(L"chatgpt").At(L"processCreated").Bool() &&
+                        result.At(L"chatgpt").At(L"nativeError").Integer(0, MAXDWORD) == 0);
+            }
             REQUIRE(liveAllocations == 0);
         }
     }
     companionFailure = 0;
-    puts("PASS launcher allocation failure boundary: ordinary launch retains success; explicit mode returns 10 or 70 without termination");
+    {
+        chain::Invocation missing;
+        memory_fault::Scope fault(0);
+        REQUIRE(missing.Finish(0) == 70 && missing.writeError == ERROR_INVALID_HANDLE && !memory_fault::calls);
+    }
+    puts("PASS launcher allocation failure: client success retained, partial result flushed without heap, missing output returns 70");
     fakePackages = false; fakeCreate = false; createSuccess = false;
     return 0;
 }
@@ -693,6 +844,41 @@ static int CheckCloudChildren(PCWSTR executable) {
     return 0;
 }
 
+static int BenchmarkArguments() {
+    const std::wstring proxy = L"--proxy-server=http://127.0.0.1:3128";
+    const std::wstring fallback = L"--launcher-fallback=stop ";
+    const auto measure = [](const char* name, const std::wstring& args, const unsigned runs, size_t skip = 0) -> int {
+        size_t calls = 0, bytes = 0;
+        {
+            chain::Invocation invocation;
+            memory_fault::Scope count;
+            REQUIRE(!invocation.Parse(args.c_str()) && invocation.forwarded == args.c_str() + skip);
+            REQUIRE(invocation.cloudProxy == L"http://127.0.0.1:3128");
+            calls = memory_fault::calls;
+            bytes = memory_fault::bytes;
+        }
+        LARGE_INTEGER frequency{}, start{}, end{};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&start);
+        for (unsigned i = 0; i < runs; ++i) {
+            chain::Invocation invocation;
+            REQUIRE(!invocation.Parse(args.c_str()) && invocation.cloudProxy == L"http://127.0.0.1:3128");
+        }
+        QueryPerformanceCounter(&end);
+        printf("ARGS %s runs=%u us=%.4f calls=%zu bytes=%zu\n", name, runs,
+            (end.QuadPart - start.QuadPart) * 1e6 / frequency.QuadPart / runs, calls, bytes);
+        return 0;
+    };
+    REQUIRE(!measure("default", proxy + L" --no-startup-window", 60000));
+    REQUIRE(!measure("fallback", fallback + proxy + L" --no-startup-window", 60000, fallback.size()));
+    std::wstring many = L"\"" + proxy + L"\"";
+    for (unsigned i = 0; i < 128; ++i) many += L" \"--feature-" + std::to_wstring(i) + L"=中文 测试\"";
+    REQUIRE(!measure("quoted128", many, 1000));
+    REQUIRE(!measure("long", proxy + L" " + std::wstring(32000, L'x'), 600));
+    REQUIRE(!measure("mixed", proxy + L" --text=\"中文 空格\" --mode=\\\"raw\\\" -- /proxy-server", 25000));
+    return 0;
+}
+
 static int BenchmarkEnvironment() {
     // A sorted 64-variable snapshot. No caller or machine settings enter either measurement.
     fixtureEnvironment = L"=C:=C:\\fixture";
@@ -707,11 +893,11 @@ static int BenchmarkEnvironment() {
     constexpr wchar_t after[] = L"HTTPS_PROXY=http://proxy.invalid:3128\0NODE_USE_ENV_PROXY=1\0no_proxy=.fixture.invalid\0";
     fixtureEnvironment.append(before, _countof(before));
     expected.append(after, _countof(after));
-    const std::map<std::wstring, std::wstring> overrides{
-        {L"HTTPS_PROXY", L"http://proxy.invalid:3128"}, {L"NODE_USE_ENV_PROXY", L"1"}
-    };
     auto prepare = [&] {
-        auto block = native::Environment(overrides, NodeProxyName);
+        // Include construction of the two production overrides in the measured operation.
+        auto block = native::Environment({
+            {L"HTTPS_PROXY", L"http://proxy.invalid:3128"}, {L"NODE_USE_ENV_PROXY", L"1"}
+        }, NodeProxyName);
         return std::equal(block.begin(), block.end(), expected.begin(), expected.end());
     };
     size_t allocations = 0, bytes = 0;
@@ -767,6 +953,7 @@ static int CheckInstalledAlias() {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--check-installed-alias")) return CheckInstalledAlias();
+    if (argc == 2 && !wcscmp(argv[1], L"--benchmark-arguments")) return BenchmarkArguments();
     if (argc == 2 && !wcscmp(argv[1], L"--benchmark-environment")) return BenchmarkEnvironment();
     if (argc == 2 && !wcscmp(argv[1], L"--test-cloud-disabled")) return HasFixtureEnvironment(false) ? 0 : 1;
     if (argc == 4 && !wcscmp(argv[1], L"--proxy-server=http://proxy.invalid:3128") &&
@@ -839,21 +1026,27 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(wcslen(command) == 32766);
     REQUIRE(BuildCommand(executable, (boundary + L"x").c_str(), command, 32768) == ERROR_FILENAME_EXCED_RANGE);
     REQUIRE(BuildCommand(executable, L"", command, wcslen(executable) + 3) == 0);
+    const wchar_t slice[] = {L'测', L'试', L' ', L'"', L'a', L'"', L'X'};
+    REQUIRE(BuildCommand(executable, std::wstring_view(slice, 6), command, 32768) == 0);
+    REQUIRE(command == std::wstring(L"\"") + executable + L"\" 测试 \"a\"");
     REQUIRE(StartApplication(L"missing.exe", L"") == ERROR_BAD_PATHNAME);
     fakeCreate = true;
     allocationCalls = 0; failAllocation = 1;
-    REQUIRE(StartApplication(L"C:\\child.exe", L"") == ERROR_NOT_ENOUGH_MEMORY);
+    const std::wstring longTail(1024, L'x');
+    REQUIRE(StartApplication(L"C:\\child.exe", longTail.c_str()) == ERROR_NOT_ENOUGH_MEMORY);
     failAllocation = 0;
+    REQUIRE(StartApplication(L"C:\\child.exe", longTail.c_str()) == ERROR_ACCESS_DENIED);
+    REQUIRE(forwarded == L"\"C:\\child.exe\" " + longTail && allocationCalls == 2 && !liveAllocations);
     allocationCalls = 0;
     REQUIRE(StartApplication(L"C:\\child.exe", L"--value=\"中文 空格\"") == ERROR_ACCESS_DENIED);
-    REQUIRE(allocationCalls == 1 && liveAllocations == 0);
+    REQUIRE(!allocationCalls && liveAllocations == 0);
     REQUIRE(workingDirectory == L"C:\\" && application == L"C:\\child.exe");
     REQUIRE(forwarded == L"\"C:\\child.exe\" --value=\"中文 空格\"");
     REQUIRE(StartApplication(L"C:\\test folder\\child.exe", L"") == ERROR_ACCESS_DENIED);
     REQUIRE(workingDirectory == L"C:\\test folder");
     allocationCalls = 0;
     REQUIRE(StartApplication(L"C:\\child.exe", L"", L"D:\\working folder") == ERROR_ACCESS_DENIED);
-    REQUIRE(workingDirectory == L"D:\\working folder" && allocationCalls == 1 && liveAllocations == 0);
+    REQUIRE(workingDirectory == L"D:\\working folder" && !allocationCalls && liveAllocations == 0);
     fakeCreate = false;
     DWORD missing = StartApplication(L"C:\\nonexistent-launcher-test-123\\missing.exe", L"");
     if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND && missing != ERROR_DIRECTORY) {

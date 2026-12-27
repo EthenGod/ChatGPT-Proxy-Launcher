@@ -75,10 +75,7 @@ Json ReadDeploymentInfo(const std::wstring& root, const std::wstring& settings) 
     auto result = Json::Object(); result[L"schemaVersion"] = Json::Number(contract::DiscoverySchema);
     result[L"state"] = Json(L"not-deployed"); result[L"launcherPath"] = Json(L""); result[L"launcherVersion"] = Json(L"");
     try {
-        CheckPlainPath(settings);
-        if (GetFileAttributesW(settings.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError(); if (!Missing(error)) throw IoError(error); return result;
-        }
+        if (CheckPlainPath(settings) == INVALID_FILE_ATTRIBUTES) return result;
         const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         struct Apartment { HRESULT hr; ~Apartment() { if (SUCCEEDED(hr)) CoUninitialize(); } } apartment{com};
         if (FAILED(com) && com != RPC_E_CHANGED_MODE) throw IoError(ERROR_NOT_SUPPORTED);
@@ -89,16 +86,23 @@ Json ReadDeploymentInfo(const std::wstring& root, const std::wstring& settings) 
         if (loaded == E_ACCESSDENIED || loaded == STG_E_ACCESSDENIED || loaded == STG_E_SHAREVIOLATION
             || loaded == STG_E_LOCKVIOLATION || loaded == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) throw IoError(static_cast<DWORD>(loaded));
         if (FAILED(loaded)) throw Invalid("invalid-settings");
-        std::vector<wchar_t> path(32768), marker(256);
-        if (FAILED(link->GetPath(path.data(), static_cast<int>(path.size()), nullptr, SLGP_RAWPATH))
-            || FAILED(link->GetDescription(marker.data(), static_cast<int>(marker.size()))) || wcscmp(marker.data(), setup::Marker)) throw Invalid("foreign-settings");
-        const auto target = FullPath(path.data()); CheckPlainPath(target);
+        // Most managed shortcuts fit in MAX_PATH. Keep the previous full-capacity
+        // read for ambiguous lengths or a Shell implementation that needs more space.
+        wchar_t path[MAX_PATH]{}, marker[256]{};
+        std::vector<wchar_t> extended;
+        auto status = link->GetPath(path, _countof(path), nullptr, SLGP_RAWPATH);
+        if (status == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) || path[_countof(path) - 2]) {
+            extended.resize(32768);
+            status = link->GetPath(extended.data(), static_cast<int>(extended.size()), nullptr, SLGP_RAWPATH);
+        }
+        if (status != S_OK || (extended.empty() ? path[_countof(path) - 1] : extended.back())
+            || FAILED(link->GetDescription(marker, _countof(marker))) || marker[_countof(marker) - 1]
+            || wcscmp(marker, setup::Marker)) throw Invalid("foreign-settings");
+        const auto target = FullPath(extended.empty() ? path : extended.data());
+        const auto attr = CheckPlainPath(target);
         if (!SamePath(Join(ParentPath(target), setup::LauncherName), target)) throw Invalid("invalid-target");
         result[L"launcherPath"] = Json(target);
-        const DWORD attr = GetFileAttributesW(target.c_str());
-        if (attr == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError(); if (!Missing(error)) throw IoError(error); result[L"state"] = Json(L"missing"); return result;
-        }
+        if (attr == INVALID_FILE_ATTRIBUTES) { result[L"state"] = Json(L"missing"); return result; }
         if (attr & FILE_ATTRIBUTE_DIRECTORY) throw Invalid("invalid-target");
         const auto version = ReadAppVersion(target); result[L"launcherVersion"] = Json(version); result[L"state"] = Json(L"legacy");
         const auto discovery = Join(root, contract::DiscoveryFile);

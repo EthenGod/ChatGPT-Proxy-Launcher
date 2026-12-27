@@ -35,6 +35,7 @@ constexpr UINT DetectPortMessage = WM_APP + 2;
 constexpr UINT PortDetectedMessage = WM_APP + 3;
 constexpr UINT_PTR MotionTimer = 1;
 constexpr UINT_PTR WorkerTimer = 2;
+constexpr UINT_PTR UpdateTimer = 3;
 constexpr int HeaderButtonHeight = 36, HeaderButtonRadius = 10;
 constexpr int LanguageMenuPadding = 6, LanguageRowHeight = 36, LanguageMenuRadius = 12;
 constexpr int ProxyOptionSpacing = 48;
@@ -162,9 +163,11 @@ struct App {
     HFONT fonts[6]{};
     std::vector<Control> controls;
     std::thread updateWorker;
-    std::atomic<bool> stopUpdates{false};
+    std::atomic<bool> stopUpdates{false}, updateFinished{false};
     automation::Json updateInfo, updateResult;
     void CheckUpdates(bool manual,int channel=-1);
+    void FinishUpdates();
+    void FailUpdateCheck() noexcept;
     void UpdateButtonText();
     void UpdateMenu();
     std::thread worker;
@@ -206,6 +209,8 @@ struct App {
     int TextWidth(std::wstring_view text, HFONT font, int horizontalMargins = 0) const;
     int CaptionWidth(int id, int font) const { return TextWidth(Text(id), fonts[font]); }
     int CaptionHeight(int id, int font, int width) const;
+    int UpdateWidth(int width) const;
+    int StateHeight(int width, int updateWidth) const;
     void ResizeCaption(int id);
     void AppendFooterWarning(PCWSTR warning);
     HFONT LanguageMenuFont(size_t index) const;
@@ -430,13 +435,23 @@ int App::CaptionHeight(int id, int font, int width) const {
     SelectObject(dc, old); ReleaseDC(body, dc);
     return MulDiv(bounds.bottom, 96, static_cast<int>(dpi)) + 1;
 }
+int App::UpdateWidth(int width) const {
+    return std::clamp(CaptionWidth(UpdateButton, 3) + 28, 110, std::max(110, width / 2));
+}
+int App::StateHeight(int width, int updateWidth) const {
+    return std::max(30, CaptionHeight(State, 3, width - 76 - updateWidth));
+}
 void App::ResizeCaption(int id) {
-    if (id != Footer && id != State && id != ApplyButton && id != CloseButton) return;
-    RECT root{}, bounds{}; GetClientRect(window, &root); GetClientRect(Get(id), &bounds);
+    const bool header = id == State || id == UpdateButton;
+    if (!header && id != Footer && id != ApplyButton && id != CloseButton) return;
+    RECT root{}, bounds{};
+    GetClientRect(header ? body : window, &root);
+    GetClientRect(Get(id), &bounds);
     const int width = MulDiv(root.right, 96, static_cast<int>(dpi));
-    // Reflow only when text changes the required geometry. Typing and scrolling stay cheap.
+    // Use the same insets and minimum sizes as Layout. Only reflow on a geometry change.
     const bool changed = id == Footer ? footerTextHeight != std::max(32, CaptionHeight(id, 4, width - 64))
-        : id == State ? bounds.bottom != S(std::max(20, CaptionHeight(id, 3, width - 64)))
+        : id == State ? bounds.bottom != S(StateHeight(width, UpdateWidth(width)))
+        : id == UpdateButton ? bounds.right != S(UpdateWidth(width))
         : id == ApplyButton ? bounds.right != S(std::max(116, CaptionWidth(id, 1) + 40))
         : bounds.right != S(std::max(80, CaptionWidth(id, 0) + 32));
     if (changed) Layout();
@@ -678,8 +693,8 @@ void App::Layout() {
     const int languageLeft = width - 80 - languageWidth;
     const int titleWidth = CaptionWidth(Title, 2), versionWidth = CaptionWidth(SetupVersion, 3);
     const int versionOffset = 44 + titleWidth + versionWidth > languageLeft - 16 ? 24 : 0;
-    const int updateWidth=std::clamp(CaptionWidth(UpdateButton,3)+28,110,std::max(110,width/2));
-    const int stateHeight = std::max(30, CaptionHeight(State, 3, width - 76 - updateWidth));
+    const int updateWidth = UpdateWidth(width);
+    const int stateHeight = StateHeight(width, updateWidth);
     headerOffset = versionOffset + stateHeight - 20;
     contentHeight = S((advanced ? 810 : 666 + envOffset) + headerOffset);
     scroll = std::clamp(scroll, 0, std::max(0, contentHeight - static_cast<int>(area.bottom)));
@@ -916,7 +931,10 @@ void App::StopWorkers() {
     stopUpdates.store(true);
     if (updateWorker.joinable()) updateWorker.join();
     CloseLanguageMenu(false);
-    if (window) KillTimer(window, WorkerTimer);
+    if (window) {
+        KillTimer(window, WorkerTimer);
+        KillTimer(window, UpdateTimer);
+    }
     // Workers only post messages. They never wait for this window to process them.
     if (worker.joinable()) worker.join();
     if (portWorker.joinable()) portWorker.join();
@@ -953,20 +971,53 @@ void App::UpdateState(const setup::Loaded& loaded) {
         Set(State, loaded.notice);
     }
 }
-void App::CheckUpdates(bool manual,int channel) try {
+void App::CheckUpdates(bool manual, int channel) try {
     if (isolatedPreview || closing || updateWorker.joinable()) return;
-    updateWorker=std::thread([this,manual,channel,owner=window] {
+    // PostMessage can fail on a full queue. Only arm the fallback during a check.
+    updateFinished.store(false, std::memory_order_relaxed);
+    if (!SetTimer(window, UpdateTimer, 1000, nullptr)) throw std::bad_alloc();
+    updateWorker = std::thread([this, manual, channel, owner = window] {
         try {
-            auto request=automation::Json::Object();
-            request[L"manual"]=automation::Json(manual);
-            if (channel>=0) request[L"preview"]=automation::Json(channel==1);
-            updateResult=updates::Query(request,&stopUpdates);
-        } catch (...) { updateResult=automation::Json{}; }
-        if (!stopUpdates.load()) PostMessageW(owner,CheckedMessage,0,0);
+            auto request = automation::Json::Object();
+            request[L"manual"] = automation::Json(manual);
+            if (channel >= 0) request[L"preview"] = automation::Json(channel == 1);
+            updateResult = updates::Query(request, &stopUpdates);
+        } catch (...) { updateResult = automation::Json{}; }
+        updateFinished.store(true, std::memory_order_release);
+        if (!stopUpdates.load()) PostMessageW(owner, CheckedMessage, 0, 0);
     });
     UpdateButtonText();
-    Layout();
-} catch (...) { Set(UpdateButton,l10n::Text("ui.update.failed")); }
+} catch (...) {
+    if (!updateWorker.joinable()) {
+        KillTimer(window, UpdateTimer);
+        FailUpdateCheck();
+    }
+}
+
+void App::FailUpdateCheck() noexcept try {
+    // Discard stale download actions. Use the short button text and the existing
+    // disabled menu item for the detailed error, including after a language change.
+    const bool preview = updateInfo.Has(L"preview") && updateInfo.At(L"preview").boolean;
+    updateInfo = automation::Json::Object();
+    updateInfo[L"status"] = automation::Json(L"failed");
+    updateInfo[L"preview"] = automation::Json(preview);
+    UpdateButtonText();
+} catch (...) {
+    // Never use the old tag or allocate another result while handling low memory.
+    updateInfo.type = automation::Json::Type::Null;
+    SetWindowTextW(Get(UpdateButton), l10n::Text("ui.update.check"));
+}
+
+void App::FinishUpdates() {
+    // Old messages may arrive after timeout recovery, even during a new query.
+    if (closing || !updateWorker.joinable() || !updateFinished.load(std::memory_order_acquire)) return;
+    updateWorker.join();
+    KillTimer(window, UpdateTimer);
+    if (!updateResult.Has(L"status")) return FailUpdateCheck();
+    updateInfo = std::move(updateResult);
+    try { UpdateButtonText(); }
+    catch (...) { FailUpdateCheck(); }
+}
 
 void App::UpdateButtonText() {
     if (updateWorker.joinable()) Set(UpdateButton,l10n::Text("ui.update.checking"));
@@ -1453,7 +1504,9 @@ void App::DrawControl(HWND control, HDC dc) {
         }
     }
     SetTextColor(dc, textColor);
-    HGDIOBJ old = SelectObject(dc, fonts[id == ApplyButton ? 1 : id == Advanced ? 4 : IsSegment(id) ? 3 : 0]);
+    if (id == UpdateButton) textFlags |= DT_END_ELLIPSIS;
+    const int font = id == ApplyButton ? 1 : id == Advanced ? 4 : (IsSegment(id) || id == UpdateButton) ? 3 : 0;
+    HGDIOBJ old = SelectObject(dc, fonts[font]);
     const std::wstring caption = Text(id);
     DrawTextW(dc, caption.c_str(), -1, &text, textFlags);
     SelectObject(dc, old);
@@ -1664,6 +1717,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_TIMER:
         if (wparam == MotionTimer) { app->TickMotion(); return 0; }
         if (wparam == WorkerTimer) { app->PollWorkers(); return 0; }
+        if (wparam == UpdateTimer) { app->FinishUpdates(); return 0; }
         break;
     case WM_DRAWITEM: {
         const auto item = reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
@@ -1680,12 +1734,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_COMMAND: app->Command(LOWORD(wparam), HIWORD(wparam)); return 0;
     case WM_MOUSEWHEEL: return SendMessageW(app->body, message, wparam, lparam);
     case DetectPortMessage: app->DetectPort(); return 0;
-    case CheckedMessage:
-        if (app->updateWorker.joinable()) app->updateWorker.join();
-        app->updateInfo=std::move(app->updateResult);
-        app->UpdateButtonText();
-        app->Layout();
-        return 0;
+    case CheckedMessage: app->FinishUpdates(); return 0;
     case PortDetectedMessage: case SavedMessage: app->PollWorkers(); return 0;
     case WM_CLOSE:
         if (app->busy) return 0;

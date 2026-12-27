@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include <array>
 #include <cwchar>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace companions {
 inline constexpr wchar_t Root[] = L"ChatGPTProxyLauncher";
 inline constexpr wchar_t Folder[] = L"StartupApps";
 inline constexpr wchar_t DisabledFolder[] = L".cgl-disabled";
+inline constexpr wchar_t BatchPath[] = L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH";
+inline constexpr wchar_t BatchCommand[] = L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\"";
 enum class Kind { Unknown, Exe, Link, Batch, PowerShell, Wsh, Python, PythonWindow, Node, Jar, Count };
 struct Format { PCWSTR ext; Kind kind; };
 inline constexpr Format Formats[] = {
@@ -61,17 +66,21 @@ inline std::wstring FindHost(Kind kind) {
         std::wstring paths(n, L'\0');
         DWORD got = GetEnvironmentVariableW(L"PATH", &paths[0], n);
         if (!got || got >= n) return {};
-        paths.resize(got);
-        for (size_t i = 0; i < paths.size();) {
-            const auto end = paths.find(L';', i);
-            auto part = paths.substr(i, end == paths.npos ? paths.npos : end - i);
+        // Borrow the PATH entries, but terminate each candidate before LocalPath.
+        std::wstring_view remaining(paths.data(), got);
+        std::wstring host;
+        while (!remaining.empty()) {
+            const auto end = remaining.find(L';');
+            auto part = remaining.substr(0, end);
             if (part.size() > 1 && part.front() == L'"' && part.back() == L'"') part = part.substr(1, part.size() - 2);
-            if (LocalPath(part.c_str())) {
-                const auto host = part + L"\\" + name;
+            host.assign(part);
+            if (LocalPath(host.c_str())) {
+                host.push_back(L'\\');
+                host += name;
                 if (HostFile(host)) return host;
             }
-            if (end == paths.npos) break;
-            i = end + 1;
+            if (end == remaining.npos) break;
+            remaining.remove_prefix(end + 1);
         }
         return {};
     }
@@ -80,13 +89,33 @@ inline std::wstring FindHost(Kind kind) {
     wchar_t system[MAX_PATH];
     const UINT n = suffix ? GetSystemDirectoryW(system, MAX_PATH) : 0;
     if (!n || n >= MAX_PATH) return {};
-    auto host = std::wstring(system) + suffix;
-    return HostFile(host) ? host : std::wstring{};
+    std::wstring host;
+    host.reserve(n + wcslen(suffix));
+    host.assign(system, n);
+    host += suffix;
+    if (HostFile(host)) return host;
+    return {};
 }
-using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show);
-using Observe = void (*)(PCWSTR entry, DWORD error);
-using Allow = bool (*)(PCWSTR target);
-bool HasEntries(const std::wstring& folder);
-void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start, Observe observe, ULONGLONG deadline, Allow allow = nullptr);
-void Run(PCWSTR chatExecutable, Start start) noexcept;
+// One bounded cache per dispatch. An empty path is a cached lookup failure.
+class HostCache {
+    std::array<std::optional<std::wstring>, static_cast<size_t>(Kind::Count)> hosts;
+public:
+    const std::wstring& Get(Kind kind) {
+        auto& slot = hosts.at(static_cast<size_t>(kind));
+        if (!slot) slot.emplace(FindHost(kind));
+        return *slot;
+    }
+};
+// RunFolder never retains the callbacks or the environment after Start returns.
+using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show, PWSTR environment);
+struct Observer {
+    virtual bool Allow(std::wstring_view target) = 0;
+    virtual void Report(PCWSTR entry, DWORD error) = 0;
+    virtual void BudgetExhausted() = 0;
+protected:
+    ~Observer() = default;
+};
+bool HasEntries(const std::wstring& folder, ULONGLONG deadline);
+void RunFolder(const std::wstring& folder, PCWSTR chatExecutable, Start start,
+    Observer* observer = nullptr, ULONGLONG deadline = MAXULONGLONG);
 }

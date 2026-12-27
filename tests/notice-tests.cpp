@@ -49,6 +49,15 @@ static LSTATUS TestGetValue(HKEY,PCWSTR key,PCWSTR name,DWORD type,LPDWORD,LPVOI
     return ERROR_SUCCESS;
 }
 static bool shortWrite=false, failTail=false;
+static unsigned systemCalls=0;
+static bool simulateSystem=false;
+static DWORD TestSystemMessage(DWORD flags,LPCVOID source,DWORD code,DWORD language,
+                               PWSTR buffer,DWORD length,va_list* args) {
+    if (!simulateSystem) return FormatMessageW(flags,source,code,language,buffer,length,args);
+    ++systemCalls;
+    if (code==ERROR_NOT_FOUND) return 0;
+    return static_cast<DWORD>(swprintf_s(buffer,length,L"system-%lu",code));
+}
 static BOOL TestJournalWrite(HANDLE file,LPCVOID bytes,DWORD count,LPDWORD written,LPOVERLAPPED io) {
     return WriteFile(file,bytes,shortWrite ? count/2 : count,written,io);
 }
@@ -61,7 +70,9 @@ static BOOL TestJournalRead(HANDLE file,LPVOID bytes,DWORD count,LPDWORD read,LP
 #define RegSetKeyValueW TestSetValue
 #define WriteFile TestJournalWrite
 #define ReadFile TestJournalRead
+#define FormatMessageW TestSystemMessage
 #include "../src/NoticeLog.h"
+#undef FormatMessageW
 #undef ReadFile
 #undef WriteFile
 #include "../src/LauncherNotice.cpp"
@@ -70,13 +81,39 @@ static BOOL TestJournalRead(HANDLE file,LPVOID bytes,DWORD count,LPDWORD read,LP
 #undef SHGetKnownFolderPath
 #include <cstdio>
 #include "notice-catalog.h"
+static bool denyPages = false;
+static unsigned pageRequests = 0, pageReleases = 0;
+static void* TestPages(void* address, SIZE_T bytes, DWORD type, DWORD protection) {
+    ++pageRequests;
+    return denyPages ? nullptr : VirtualAlloc(address,bytes,type,protection);
+}
+static BOOL FreePages(void* address, SIZE_T bytes, DWORD type) {
+    if (!VirtualFree(address,bytes,type)) return FALSE;
+    ++pageReleases;
+    return TRUE;
+}
+#define VirtualAlloc TestPages
+#define VirtualFree FreePages
 #include "../src/NoticeBinary.h"
+#undef VirtualAlloc
+#undef VirtualFree
 #include "../src/NoticeScroll.h"
 #include "../src/AutomationIO.h"
 #include "../src/StartupApps.h"
 
 static std::wstring expectedArgument;
 static unsigned launches = 0;
+static DWORD openFlags=0,extraAttributes=0;
+static HANDLE TestOpenNotice(PCWSTR path,DWORD access,DWORD share,LPSECURITY_ATTRIBUTES security,
+                             DWORD disposition,DWORD flags,HANDLE model) {
+    openFlags=flags;
+    return CreateFileW(path,access,share,security,disposition,flags,model);
+}
+static BOOL TestNoticeInfo(HANDLE file,BY_HANDLE_FILE_INFORMATION* info) {
+    if (!GetFileInformationByHandle(file,info)) return FALSE;
+    info->dwFileAttributes|=extraAttributes;
+    return TRUE;
+}
 static DWORD TestModule(HMODULE, PWSTR buffer, DWORD capacity) {
     return wcscpy_s(buffer,capacity,(fixtureDirectory + L"\\ChatGPTProxyLauncher.exe").c_str()) == 0
         ? static_cast<DWORD>(wcslen(buffer)) : 0;
@@ -97,7 +134,11 @@ static BOOL TestCreate(PCWSTR exe, PWSTR cmd, LPSECURITY_ATTRIBUTES, LPSECURITY_
 }
 #define CreateProcessW TestCreate
 #define GetModuleFileNameW TestModule
+#define CreateFileW TestOpenNotice
+#define GetFileInformationByHandle TestNoticeInfo
 #include "../src/NoticeClient.h"
+#undef GetFileInformationByHandle
+#undef CreateFileW
 #undef GetModuleFileNameW
 #undef CreateProcessW
 
@@ -105,7 +146,45 @@ static BOOL TestCreate(PCWSTR exe, PWSTR cmd, LPSECURITY_ATTRIBUTES, LPSECURITY_
 int notice::ShowDetails(const View&, bool, bool) { return 1; }
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL notice line %d: %s\n", __LINE__, #x); return 20; } } while (0)
 
+static int HashChecks() {
+    std::vector<BYTE> input(2*65536+5);
+    for (size_t i=0;i<input.size();++i) input[i]=static_cast<BYTE>(i^(i>>9)^(i>>16));
+    for (DWORD length : {1u,8192u,8193u,65535u,65536u,65537u,131077u}) {
+        BYTE expected[32]{}, sum[32]{};
+        REQUIRE(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,
+            input.data(),length,expected,32)==0);
+        for (bool deny : {false,true}) {
+            denyPages=deny;
+            DWORD pos=0,reads=0;
+            auto next=[&](BYTE* buffer,DWORD requested,DWORD* count) {
+                if (pos>length || requested>length-pos) return false;
+                memcpy(buffer,input.data()+pos,requested);
+                pos+=requested;
+                *count=requested;
+                ++reads;
+                return true;
+            };
+            pageRequests=pageReleases=0;
+            REQUIRE(integrity::HashContents(length,sum,next) && pos==length && !memcmp(sum,expected,32));
+            const bool large=length>=65536;
+            const DWORD block=large && !deny ? 65536 : 8192;
+            REQUIRE(reads==(length+block-1)/block && pageRequests==unsigned(large));
+            REQUIRE(pageReleases==unsigned(large && !deny));
+            pos=0;
+            REQUIRE(!integrity::HashContents(length,sum,[&](BYTE* data,DWORD n,DWORD* got) {
+                if (!next(data,n,got)) return false;
+                if (pos==length) --*got;
+                return true;
+            }));
+            REQUIRE(pageReleases==2*unsigned(large && !deny));
+        }
+    }
+    denyPages=false;
+    puts("PASS file digest: partial final blocks, short reads, allocation failure, page release");
+    return 0;
+}
 int wmain(int argc, wchar_t** argv) {
+    REQUIRE(!HashChecks());
     using namespace notice;
     using automation::Json;
     REQUIRE(l10n::Select(L"zh-CN"));
@@ -157,9 +236,46 @@ int wmain(int argc, wchar_t** argv) {
                        L"v1|3|0|1|a;bad;code;1;0;",L"v1|3|0|1|<X>;bad;code;1;0"})
         REQUIRE(!Decode(bad,report) && !DecodeSummary(bad,report));
     REQUIRE(!Decode(std::wstring(Limit+1,L'0'),report));
+    {
+        std::wstring malformed=L"v1|3|0|4294967295|";
+        malformed.resize(Limit-1,L'|');
+        malformed+=L'x';
+        REQUIRE(Decode(L"v1|3|0|4294967295|a;b;c;0;0",report));
+        {
+            memory_fault::Scope fail(0);
+            REQUIRE(!Decode(malformed,report) && !DecodeSummary(malformed,report));
+            REQUIRE(!memory_fault::calls && report.total==UINT32_MAX && report.items.size()==1);
+        }
+        std::wstring shortest=L"v1|3|0|119";
+        for (unsigned i=0;i<119;++i) shortest+=L"|a;b;c;0;0";
+        REQUIRE(shortest.size()==Limit && Decode(shortest,report) && report.items.size()==119);
+        REQUIRE(DecodeSummary(shortest,report) && report.total==119);
+    }
     for (PCWSTR language : {L"zh-CN",L"en-US",L"ja-JP"}) {
         REQUIRE(l10n::Select(language));
         REQUIRE(catalog::CheckRules());
+        {
+            Report repeated;
+            REQUIRE(Decode(L"v2|112|3|0|6|a;failed;create-process-5;2;33|b;failed;create-process-5;2;33"
+                           L"|c;failed;create-process-2;3;33|d;failed;create-process-1168;0;0"
+                           L"|e;failed;create-process-1168;3;11|-;skipped-dependency;-;3;11",repeated));
+            simulateSystem=true;
+            systemCalls=0;
+            auto copy=repeated;
+            const auto all=Present(std::move(copy));
+            REQUIRE(all.rows.size()==7 && all.resultError==112 && systemCalls==5);
+            REQUIRE(all.rows[0].meaning==L"system-5" && all.rows[2].meaning==L"system-2");
+            REQUIRE(all.rows[5].name==l10n::Text("notice.config") && all.rows[5].code==L"skipped-dependency");
+            REQUIRE(all.rows.back().meaning==L"system-112");
+            for (size_t i=0;i<repeated.items.size();++i) {
+                const auto single=Present({Stage::Chain,0,1,{repeated.items[i]}});
+                const auto& a=all.rows[i];
+                const auto& b=single.rows[0];
+                REQUIRE(a.name==b.name && a.code==b.code && a.meaning==b.meaning && a.problem==b.problem);
+                REQUIRE(a.attempts==b.attempts && a.elapsed==b.elapsed && a.cause==b.cause && a.fix==b.fix);
+            }
+            simulateSystem=false;
+        }
         for (auto stage : {Stage::Find,Stage::Start,Stage::Activation,Stage::Result,Stage::Options,Stage::Chain}) {
             REQUIRE(Decode(Encode(stage,ERROR_ACCESS_DENIED),report));
             const auto v = Present(report);
@@ -222,6 +338,14 @@ int wmain(int argc, wchar_t** argv) {
         const auto numeric=automation::ParseJson(journal::Line(checked));
         REQUIRE(numeric.At(L"items").array[0].At(L"win32").Integer(0,10)==5);
         REQUIRE(numeric.At(L"items").array[1].At(L"exitCode").Integer(0,20)==12);
+        REQUIRE(Decode(L"v1|3|0|2|a;failed;create-process-4294967295;4294967295;4294967295"
+                       L"|b;failed;exit-code-0;0;0",checked));
+        const auto limits=automation::ParseJson(journal::Line(checked));
+        const auto& rows=limits.At(L"items").array;
+        REQUIRE(rows[0].At(L"code").String()==L"create-process-N" && rows[1].At(L"code").String()==L"exit-code-N");
+        for (PCWSTR key : {L"attempts",L"elapsedMs",L"win32"})
+            REQUIRE(rows[0].At(key).Integer(0,UINT32_MAX)==UINT32_MAX);
+        REQUIRE(rows[1].At(L"exitCode").Integer(0,UINT32_MAX)==0);
     }
     {
         memory_fault::Scope fail(0);
@@ -280,12 +404,22 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(SUCCEEDED(factory->CreateInstance(nullptr,IID_PPV_ARGS(&callback))));
     REQUIRE(FAILED(callback->Activate(L"other",payload.c_str(),nullptr,0)));
     REQUIRE(FAILED(callback->Activate(AppId,L"bogus",nullptr,0)));
+    {
+        memory_fault::Scope fail(0);
+        REQUIRE(callback->Activate(AppId,payload.c_str(),nullptr,0)==E_OUTOFMEMORY);
+    }
     REQUIRE(WaitForSingleObject(factory->click->ready,0) == WAIT_TIMEOUT);
     REQUIRE(SUCCEEDED(callback->Activate(AppId,payload.c_str(),nullptr,0)));
     REQUIRE(WaitForSingleObject(factory->click->ready,0) == WAIT_OBJECT_0);
     REQUIRE(!factory->click->summaryOnly && Present(factory->click->result).CopyText() == view.CopyText());
     REQUIRE(FAILED(callback->Activate(AppId,payload.c_str(),nullptr,0)));
     REQUIRE(factory->click->Take(checked,fallback->summaryOnly));
+    {
+        memory_fault::Scope fail(0);
+        for (unsigned i=0;i<64;++i)
+            REQUIRE(callback->Activate(AppId,payload.c_str(),nullptr,0)==E_INVALIDARG);
+        REQUIRE(!memory_fault::calls);
+    }
     REQUIRE(!factory->click->Take(checked,fallback->summaryOnly));
     for (unsigned round=0;round<12;++round) {
         auto click=Microsoft::WRL::Make<Click>();
@@ -436,6 +570,15 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(!StartNotice(payload) && !launches);
     const auto target = fixtureDirectory + L"\\" + Program;
     REQUIRE(CopyFileW((std::wstring(argv[1]) + L"\\outputs\\" + Program).c_str(),target.c_str(),TRUE));
+    REQUIRE(!StartNotice(L"") && !StartNotice(L"\"") && !StartNotice(L"\\") && !launches);
+    REQUIRE(!StartNotice(std::wstring(L"x\0y",3)) && !StartNotice(std::wstring(Limit+1,L'x')) && !launches);
+    for (auto attr : {FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+                      FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS}) {
+        extraAttributes=attr;
+        REQUIRE(!StartNotice(payload) && !launches);
+        REQUIRE((openFlags&FILE_FLAG_OPEN_NO_RECALL) && (openFlags&FILE_FLAG_OPEN_REPARSE_POINT));
+    }
+    extraAttributes=0;
     {
         memory_fault::Scope fail(0);
         REQUIRE(!StartNotice(payload) && !launches);

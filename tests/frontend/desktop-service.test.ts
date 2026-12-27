@@ -5,28 +5,30 @@ import { desktopWindow } from '../../frontend/src/platform/desktop'
 import fixture from '../fixtures/setup-snapshot.json'
 import { parseOptions, parseSnapshot } from '../../frontend/src/platform/types'
 
-const surfaces = vi.hoisted(() => ({ setTheme: vi.fn(), setBackgroundColor: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
-vi.mock('@tauri-apps/api/webviewWindow', () => ({ getCurrentWebviewWindow: () => surfaces }))
 afterEach(() => vi.resetAllMocks())
 describe('desktop window', () => {
-  it('waits for both native appearance changes before starting the next theme after a failure', async () => {
+  it('sends one appearance command per theme and waits for the previous paint even after a failure', async () => {
     vi.mocked(isTauri).mockReturnValue(true)
     const failure = new Error('Title bar unavailable')
-    let finishBackground!: () => void
-    surfaces.setTheme.mockRejectedValueOnce(failure).mockResolvedValue(undefined)
-    surfaces.setBackgroundColor.mockImplementationOnce(() => new Promise<void>(resolve => { finishBackground = resolve }))
+    let rejectPaint!: (error: Error) => void
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise((_, reject) => { rejectPaint = reject }))
       .mockResolvedValue(undefined)
     const dark = desktopWindow.setTheme(true).catch(error => error)
     const light = desktopWindow.setTheme(false)
-    await vi.waitFor(() => expect(surfaces.setBackgroundColor).toHaveBeenCalled())
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled())
     try {
-      expect(surfaces.setTheme.mock.calls).toEqual([['dark']])
-    } finally { finishBackground() }
+      expect(vi.mocked(invoke).mock.calls).toEqual([['set_setup_appearance', { dark: true }]])
+    } finally { rejectPaint(failure) }
     expect(await dark).toBe(failure)
     await light
-    expect(surfaces.setTheme.mock.calls).toEqual([['dark'], ['light']])
-    expect(surfaces.setBackgroundColor.mock.calls).toEqual([['#111111'], ['#fcfcfc']])
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(invoke).toHaveBeenLastCalledWith('set_setup_appearance', { dark: false })
+  })
+  it('skips the desktop appearance command in a browser preview', async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    await desktopWindow.setTheme(false)
+    expect(invoke).not.toHaveBeenCalled()
   })
 })
 describe('desktop command boundary', () => {

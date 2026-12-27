@@ -19,6 +19,9 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include <algorithm>
+#include <atomic>
+#include <future>
+#include <thread>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -47,13 +50,11 @@ setup::Result ResolvePaths(const uint8_t* bytes, size_t size, setup::Paths& path
 bool isolatedDark = true, isolatedCodexEnv = true;
 bool startupReminderShown = false;
 
-void Deliver(const Json& value, SetupBridgeBuffer& output) {
-    const auto bytes = automation::WriteJson(value);
-    if (bytes.size() > MaxResponseBytes) throw automation::Invalid("bridge-response-too-large");
-    auto memory = std::make_unique<uint8_t[]>(bytes.size());
-    std::memcpy(memory.get(), bytes.data(), bytes.size());
-    output.length = bytes.size();
-    output.data = memory.release();
+void Deliver(const Json& value, SetupBridgeBuffer& output, size_t hint = 0) {
+    auto encoded = automation::WriteJsonBuffer(value, MaxResponseBytes, hint);
+    if (!encoded.bytes) throw automation::Invalid("bridge-response-too-large");
+    output.length = encoded.size;
+    output.data = encoded.bytes.release();
 }
 
 void DeliverError(const setup::Result& result, SetupBridgeBuffer& output) {
@@ -109,7 +110,7 @@ struct ProgramList {
         if (!verification.empty()) row[L"verification"] = Json(verification);
         if (!candidate.empty()) row[L"candidate"] = Json(candidate);
         if (!revision.empty()) row[L"revision"] = Json(std::move(revision));
-        const auto size = automation::WriteJson(row).size() + 1;
+        const auto size = automation::JsonSize(row) + 1;
         if (size > MaxResponseBytes - bytes) { incomplete = true; return; }
         bytes += size;
         entries.array.push_back(std::move(row));
@@ -236,7 +237,6 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             }
             continue;
         }
-        if (entry.enabled && dispatchable) activeTargets.push_back(entry.target);
         std::wstring arguments;
         for (const auto& argument : entry.arguments) {
             if (!arguments.empty()) arguments += L' ';
@@ -248,6 +248,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         list.Add(record.id, entry.name, entry.target, arguments, status, std::move(source),
             setup::programs::RegistrationRevision(record.json), verification, key);
         if (index < list.entries.array.size()) list.entries.array[index][L"display"] = std::move(display);
+        if (entry.enabled && dispatchable) activeTargets.push_back(std::move(entry.target));
     }
     // An unread package can change the dependency graph. Keep ordinary entries visible in that case.
     if (list.incomplete) activeTargets.clear();
@@ -664,6 +665,48 @@ Json OnlineRow(const setup::Paths& paths,const Json& request,bool isolated) {
     return Json::Object();
 }
 
+// Only large groups of consecutive shortcuts use a helper. Each reader owns
+// its Shell objects and buffer. List order and drive checks stay on the caller.
+struct ShortcutGroup {
+    static constexpr size_t Limit = 32;
+    struct Row {
+        std::wstring path, revision;
+        setup::Link link;
+        setup::LinkIcon icon;
+    };
+    std::vector<Row> rows;
+    setup::LinkReader local, helper;
+    void Read() {
+        const size_t size = rows.size();
+        const auto read = [&](setup::LinkReader& reader, size_t i) {
+            auto& row = rows[i];
+            reader.Read(row.path, row.link, true, &row.icon);
+        };
+        if (size < Limit || std::thread::hardware_concurrency() < 2) {
+            for (size_t i = 0; i < size; ++i) read(local, i);
+            return;
+        }
+        // Only the work index is shared. The future joins before returning or unwinding.
+        std::atomic<size_t> next{0};
+        const auto drain = [&](setup::LinkReader& reader) {
+            for (;;) {
+                const auto index = next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= size) return;
+                read(reader, index);
+            }
+        };
+        std::future<void> pending;
+        try {
+            pending = std::async(std::launch::async, [&] {
+                if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+                struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+                drain(helper);
+            });
+        } catch (const std::system_error&) {} // No worker available. Finish locally.
+        drain(local);
+        if (pending.valid()) pending.get();
+    }
+};
 void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& activeTargets, ProgramList& list,
     bool enabled) {
     automation::CheckPlainPath(folder);
@@ -675,37 +718,56 @@ void ListFolder(const std::wstring& folder, const std::vector<std::wstring>& act
         return;
     }
     struct Search { HANDLE value; ~Search() { FindClose(value); } } guard{search};
+    chain::ActiveTargets active;
+    if (enabled && !list.incomplete) for (const auto& target : activeTargets) active.Add(target);
+    std::wstring path = folder;
+    if (path.empty() || path.back() != L'\\') path += L'\\';
+    const auto prefix = path.size();
+    ShortcutGroup shortcuts;
+    const auto flush = [&] {
+        if (shortcuts.rows.empty()) return;
+        shortcuts.Read();
+        for (auto& row : shortcuts.rows) {
+            auto& link = row.link;
+            const auto& target = link.target;
+            const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
+            if (enabled && valid && active.Contains(target)) continue;
+            bool available = valid;
+            if (valid) {
+                const auto drive = setup::ui::ClassifyProgramDrive(target);
+                if (drive == setup::ui::ProgramDrive::Missing) available = false;
+                else if (drive == setup::ui::ProgramDrive::Local) {
+                    const auto attrs = GetFileAttributesW(target.c_str());
+                    available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+                }
+            }
+            list.Add(row.path, row.path.substr(prefix), row.path, link.arguments,
+                !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
+                {available ? std::move(link.target) : std::wstring{}, std::move(row.icon)}, std::move(row.revision));
+        }
+        shortcuts.rows.clear();
+    };
     size_t count = 0;
     do {
         const auto kind = companions::FileKind(data.cFileName);
         if (kind == companions::Kind::Unknown || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
-        if (++count > 256) { list.incomplete = true; return; }
-        const auto path = setup::Join(folder, data.cFileName);
-        setup::Link link;
-        setup::LinkIcon icon;
-        const bool shortcut = kind == companions::Kind::Link;
-        if (shortcut) setup::ReadLink(path, link, true, &icon);
-        const auto& target = shortcut ? link.target : path;
-        const bool valid = companions::ValidTarget(target.c_str(), link.arguments.c_str(), link.directory.c_str());
-        if (!valid && !shortcut) continue;
-        if (enabled && valid && std::any_of(activeTargets.begin(), activeTargets.end(), [&](const auto& active) {
-            return automation::SamePath(active, target);
-        })) continue;
-        bool available = valid;
-        if (valid && shortcut) {
-            const auto drive = setup::ui::ClassifyProgramDrive(target);
-            if (drive == setup::ui::ProgramDrive::Missing) available = false;
-            else if (drive == setup::ui::ProgramDrive::Local) {
-                const auto attrs = GetFileAttributesW(target.c_str());
-                available = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
-            }
+        if (++count > 256) { flush(); list.incomplete = true; return; }
+        path.resize(prefix);
+        path += data.cFileName;
+        if (kind == companions::Kind::Link) {
+            shortcuts.rows.push_back({path, setup::programs::FileRevision(data, enabled), {}, {}});
+            if (shortcuts.rows.size() == ShortcutGroup::Limit) flush();
+            continue;
         }
-        list.Add(path, data.cFileName, path, link.arguments, !enabled ? L"disabled" : available ? L"ordinary" : L"unavailable",
-            {available && shortcut ? link.target : L"", std::move(icon)}, setup::programs::FileRevision(data, enabled));
+        flush();
+        if (!companions::ValidTarget(path.c_str(), L"", L"") || (enabled && active.Contains(path))) continue;
+        list.Add(path, data.cFileName, path, L"", enabled ? L"ordinary" : L"disabled", {}, setup::programs::FileRevision(data, enabled));
     } while (FindNextFileW(search, &data));
-    if (GetLastError() != ERROR_NO_MORE_FILES) list.incomplete = true;
+    const auto error = GetLastError();
+    flush();
+    if (error != ERROR_NO_MORE_FILES) list.incomplete = true;
 }
-Json Programs(const setup::Paths& paths, bool isolated) {
+void DeliverPrograms(const setup::Paths& paths, bool isolated, SetupBridgeBuffer& output) {
     ProgramList list;
     std::vector<std::wstring> activeTargets;
     const auto isolatedRoot = isolated ? automation::ParentPath(paths.defaultDirectory) : L"";
@@ -723,18 +785,20 @@ Json Programs(const setup::Paths& paths, bool isolated) {
     // Optional text and icons share the remaining space after all launch entries.
     for (auto& row : list.entries.array) {
         if (!row.Has(L"display")) continue;
-        const auto bytes = automation::WriteJson(row.At(L"display")).size() + sizeof(",\"display\":") - 1;
+        const auto bytes = automation::JsonSize(row.At(L"display")) + sizeof(",\"display\":") - 1;
         if (bytes <= MaxResponseBytes - list.bytes) list.bytes += bytes;
         else row.object.erase(L"display");
     }
-    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, MaxResponseBytes - list.bytes, isolatedRoot);
+    size_t remaining = MaxResponseBytes - list.bytes;
+    response[L"icons"] = setup::ui::ProgramIcons(list.entries, list.icons, remaining, isolatedRoot);
     std::sort(list.entries.array.begin(), list.entries.array.end(), [](const Json& a, const Json& b) {
         const auto order = CompareStringOrdinal(a.At(L"name").text.c_str(), -1, b.At(L"name").text.c_str(), -1, TRUE);
         return order == CSTR_EQUAL ? a.At(L"id").text < b.At(L"id").text : order == CSTR_LESS_THAN;
     });
     response[L"entries"] = std::move(list.entries);
     response[L"incomplete"] = Json(list.incomplete);
-    return response;
+    // Try the counted list budget directly. Deliver still enforces the byte limit.
+    Deliver(response, output, MaxResponseBytes - remaining);
 }
 setup::Options ParseOptions(const Json& value) {
     value.Fields({L"startup", L"silent", L"desktop", L"proxy", L"codexEnv", L"cloudCodex", L"fallback", L"protocol", L"host", L"port", L"bypass", L"extra", L"directory", L"downgradeFrom", L"downgradeTarget"});
@@ -1003,7 +1067,8 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
                 response[L"proofs"] = OnlineProofs(paths,request,isolated,response);
             } else {
                 request.Fields({});
-                response = Programs(paths, isolated);
+                DeliverPrograms(paths, isolated, *output);
+                return ERROR_SUCCESS;
             }
         } else if (action == SETUP_DIRECTORY || action == SETUP_ADD_PROGRAM) {
             const bool program = action == SETUP_ADD_PROGRAM;
@@ -1112,11 +1177,13 @@ extern "C" uint32_t setup_bridge_commit_mcp(const uint16_t* path, const uint16_t
     try {
         automation::UserLock owner;
         if (auto error=owner.Acquire(reinterpret_cast<const wchar_t*>(path),250)) return error;
-        std::vector<BYTE> base;
-        if (rebased) base.assign(rebased, rebased + rebasedLength);
+        const auto view = [](const uint8_t* data, size_t length) {
+            return std::string_view(length ? reinterpret_cast<const char*>(data) : "", length);
+        };
+        const auto base = rebased ? std::optional{view(rebased, rebasedLength)} : std::nullopt;
         const auto result = setup::ReplaceCodexConfig(reinterpret_cast<const wchar_t*>(path),
-            std::vector<BYTE>(before, before + beforeLength), std::vector<BYTE>(after, after + afterLength),
-            reinterpret_cast<const wchar_t*>(backupId), rebased ? &base : nullptr, true);
+            view(before, beforeLength), view(after, afterLength),
+            reinterpret_cast<const wchar_t*>(backupId), base, true);
         *commit = DescribeCommit(result.commit).code;
         return result.code;
     } catch (const automation::IoError& error) { return error.code; }

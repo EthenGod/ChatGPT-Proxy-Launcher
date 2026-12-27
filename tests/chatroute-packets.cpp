@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Optional SDK test. Evaluate synthetic packets in memory without opening a driver.
 #include "../extensions/chatroute/Worker.cpp"
+#include "../extensions/chatroute/Context.h"
 #include <chrono>
 #include <cstdio>
 
@@ -252,50 +253,105 @@ static bool CheckTcpOwners() {
     CHECK(owners.lookup(x,y,query)==43 && calls==8);
     pid=44;
     CHECK(!owners.confirm(x,y,43,query) && calls==9);
+    for(bool selected : {false,true}) {
+        owners.beforeReceive();
+        calls=0;
+        for(UINT i=0;i<Ingress::limit;++i) {
+            const auto& from=i%2 ? x : a;
+            const auto& to=i%2 ? y : b;
+            CHECK(owners.lookup(from,to,query)==pid);
+            if(selected)CHECK(owners.confirm(from,to,pid,query));
+        }
+        CHECK(calls==2+(selected ? Ingress::limit : 0));
+    }
+    ++pid;
+    CHECK(!owners.confirm(a,b,pid-1,query));
+    CHECK(owners.lookup(x,y,query)==pid); // a mismatch invalidates the other family too
+    status=ERROR_NO_DATA;
+    CHECK(!owners.lookup(a,b,query) && !owners.lookup(x,y,query));
+    status=NO_ERROR;
+    CHECK(owners.lookup(a,b,query)==pid && owners.lookup(x,y,query)==pid);
+    ++pid;
+    owners.beforeReceive();
+    CHECK(owners.lookup(x,y,query)==pid && owners.lookup(a,b,query)==pid);
+
+    // A dual-stack burst must not double the former scratch or idle limits.
+    DWORD need=TcpOwners::keep/2;
+    auto expanded=[&](BYTE* raw,DWORD* size,BOOL order,ULONG af,TCP_TABLE_CLASS kind,ULONG reserved)->DWORD {
+        if(*size<need){*size=need;return ERROR_INSUFFICIENT_BUFFER;}
+        return query(raw,size,order,af,kind,reserved);
+    };
+    TcpOwners burst;
+    auto bytes=[&]{return burst.v4.rows.capacity+burst.v6.rows.capacity;};
+    CHECK(burst.lookup(a,b,expanded)==pid && burst.lookup(x,y,expanded)==pid && bytes()>TcpOwners::keep);
+    burst.beforeReceive();
+    CHECK(bytes()<=TcpOwners::keep);
+    CHECK(burst.lookup(x,y,expanded)==pid);
+    const auto active=burst.v6.rows.data.get();
+    burst.beforeReceive();
+    CHECK(bytes()<=TcpOwners::keep && burst.v6.rows.data.get()==active);
+    need=TcpOwners::limit;
+    CHECK(burst.lookup(x,y,expanded)==pid && bytes()==TcpOwners::limit && !burst.v4.fresh);
+    need=4096;
+    CHECK(burst.lookup(a,b,expanded)==pid && bytes()<=TcpOwners::limit && !burst.v6.fresh);
+    ++pid;
+    CHECK(burst.lookup(x,y,expanded)==pid && bytes()<=TcpOwners::limit);
+    burst.beforeReceive();
+    CHECK(bytes()<=TcpOwners::keep);
     return true;
 }
 // Both strategies use the same real, distinct TCP tuples. No driver, no
 // external traffic. "selected" includes the mandatory final lookup per SYN.
-static bool BenchTcpOwners(bool v6) {
+static bool BenchTcpOwners(bool v6,bool mixed=false) {
     WSADATA wsa{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&wsa));
     struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
     IN_ADDR ip{}; ip.s_addr=htonl(INADDR_LOOPBACK);
-    Endpoint peer=v6?endpoint(AF_INET6,&in6addr_loopback,0):endpoint(AF_INET,&ip,0);
-    Net listener;
-    CHECK(listenAt(listener,peer));
+    Endpoint peers[]={endpoint(AF_INET,&ip,0),endpoint(AF_INET6,&in6addr_loopback,0)};
+    Net listeners[2];
+    CHECK(listenAt(listeners[v6],peers[v6]));
+    if(mixed)CHECK(listenAt(listeners[!v6],peers[!v6]));
+    auto family=[&](UINT i){return mixed ? bool(i%2) : v6;};
     Net clients[Ingress::limit],servers[Ingress::limit];
     Endpoint local[Ingress::limit]{};
     const auto pid=GetCurrentProcessId();
     for(UINT i=0;i<Ingress::limit;++i) {
+        auto& peer=peers[family(i)];
         clients[i].s=socket(peer.si_family,SOCK_STREAM,0);
-        int length=v6?sizeof(sockaddr_in6):sizeof(sockaddr_in);
+        int length=family(i)?sizeof(sockaddr_in6):sizeof(sockaddr_in);
         CHECK(!connect(clients[i],reinterpret_cast<sockaddr*>(&peer),length));
-        servers[i].s=accept(listener,nullptr,nullptr);
+        servers[i].s=accept(listeners[family(i)],nullptr,nullptr);
         CHECK(servers[i].s!=INVALID_SOCKET && !getsockname(clients[i],reinterpret_cast<sockaddr*>(&local[i]),&length));
     }
     TcpOwners table;
-    CHECK(table.lookup(local[0],peer)==pid);
+    CHECK(table.lookup(local[0],peers[family(0)])==pid);
     using Clock=std::chrono::steady_clock;
     constexpr unsigned rounds=48;
     for(bool selected : {false,true}) {
         for(UINT width : {1u,4u,Ingress::limit}) {
             for(bool batch : {false,true}) {
+                unsigned calls=0;
+                auto query=[&](BYTE* raw,DWORD* size,BOOL order,ULONG af,TCP_TABLE_CLASS kind,ULONG reserved) {
+                    ++calls;
+                    return GetExtendedTcpTable(raw,size,order,af,kind,reserved);
+                };
                 ULONG64 first{},last{};
                 CHECK(QueryThreadCycleTime(GetCurrentThread(),&first));
                 auto start=Clock::now();
                 for(unsigned i=0;i<rounds;++i) {
-                    table.invalidate();
+                    table.beforeReceive();
                     for(UINT j=0;j<width;++j) {
+                        const auto& peer=peers[family(j)];
                         if(!batch)table.invalidate();
-                        CHECK(table.lookup(local[j],peer)==pid);
-                        if(selected)CHECK(table.confirm(local[j],peer,pid));
+                        CHECK(table.lookup(local[j],peer,query)==pid);
+                        if(selected)CHECK(table.confirm(local[j],peer,pid,query));
                     }
                 }
                 auto elapsed=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
                 CHECK(QueryThreadCycleTime(GetCurrentThread(),&last));
-                printf("TCP IPv%d %s n=%u %s us=%.3f cycles=%llu\n",v6?6:4,selected?"selected":"screen",
-                    width,batch?"batch":"single",elapsed/(width*rounds),(last-first)/(width*rounds));
+                printf("TCP %s %s n=%u %s us=%.3f cycles=%llu calls/batch=%.2f\n",mixed?"mixed":v6?"IPv6":"IPv4",
+                    selected?"selected":"screen",width,batch?"batch":"single",elapsed/(width*rounds),
+                    (last-first)/(width*rounds),double(calls)/rounds);
             }
         }
     }
@@ -343,8 +399,8 @@ static bool CheckIngress() {
         CHECK(p->raw[p->n-1]==i);
         memset(p->raw,0xaa,p->n); // rewriting a member must not touch its successor
     }
-    in.tcp.family=AF_INET;
-    CHECK(in.next(nullptr,*p) && pass==2 && p->n==29 && !in.tcp.family);
+    in.tcp.v4.fresh=in.tcp.v6.fresh=true;
+    CHECK(in.next(nullptr,*p) && pass==2 && p->n==29 && !in.tcp.v4.fresh && !in.tcp.v6.fresh);
     CHECK(!in.next(nullptr,*p) && pass==3);
     CHECK(!in.next(nullptr,*p) && pass==4);
     CHECK(!in.next(nullptr,*p) && pass==5);
@@ -368,6 +424,48 @@ static bool CheckFailures() {
         for(auto& t:writers)t.join();
         CHECK(value>=initial && value<=route::ReadShared(total));
         CHECK(route::ReadShared(total)==(initial?LONG_MAX:64000));
+    }
+    // Both the worker and restart handoff use one-shot ready events. The
+    // signal must survive closing the sender, and a message cannot be repeated.
+    {
+        route::Signals signals;
+        route::Context context;
+        automation::Handle receiver(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        const auto sender = [&](automation::Handle& h) {
+            return DuplicateHandle(GetCurrentProcess(),receiver.value,GetCurrentProcess(),&h.value,
+                EVENT_MODIFY_STATE,FALSE,0);
+        };
+        CHECK(receiver && sender(signals.ready) && signals.SignalReady() && !signals.ready);
+        CHECK(!signals.SignalReady() && WaitForSingleObject(receiver.value,0)==WAIT_OBJECT_0);
+        CHECK(ResetEvent(receiver.value) && sender(context.restartReady));
+        context.input=automation::Json::Object();
+        context.input[L"config"]=automation::Json::Object();
+        context.response[L"token"]=automation::Json(std::wstring(64,L'a'));
+        context.reply=std::wstring(128,L'b');
+        CHECK(context.Send(L"ready"));
+        context.ReleaseStartup();
+        CHECK(WaitForSingleObject(receiver.value,0)==WAIT_OBJECT_0 && ResetEvent(receiver.value));
+        CHECK(context.sent && !context.restartReady && context.reply.empty() &&
+            context.input.object.empty() && context.response.object.empty());
+        CHECK(!context.Send(L"ready") && WaitForSingleObject(receiver.value,0)==WAIT_TIMEOUT);
+    }
+    CHECK(!route::HeartbeatRemaining(0,100) && !route::HeartbeatRemaining(-1,100));
+    CHECK(!route::HeartbeatRemaining(101,100) && !route::HeartbeatRemaining(1,ULLONG_MAX));
+    CHECK(route::HeartbeatRemaining(100,100)==2500);
+    CHECK(route::HeartbeatRemaining(100,2599)==1 && !route::HeartbeatRemaining(100,2600));
+    // Model 1 hour of a steady 900 ms worker. Every wake must be within the
+    // stale threshold, independent of the initial phase between processes.
+    for (unsigned offset=0;offset<900;++offset) {
+        ULONGLONG now=offset;
+        unsigned wakes=0;
+        while (now<3600000) {
+            const auto last=now-now%900;
+            const auto left=route::HeartbeatRemaining(1000+last,1000+now);
+            CHECK(left && now+left==last+2500);
+            now+=left;
+            ++wakes;
+        }
+        CHECK(wakes==2000);
     }
     route::Session session{};
     route::Pulse(session);
@@ -504,6 +602,7 @@ int main(int argc,char** argv) {
     if (!route::LibraryAvailable()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return CheckOwner(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-tcp-owner")) return BenchTcpOwners(false) && BenchTcpOwners(true) ? 0 : 1;
+    if (argc==2 && !strcmp(argv[1],"--bench-mixed-owner")) return BenchTcpOwners(false,true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-packet")) return CheckFamily(false,true) && CheckFamily(true,true) &&
         CheckRtcFamily(false,true) && CheckRtcFamily(true,true) ? 0 : 1;
     const bool v6=argc==6 && !strcmp(argv[5],"--ipv6");

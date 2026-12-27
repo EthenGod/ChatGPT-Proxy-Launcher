@@ -47,21 +47,33 @@ struct Buffer {
     static constexpr int small=2048,bulk=65536;
     std::unique_ptr<char[]> bytes;
     int length=0;
+};
+// Short exchanges use the worker's stack and need no idle cleanup timer.
+// Only a growing ClientHello or a blocked small send must retain local bytes.
+struct Scratch {
+    char local[Buffer::small];
+    Buffer heap;
+    char* data() {return heap.bytes ? heap.bytes.get() : local;}
+    int length() const {return heap.bytes ? heap.length : Buffer::small;}
     bool resize(int wanted,int keep=0) {
+        if(keep<0 || keep>Buffer::small || keep>wanted)return false;
         auto next=new(std::nothrow) char[wanted];
         if(!next)return false;
-        if(keep)memcpy(next,bytes.get(),keep);
-        bytes.reset(next);
-        length=wanted;
+        if(keep)memcpy(next,local,keep);
+        heap.bytes.reset(next);
+        heap.length=wanted;
         return true;
     }
-    bool prepare(int previous) {
-        if(!bytes) {
-            if(previous>small && resize(previous>capacity?bulk:capacity))return true;
-            return resize(small);
-        }
+    void prepare(int previous) {
         // Preserve the smaller allocation if an optional upgrade fails.
-        if(previous==length && length<bulk)resize(length==small?capacity:bulk);
+        if(!heap.bytes) {
+            if(previous>=Buffer::small)resize(previous>capacity ? Buffer::bulk : capacity);
+        } else if(previous==heap.length && heap.length<Buffer::bulk)
+            resize(heap.length==Buffer::small ? capacity : Buffer::bulk);
+    }
+    bool retain(Buffer& queued,int size) {
+        if(!heap.bytes && !resize(Buffer::small,size))return false;
+        queued=std::move(heap);
         return true;
     }
 };
@@ -74,14 +86,14 @@ struct Direction {
     ULONGLONG deadline=0;
     bool eof=false;
 
-    bool pump(SocketIo& src,SocketIo& dst,Buffer& scratch,ULONGLONG& drain) {
+    bool pump(SocketIo& src,SocketIo& dst,Scratch& scratch,ULONGLONG& drain) {
         if(eof || (queued.bytes && !(dst.ready&FD_WRITE)))return true;
-        if(queued.bytes) scratch=std::move(queued);
+        if(queued.bytes) scratch.heap=std::move(queued);
         else {
             if(!(src.ready&(FD_READ|FD_CLOSE)))return true;
-            if(!scratch.prepare(size))return false;
+            scratch.prepare(size);
             src.ready&=~FD_READ;
-            size=recv(src.socket,scratch.bytes.get(),scratch.length,0);
+            size=recv(src.socket,scratch.data(),scratch.length(),0);
             if(size<0)return WSAGetLastError()==WSAEWOULDBLOCK && !(src.ready&FD_CLOSE);
             if(!size){
                 if(drain || shutdown(dst.socket,SD_SEND))return false;
@@ -92,10 +104,10 @@ struct Direction {
             offset=0;
         }
         while(offset<size){
-            const int n=send(dst.socket,scratch.bytes.get()+offset,size-offset,0);
+            const int n=send(dst.socket,scratch.data()+offset,size-offset,0);
             if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK){
                 dst.ready&=~FD_WRITE;
-                queued=std::move(scratch);
+                if(!scratch.retain(queued,size))return false;
                 if(!deadline)deadline=GetTickCount64()+3500;
                 return true;
             }
@@ -115,24 +127,23 @@ void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
     if(!app.event)return;
     tlsroute::Hello hello;
     tlsroute::Result r{tlsroute::State::More};
-    Buffer buffer;
-    if(!buffer.resize(Buffer::small))return;
+    Scratch buffer;
     int used=0;
     const auto deadline=GetTickCount64()+7000;
     while(used<capacity && r.state==tlsroute::State::More && !ending && GetTickCount64()<deadline){
         app.ready&=~FD_READ;
-        if(used==buffer.length && !buffer.resize(capacity,used))return;
-        const int n=recv(client,buffer.bytes.get()+used,buffer.length-used,0);
+        if(used==buffer.length() && !buffer.resize(capacity,used))return;
+        const int n=recv(client,buffer.data()+used,buffer.length()-used,0);
         if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK &&
            app.wait(FD_READ,std::min(deadline,GetTickCount64()+3500)))continue;
         if(n<=0)break;
-        r=hello.Feed({buffer.bytes.get()+used,static_cast<size_t>(n)});
+        r=hello.Feed({buffer.data()+used,static_cast<size_t>(n)});
         used+=n;
     }
     if(r.state!=tlsroute::State::Selected){ Count(counters.rejected); return; }
     Net upstream(socket(AF_INET,SOCK_STREAM,IPPROTO_TCP));
     SocketIo proxy(upstream,cancel,ProxyEvents);
-    if(!connectProxy(proxy,r.host) || !proxy.exact(buffer.bytes.get(),used,true,GetTickCount64()+3500))return;
+    if(!connectProxy(proxy,r.host) || !proxy.exact(buffer.data(),used,true,GetTickCount64()+3500))return;
     Count(counters.upstream);
     HANDLE events[]={cancel,app.event,proxy.event};
     Direction request,response;
@@ -144,14 +155,14 @@ void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
         ULONGLONG limit=drain;
         for(auto stalled : {request.deadline,response.deadline})
             if(stalled && (!limit || stalled<limit))limit=stalled;
-        DWORD wait=buffer.bytes?1000:INFINITE;
+        DWORD wait=buffer.heap.bytes?1000:INFINITE;
         if(limit){
             const auto now=GetTickCount64();
             if(now>=limit)return;
             wait=static_cast<DWORD>(limit-now);
         }
         const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,wait);
-        if(wake==WAIT_TIMEOUT && !limit){buffer.bytes.reset();continue;}
+        if(wake==WAIT_TIMEOUT && !limit){buffer.heap.bytes.reset();continue;}
         if(wake!=WAIT_OBJECT_0+1 && wake!=WAIT_OBJECT_0+2)return;
         // Give the opposite socket first priority next time, without a
         // second kernel wait on every one-way transfer. Stop always wins.

@@ -38,7 +38,7 @@ async page => {
       overflow: document.documentElement.scrollWidth > innerWidth,
       footerVisible: within(footer) && actions.every(within), leakedStyles: leaked.length,
       language: document.documentElement.lang, dark: document.documentElement.classList.contains('dark'),
-      sheets: document.styleSheets.length};
+      elements: document.getElementsByTagName('*').length, sheets: document.styleSheets.length};
   });
   const retained = async () => {
     await page.waitForFunction(() => !document.querySelector('.footer-actions .primary-button')?.disabled);
@@ -107,15 +107,28 @@ async page => {
     const http = page.getByRole('radio', {name: 'HTTP', exact: true});
     await http.click();
     await cycleAdvanced();
-    const before = await retained();
-    for (let round = 0; round < 30; round++) {
+    // The three languages, two themes and three protocols return to the same
+    // state every six rounds. Compare settled samples, including the warm-up.
+    const before = await retained(), checkpoints = [];
+    const cycle = 6, repeatedRounds = 5 * cycle;
+    for (let round = 0; round < repeatedRounds; round++) {
       const [label, tag] = languages[(round + 1) % languages.length];
       await language(label, tag); await theme(round % 2 === 1);
       await page.getByRole('radio', {name: ['HTTPS', 'SOCKS5', 'HTTP'][round % 3], exact: true}).click();
       await cycleAdvanced();
       if (await extra.inputValue() !== literal) throw Error('Repeated operations lost input');
+      if ((round + 1) % cycle !== 0) continue;
+      const sample = await retained();
+      if (sample.layout.language !== before.layout.language || sample.layout.dark !== before.layout.dark ||
+          await http.getAttribute('aria-checked') !== 'true')
+        throw Error('Repeated operations did not return to the baseline');
+      if (sample.layout.sheets !== before.layout.sheets || sample.layout.leakedStyles)
+        throw Error('Temporary appearance styles accumulated');
+      if (sample.documents !== before.documents || sample.nodes > before.nodes + 20 ||
+          sample.jsEventListeners > before.jsEventListeners + 20)
+        throw Error(JSON.stringify({message: 'Retained DOM resources increased', round: round + 1, before, sample}));
+      checkpoints.push({round: round + 1, ...sample});
     }
-    const after = await retained();
     await http.click();
     await page.keyboard.press('ArrowRight');
     if (await page.getByRole('radio', {name: 'HTTPS', exact: true}).getAttribute('aria-checked') !== 'true') throw Error('Protocol arrow key failed');
@@ -125,14 +138,15 @@ async page => {
     await page.locator('.setting-label [data-motion-text]').first().click();
     if (await startup.getAttribute('aria-checked') !== checked) throw Error('Option text toggled the switch');
     await startup.click(); await page.keyboard.press('Space');
-    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch keyboard behavior changed');
+    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch Space behavior changed');
+    await page.keyboard.press('Enter');
+    if (await startup.getAttribute('aria-checked') === checked) throw Error('Switch Enter key failed');
+    await page.keyboard.press('Enter');
+    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch failed to return to the original value');
     await page.waitForFunction(() => !document.querySelector('.footer-actions .primary-button')?.disabled);
-    if (after.layout.sheets !== before.layout.sheets || after.layout.leakedStyles) throw Error('Temporary appearance styles accumulated');
-    if (after.nodes > before.nodes + 20 || after.jsEventListeners > before.jsEventListeners + 20) {
-      throw Error(JSON.stringify({message: 'Retained DOM resources increased', before, after}));
-    }
     if (errors.length) throw Error(JSON.stringify(errors));
-    return {matrix, repeatedRounds: 30, before, after, errors};
+    const after = checkpoints.pop();
+    return {matrix, repeatedRounds, before, checkpoints, after, errors};
   } finally {
     await cdp.send('Emulation.clearDeviceMetricsOverride');
     await cdp.detach();

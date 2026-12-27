@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/SetupCommandLine.h"
 #include "../src/DeploymentDiscovery.h"
+#include "../src/CompanionManifest.h"
 #include <objbase.h>
 #include <stdio.h>
 #include <thread>
@@ -16,6 +17,102 @@ static bool Rejected(const std::string& text) { try { ParseJson(text); return fa
 static void Write(const std::wstring& path, const std::string& bytes, bool replace = false) {
     Handle f(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, replace ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!f) throw IoError(GetLastError()); WriteBytes(f.value, bytes);
+}
+static int ManifestInputs(const std::wstring& root) {
+    const std::wstring directory(L"C:\\d\0e",6), leaf(L"a\0b",3);
+    REQUIRE(chain::Join(directory,leaf)==directory+L"\\"+leaf);
+    REQUIRE(chain::Join(std::wstring_view(L"C:\\extra",3),std::wstring_view(L"abc.txt",3))==L"C:\\abc");
+    REQUIRE(chain::Join(L"C:\\base",L"")==L"C:\\base\\");
+    try { (void)chain::Join(L"",leaf); REQUIRE(false); } catch (const Invalid&) {}
+    const auto registry=Join(root,contract::RegistryFolder), manifest=Join(root,L"addon.json");
+    REQUIRE(CreateDirectoryW(root.c_str(),nullptr) && CreateDirectoryW(registry.c_str(),nullptr));
+    Write(Join(root,L"Addon.exe"),"fixture");
+    auto doc=ParseJson(R"({"schemaVersion":1,"id":"org.example.input","name":"Test","version":"1.0.0",
+        "entry":{"runtime":"exe","path":"Addon.exe","arguments":["default argument"]},
+        "requires":["ready-file-v1"],"readiness":{"mode":"signal"},"config":{"original":true}})");
+    const auto id=doc.At(L"id").String(), path=Join(registry,id+L".json");
+    auto record=ParseJson(R"({"schemaVersion":1,"managedBy":"ChatGPTProxyLauncher",
+        "overrides":{"arguments":["","中文 \"引号\""],"config":{"nested":{"items":[null,2,true]}}}})");
+    record[L"id"]=Json(id);
+    record[L"manifestPath"]=Json(manifest);
+    auto& overrides=record[L"overrides"];
+    overrides[L"arguments"].array.emplace_back(std::wstring(contract::ArgumentChars,L'x'));
+    overrides[L"config"][L"padding"]=Json(std::wstring(24000,L'p'));
+    const auto source=WriteJson(doc), registration=WriteJson(record);
+    Write(manifest,source);
+    Write(path,registration);
+    const auto matches=[&](const chain::Entry& entry) {
+        return SameJson(entry.config,overrides.At(L"config")) && entry.arguments.size()==3 &&
+            entry.arguments[0].empty() && entry.arguments[1]==L"中文 \"引号\"" &&
+            entry.arguments[2]==overrides.At(L"arguments").array[2].String();
+    };
+    chain::ValidateOverrides(overrides);
+    REQUIRE(matches(chain::ParseManifest(manifest,doc,overrides,nullptr)));
+    REQUIRE(matches(chain::ReadRegisteredEntry(id,manifest,overrides)));
+    REQUIRE(WriteJson(doc)==source && WriteJson(record)==registration);
+    auto checkFailure=[&](const wchar_t* key, const char* raw, const char* code) {
+        auto invalid=doc;
+        invalid[key]=ParseJson(raw);
+        try { (void)chain::ParseManifest(manifest,invalid,overrides,nullptr); }
+        catch (const Invalid& ex) { return std::string_view(ex.what())==code; }
+        return false;
+    };
+    REQUIRE(checkFailure(L"requires",R"(["ready-file-v1","ready-file-v1"])","duplicate-capability"));
+    REQUIRE(checkFailure(L"requires","[]","missing-ready-capability"));
+    REQUIRE(checkFailure(L"dependsOn",R"([{"id":"org.example.dep"},{"id":"org.example.dep"}])","invalid-dependency-id"));
+    REQUIRE(checkFailure(L"readiness",R"({"mode":"exit-code","successExitCodes":[1,0,1]})","duplicate-exit-code"));
+    auto form=doc;
+    form[L"schemaVersion"]=Json::Number(2);
+    form[L"priority"]=Json(L"normal");
+    form[L"settings"]=ParseJson(R"([
+        {"key":"mode","type":"select","label":"Mode","apply":"next","default":"off",
+         "choices":[{"value":"off","label":"Off"},{"value":"on","label":"On"}]},
+        {"key":"value","type":"text","label":"Value","apply":"next","default":"default argument",
+         "argument":0,"when":{"key":"mode","equals":"on"}}
+    ])");
+    auto selected=ParseJson(R"({"settings":{"mode":"on","value":"new argument"}})");
+    auto read=[&] { return chain::ParseManifest(manifest,form,selected,nullptr); };
+    auto rejected=[&] { try { read(); } catch (const Invalid&) { return true; } return false; };
+    REQUIRE(read().arguments.at(0)==L"new argument");
+    selected[L"settings"][L"mode"]=Json(L"off");
+    REQUIRE(read().arguments.at(0)==L"default argument");
+    selected[L"settings"][L"value"]=Json(L"--unsafe");
+    REQUIRE(rejected()); // Hidden values still undergo argument validation.
+    selected[L"settings"].object.erase(L"value");
+    selected[L"settings"][L"mode"]=Json(L"unknown");
+    REQUIRE(rejected());
+    selected=Json::Object();
+    form[L"settings"].array[1][L"when"][L"equals"]=Json(L"unknown");
+    REQUIRE(rejected());
+    form[L"settings"].array[1][L"when"][L"equals"]=Json(L"off");
+    form[L"settings"].array[0][L"choices"].array[1][L"value"]=Json(L"off");
+    REQUIRE(rejected());
+    for (auto mode : {chain::RegistrationJson::Keep,chain::RegistrationJson::Discard}) {
+        chain::ManifestSnapshots snapshots;
+        auto& snapshot=snapshots[id];
+        auto rows=chain::ReadRegistry(root,mode,nullptr,&snapshots);
+        REQUIRE(rows.size()==1 && rows[0].error.empty() && matches(rows[0].entry));
+        rows[0].entry.config[L"padding"]=Json(L"edited");
+        rows[0].entry.arguments.clear();
+        REQUIRE(snapshot.bytes==source && SameJson(snapshot.document,doc));
+        REQUIRE(mode==chain::RegistrationJson::Keep ? SameJson(rows[0].json,record) : rows[0].json.type==Json::Type::Null);
+    }
+    std::string original;
+    auto rows=chain::ReadRegistryForEdit(root,L"org.example.other",original);
+    REQUIRE(original.empty() && rows.size()==1 && rows[0].json.type==Json::Type::Null && matches(rows[0].entry));
+    rows=chain::ReadRegistryForEdit(root,id,original);
+    REQUIRE(original==registration && rows.size()==1 && SameJson(rows[0].json,record));
+    // A malformed default must still fail even if all arguments would be replaced.
+    doc[L"entry"][L"arguments"].array.emplace_back(false);
+    Write(manifest,WriteJson(doc),true);
+    rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);
+    REQUIRE(rows.size()==1 && rows[0].error==L"invalid-string");
+    overrides[L"enabled"]=Json(false);
+    Write(path,WriteJson(record),true);
+    rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);
+    REQUIRE(rows.size()==1 && rows[0].error.empty() && !rows[0].entry.enabled && matches(rows[0].entry));
+    puts("PASS manifest overrides, retained registration, locked snapshots, edit ownership and disabled entries");
+    return 0;
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc != 4) return 2;
@@ -58,6 +155,7 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(FullPath(L"C:\\COM10.json") == L"C:\\COM10.json");
         const auto root = Join(argv[1], L"automation-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
+        REQUIRE(ManifestInputs(Join(root,L"manifest-inputs"))==0);
         Paths p{Join(root, L"state"), Join(root, L"Startup.lnk"), Join(Join(root, L"state"), L"settings.lnk"), Join(root, L"Desktop.lnk"), Join(root, L".env")};
         const auto bytes = ReadBytes(argv[2], 16 * 1024 * 1024);
         const Payload payload{reinterpret_cast<const BYTE*>(bytes.data()), bytes.size()};

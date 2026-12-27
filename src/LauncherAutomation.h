@@ -15,6 +15,7 @@ struct Invocation {
     DWORD writeError = ERROR_SUCCESS;
     int Parse(PCWSTR raw) noexcept;
     int Info() noexcept;
+    // Zero without a report means the client started but dispatch threw.
     int Finish(DWORD nativeError, Json* chainReport=nullptr) noexcept;
 };
 }

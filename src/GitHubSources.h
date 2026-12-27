@@ -138,7 +138,7 @@ inline const Rules& EmbeddedProjects() {
 }
 inline bool TrustedProject(const Rules& projects, const Json& source) {
     const auto match = projects.find(source.At(L"id").String());
-    return match != projects.end() && automation::WriteJson(match->second) == automation::WriteJson(source);
+    return match != projects.end() && automation::SameJson(match->second, source);
 }
 
 // Never demote a pinned version to a less restrictive online check, even if the local digest failed.

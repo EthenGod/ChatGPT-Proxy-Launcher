@@ -165,7 +165,7 @@ inline bool Advances(const Json& previous, const Json& current) {
     if (version < 0 || (!version && (previous.At(L"component").String() != current.At(L"component").String() ||
         previous.At(L"rule").String() != current.At(L"rule").String()))) return false;
     if (Id(previous.At(L"release")) == Id(current.At(L"release")))
-        return automation::WriteJson(previous) == automation::WriteJson(current);
+        return automation::SameJson(previous, current);
     return Date(current.At(L"published")) > Date(previous.At(L"published")) &&
         previous.At(L"tag").String() != current.At(L"tag").String();
 }

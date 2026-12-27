@@ -273,7 +273,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 | `already-running` | 必须提供 `readyProcessId` 和 `readyProcessCreationTime`；扩展已与自己的现有实例完成健康确认 |
 | `failed` | 必须提供 `errorCode` 和布尔值 `retryable`；可选 `message`，最多 256 个字符 |
 
-`readyProcessCreationTime` 是该进程创建时间 FILETIME 的 16 位十六进制文本。启动器打开进程并核对创建时间、当前用户和会话，避免只按 PID 误认。无法核对则失败。现有实例的健康状态由扩展负责确认，不能只搜索进程名就返回 `already-running`。
+`readyProcessCreationTime` 是该进程创建时间 FILETIME 的 16 位十六进制文本。启动器打开进程并核对创建时间、当前用户和会话，避免只按 PID 误认。对应本次尝试的 `already-running` 回执缺少必要字段、进程标识不合法或无法核对时，报告 `tracking-unknown`。不能据此重新启动程序。现有实例的健康状态由扩展负责确认，不能只搜索进程名就返回 `already-running`。
 
 `message` 不含令牌、代理密码、完整参数或敏感配置。启动器将其作为纯文本处理。`errorCode` 使用稳定小写短码，不能按翻译后的消息判断重试。
 
@@ -319,7 +319,7 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 `companion-policy.json` 为 `{ "schemaVersion":1, "budgetMs":60000, "feedback":"notify" }`。预算允许 1000–120000 ms；反馈为 `notify` 或 `quiet`。仅在文件不存在时采用示例默认值。文件损坏或无法读取时，禁用规范注册图并报告 `invalid-policy`。整份配置通过校验后才生效，不使用部分字段。旧目录仍按默认预算运行。此文件最多 4 KiB，拒绝未知字段、重复键或不支持的版本。v1 可由用户按示例编辑，未来图形入口使用同一结构。
 
-每项超时默认 15000 ms，上限 30000 ms。重试间隔默认 1000 ms，范围 250–5000 ms。全链最多 32 个注册项。总预算覆盖旧目录派发、注册图读取、就绪观察及重试间隔；每项有效等待时间取其超时与剩余总预算的较小值。旧目录不等就绪，但派发前也检查剩余预算。
+每项超时默认 15000 ms，上限 30000 ms。重试间隔默认 1000 ms，范围 250–5000 ms。全链最多 32 个注册项。总预算覆盖旧目录派发、注册图读取、就绪观察及重试间隔；每项有效等待时间取其超时与剩余总预算的较小值。旧目录不等就绪。准备好路径、参数和环境后，创建进程前再检查剩余预算。已到期或信号型任务已放不下 1 秒观察期时，报告 `skipped-budget`。启动单个程序返回的超时错误记为该项启动失败。
 
 超过 32 个注册文件时停止读取注册图并报告 `entry-limit`，不能按目录枚举顺序截取部分项。没有待启动项时不创建上下文；显式结果入口返回空 `entries`。
 
@@ -336,7 +336,9 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 入口不存在、宿主缺失、配置无效、能力不支持、权限不足均不重试。创建进程前的暂时资源错误可按小范围错误码白名单重试；不得把全部 Windows 错误视为暂时故障。
 
-超时后仍有进程运行，标记 `timeout-running`。不能结束它再重试。进程状态无法读取时，标记 `tracking-unknown`，也不重试。无回执且进程族已退出，可按声明和上限重试；退出码 0 本身不能替代 signal 回执。
+收到有效的 `failed` 回执后，若不允许重试、次数用完，或总预算放不下重试间隔和下一次观察，直接报告 `failed` 和原错误码。若等待进程族退出期间总预算先不足，也保留原错误。单次超时先到仍按超时处理。等待重试间隔后再次检查预算。启动器不会结束原程序，也不放行依赖它的程序。
+
+超时后仍有进程运行，标记 `timeout-running`。不能结束它再重试。进程状态无法读取时，标记 `tracking-unknown`，也不重试。根进程退出时还没有有效回执，且准备重试时，确认进程族已退出后再读取一次回执。此时才出现的交接不能证明就绪，也不允许重试。仍无回执时，按声明和上限重试。退出码 0 本身不能替代 `signal` 回执。
 
 扩展还须自己处理单实例复用。启动器锁只防止同时进行的启动链，不保证几分钟后再次启动时没有旧实例。
 
@@ -344,7 +346,9 @@ BAT/CMD 不拼接任意参数到 cmd 命令。原数组放在上下文 `input.ar
 
 允许重试的入口在进程创建时加入独立 Job Object。使用 `PROC_THREAD_ATTRIBUTE_JOB_LIST`，避免先运行再附加导致漏掉早期子进程。不设置 `KILL_ON_JOB_CLOSE`、终止限制或允许脱离的标志。关闭启动器不终止扩展。[创建时附加 Job 的接口](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)、[Job Object 行为](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
-进程族是否为空通过 Job 的 `ActiveProcesses` 计数确认，不把等待 Job 句柄当作普通“所有进程退出”检测。根进程已退出但进程族尚未归零时，最多每 250 ms 复查一次，并受截止时间约束。跟踪创建或附加失败时报告错误，不悄悄改成不跟踪的重试。
+根进程退出后，只有 Job 的 `ActiveProcesses` 为零才能确认进程族已退出。若仍有成员，启动器最多读取一次 [Job 进程列表](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_process_id_list)。最多核对 8 个[成员的归属](https://learn.microsoft.com/en-us/windows/win32/api/jobapi/nf-jobapi-isprocessinjob)。成员退出时提前复查计数。列表太大、不能读取或又有子进程时，每 250 ms 复查，等待不超过剩余时间。读取退出码、首次计数和后续等待结束后都核对时间。到期后才确认退出或进程族已空时，不能放行依赖项或重试。跟踪创建或附加失败时报告错误。
+
+已有实例可能不在包装进程的 Job 里。启动器核对该实例的进程、启动时间、用户和会话。包装进程先退出，不缩短稳定观察时间。已交接的回执迟到、无法核对进程，或包装进程退出后仍无法读取回执时，不发起第二次启动。
 
 Job 不能追踪所有服务、WMI 或外部代理代为创建的进程。声明 `safe=true` 的扩展不得通过这些途径脱离跟踪后再请求重试。需要这类行为的扩展只能尝试一次，并自行去重。[跟踪范围与例外](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
 
@@ -373,6 +377,8 @@ ChatGPTProxyLauncher.exe --launcher-chain --result <新文件绝对路径> --fee
 结果包含 `schemaVersion:1`、`operation:"chain-run"`、`exitCode`、`chatgpt:{processCreated,nativeError}`、`entries` 和 `chainStatus`。每项只含 `id`、`status`、`code`、`attempts`、`elapsedMs`，不含原始参数、回执令牌或扩展配置。旧目录项使用 `legacy:<文件名>` 标识，状态最多到 `started-unverified`。
 
 本入口退出码为：0 表示 ChatGPT 创建成功且全链无失败；10 表示 ChatGPT 创建成功但存在失败、跳过或预算耗尽；20 表示请求无效；50 表示 ChatGPT 创建失败；70 表示结果输出失败。`chainStatus` 为 `completed`、`partial`、`skipped-busy` 或 `not-started`。普通启动保留旧返回码，不受此接口影响。
+
+桌面应用已创建，但派发抛出异常且无法生成逐项结果时，启动器尝试写入最小结果。`chatgpt.processCreated` 为 `true`，`chainStatus` 为 `partial`，`entries` 为空，退出码为 10。写入失败仍返回 70。不要把这个空数组当作全部成功。
 
 扩展最终状态为 `ready`、`already-running`、`completed`、`started-unverified`、`failed`、`timeout-running`、`tracking-unknown`、`skipped-dependency`、`skipped-budget` 或 `disabled`。`disabled` 是主动停用，不单独导致退出码 10。`code` 进一步说明 `invalid-graph`、`runtime-missing` 或 `tracking-unavailable` 这类原因。
 

@@ -1,10 +1,174 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "MemoryFault.h"
 #include "../src/UpdateRuntime.h"
+#include "../src/UpdateRepair.h"
 #include <cstdio>
 #include <chrono>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
+int ScheduleChecks() {
+    using namespace updates;
+    for (const auto bad : {FILE_ATTRIBUTE_OFFLINE,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT,
+                           FILE_ATTRIBUTE_RECALL_ON_OPEN,FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS})
+        TEST(!automation::PlainFileAvailable(bad|FILE_ATTRIBUTE_READONLY));
+    TEST(!automation::PlainFileAvailable(INVALID_FILE_ATTRIBUTES));
+    TEST(automation::PlainFileAvailable(FILE_ATTRIBUTE_ARCHIVE|FILE_ATTRIBUTE_READONLY));
+    {
+        const std::wstring root=L"C:\\isolated\\配置";
+        const auto expected=Directory(root)+L"\\"+CheckerFile;
+        memory_fault::Scope count;
+        TEST(Image(root)==expected && memory_fault::calls==1);
+    }
+    // Synthetic registry only. The dispatcher and helper must make identical
+    // decisions even after a clock jump or a limit set by the configurator.
+    constexpr ULONGLONG now=1'000'000;
+    constexpr ULONGLONG times[]={0,now-1,now,now+1,now+86400,now+86401,ULLONG_MAX};
+    const auto paused=[=](ULONGLONG until){ return until>now && until<=now+86400; };
+    for (auto channel : {L"important",L"stable",L"preview"}) {
+        for (unsigned hours : {0u,6u,12u,24u,72u,168u}) {
+            auto config=Json::Object();
+            config[L"channel"]=Json(channel);
+            config[L"hours"]=Json(std::to_wstring(hours));
+            const auto schedule=ParseSchedule(config);
+            TEST(schedule.hours==hours);
+            const auto boundary=now-hours*3600ULL;
+            for (auto last : {0ULL,now,now+1,now-1,boundary,boundary+1,ULLONG_MAX}) {
+                for (auto retry : times) for (auto rate : times) {
+                    unsigned lastReads=0,retries=0,rates=0;
+                    const auto clock=[&](PCWSTR key) {
+                        if (!wcscmp(key,schedule.last)) { ++lastReads; return last; }
+                        if (!wcscmp(key,L"Retry")) ++retries;
+                        return retry;
+                    };
+                    const auto readRate=[&]{ ++rates; return rate; };
+                    const bool interval=!hours || !last || now<last || last<=boundary;
+                    const bool due=interval && !paused(retry);
+                    TEST(CheckDue(schedule,now,clock,readRate)==(due && !paused(rate)));
+                    TEST(lastReads==(hours?1u:0u) && retries==(interval?1u:0u) && rates==(due?1u:0u));
+                    TEST(Scheduled(schedule,now,clock)==due && Due(now,last,retry,hours)==due);
+                }
+            }
+        }
+    }
+    TEST(!Time(Json::Object(),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"other":123})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":"123"})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":-1})"),L"until"));
+    TEST(!Time(automation::ParseJson(R"({"until":9223372036854775808})"),L"until"));
+    TEST(Time(automation::ParseJson(R"({"until":1000010})"),L"until")==1000010);
+    puts("PASS schedule: 6174 synthetic checks, time jumps, shared rate limit and lazy reads");
+    return 0;
+}
+int RepairTrigger() {
+    using namespace updates;
+    unsigned desktopReads=0,retryReads=0,unexpected=0,permissions=0,roots=0,starts=0;
+    ULONGLONG previous=0,retry=0;
+    bool allowed=false;
+    std::wstring root;
+    const auto check=[&](ULONGLONG stamp) {
+        BeforeLaunch([&]() -> const std::wstring& { ++roots; return root; },stamp,
+            [&](PCWSTR name) {
+                if (!wcscmp(name,L"Desktop")) { ++desktopReads; return previous; }
+                if (!wcscmp(name,L"RepairRetry")) { ++retryReads; return retry; }
+                ++unexpected;
+                return ULLONG_MAX;
+            },[&]{ ++permissions; return allowed; },
+            [&](const std::wstring& path,ULONGLONG image) {
+                if (path!=root || image!=stamp) ++unexpected;
+                ++starts;
+            });
+    };
+    check(0);
+    TEST(!desktopReads && !roots);
+    check(10);
+    previous=10;
+    check(10);
+    TEST(desktopReads==2 && !retryReads && !permissions && !roots && !starts);
+    retry=Now()+120;
+    check(11);
+    TEST(retryReads==1 && !permissions && !roots);
+    retry=0;
+    check(11);
+    TEST(permissions==1 && !roots);
+    allowed=true;
+    check(11);
+    TEST(roots==1 && !starts);
+    root=L"fixture";
+    retry=ULLONG_MAX;
+    check(11);
+    TEST(roots==2 && starts==1 && !unexpected);
+    TEST(Backoff(1000,1300,300) && !Backoff(1000,1301,300) && !Backoff(1000,1000,300));
+    // Simulate arbitrary taskbar time without launching a repair or sleeping.
+    PendingRepair pending;
+    unsigned checked = 0, clocks = 0, waits = 0;
+    ULONGLONG elapsed = 0;
+    DWORD delay = 0;
+    const auto finish = [&] {
+        pending.Finish([&] { ++checked; },
+            [&] { ++clocks; return pending.started + elapsed; },
+            [&](HANDLE handle, DWORD ms) {
+                if (!checked || handle != pending.process.value) ++unexpected;
+                delay = ms;
+                ++waits;
+            });
+    };
+    finish();
+    TEST(checked == 1 && !clocks && !waits);
+    pending.process.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    pending.started = 12345;
+    TEST(pending.process);
+    for (const auto cost : {0ULL, 1ULL, 249ULL, 1499ULL, 1500ULL, 1501ULL, 60000ULL}) {
+        elapsed = cost;
+        checked = clocks = waits = 0;
+        finish();
+        TEST(checked == 1 && clocks == 1 && !unexpected);
+        TEST(cost < 1500 ? waits == 1 && delay == 1500 - cost : !waits);
+    }
+    puts("PASS startup work overlaps repair with one shared deadline and no extra wait after expiry");
+    puts("PASS repair trigger: no deployment lookup until the desktop changed and repair is allowed");
+    return 0;
+}
+// Only synthesize the backup. Never read CODEX_HOME or change a real configuration.
+int RepairPlan(PCWSTR base) {
+    using namespace updates::repair;
+    const auto home = std::wstring(base) + L"\\repair-" + std::to_wstring(GetCurrentProcessId())
+        + L"-" + std::to_wstring(GetTickCount64());
+    TEST(CreateDirectoryW(home.c_str(), nullptr));
+    const std::string original = "[mcp_servers.example]\ncommand='demo'\n";
+    const auto managed = original + "env_vars = [\"HTTP_PROXY\", \"HTTPS_PROXY\", \"ALL_PROXY\", \"NO_PROXY\", \"NODE_USE_ENV_PROXY\"]\n";
+    const auto backup = home + L"\\config.toml.launcher-" + std::wstring(32, L'a') + L".bak";
+    {
+        automation::Handle file(CreateFileW(backup.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        DWORD written = 0;
+        TEST(file && WriteFile(file.value, original.data(), static_cast<DWORD>(original.size()), &written, nullptr));
+        TEST(written == original.size());
+    }
+    const auto receipt = [&](std::string_view backupBytes) {
+        return "# ChatGPT Launcher MCP v1 " + std::string(32, 'a') + " "
+            + automation::Utf8(setup::programs::Sha256(backupBytes)) + " " + automation::Utf8(setup::programs::Sha256(managed));
+    };
+    const auto header = receipt(original);
+    const auto active = header + "\n" + managed;
+    std::vector<BYTE> output;
+    {
+        memory_fault::Scope fail(0);
+        TEST(Plan(home, active, header, output) && output.empty() && !memory_fault::calls);
+        TEST(!Plan(home, original, header, output) && output.empty() && memory_fault::calls == 1);
+    }
+    TEST(!Plan(home, {}, header, output) && !Plan(home, original, {}, output));
+    TEST(!Plan(home, std::string(Limit + 1, 'a'), header, output) && output.empty());
+    TEST(!Plan(home, original, std::string(257, 'a'), output) && output.empty());
+    const auto bad = receipt(original + "# changed");
+    TEST(!Plan(home, bad + "\n" + managed, bad, output) && output.empty());
+    TEST(!Plan(home, "[mcp_servers.example]\ncommand='other'\n", header, output) && output.empty());
+    TEST(Plan(home, original, header, output));
+    TEST(output.size() == active.size() && !memcmp(output.data(), active.data(), output.size()));
+    TEST(!Plan(home, original, header, output)); // A previous plan must not be appended to or overwritten.
+    TEST(output.size() == active.size() && !memcmp(output.data(), active.data(), output.size()));
+    puts("PASS offline MCP repair: Rust/C++ byte match, no unchanged output, allocation failure, limits and service identity");
+    return 0;
+}
 // Read resources by ID. A matching byte sequence elsewhere in an EXE does not count.
 struct Image {
     HMODULE module;
@@ -34,9 +198,12 @@ int Resources(PCWSTR setupPath,PCWSTR launcherPath,PCWSTR helperPath,PCWSTR poli
 }
 
 int wmain(int argc,wchar_t** argv) {
+    if (argc==3 && !wcscmp(argv[1],L"--repair")) return RepairPlan(argv[2]);
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
     const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
     TEST(benchmark || argc==1);
+    TEST(ScheduleChecks()==0);
+    TEST(RepairTrigger()==0);
     using namespace updates;
     using automation::ParseJson;
     using automation::WriteJson;
@@ -67,6 +234,13 @@ int wmain(int argc,wchar_t** argv) {
         !Reuse(cache,900,L"preview"));
     Recommendation cached;
     TEST(CachedChoice(cache,1200,L"preview",L"1.5.0",true,cached) && cached.tag==L"v1.5.1");
+    for (auto field : {L"checked",L"scope",L"tag",L"important"}) {
+        auto malformed=cache;
+        malformed.object.erase(field);
+        TEST(!Reuse(malformed,1200,L"preview") && !CachedChoice(malformed,1200,L"preview",L"1.5.0",true,cached));
+        malformed[field]=Json::Array();
+        TEST(!Reuse(malformed,1200,L"preview") && !CachedChoice(malformed,1200,L"preview",L"1.5.0",true,cached));
+    }
     TEST(!CachedChoice(cache,1200,L"preview",L"1.5.2",true,cached));
     auto bad=cache;
     bad[L"tag"]=Json(L"invalid");

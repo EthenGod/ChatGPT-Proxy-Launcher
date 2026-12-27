@@ -1,7 +1,6 @@
 import { observeTextReflow, observeWrappedRow } from './textReflow'
 import { Children, useEffect, useId, useRef, type ComponentProps, type ReactElement, type ReactNode, type InputHTMLAttributes, type RefObject } from 'react'
 import { Button as BaseButton } from '@base-ui/react/button'
-import { Switch } from '@base-ui/react/switch'
 import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
@@ -30,10 +29,14 @@ export function SwitchControl({ id, label, labelledBy, describedBy, controls, ch
   id?: string; label?: string; labelledBy?: string; describedBy?: string; controls?: string;
   checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void
 }) {
-  return <Switch.Root id={id} aria-label={label} aria-labelledby={labelledBy} aria-describedby={describedBy} aria-controls={controls}
-    checked={checked} disabled={disabled} onCheckedChange={onChange} className="switch">
-    <Switch.Thumb className="switch-thumb" />
-  </Switch.Root>
+  // Settings are controlled by the snapshot. There is no HTML form to submit,
+  // so the button can handle focus and Space/Enter without a hidden input per row.
+  return <button type="button" id={id} role="switch" className="switch" data-disabled={disabled ? '' : undefined}
+    aria-label={label} aria-labelledby={labelledBy} aria-describedby={describedBy} aria-controls={controls}
+    aria-checked={checked} aria-disabled={disabled || undefined} data-checked={checked ? '' : undefined}
+    disabled={disabled} onClick={() => onChange(!checked)}>
+    <span className="switch-thumb" />
+  </button>
 }
 export function Toggle({ label, checked, disabled, onChange, help, badge, className = '' }: {
   label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; help?: ReactNode; badge?: string; className?: string

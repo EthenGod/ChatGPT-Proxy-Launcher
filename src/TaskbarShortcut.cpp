@@ -2,12 +2,14 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "TaskbarShortcut.h"
+#include "AutomationIO.h"
 #include "NativeMemory.h"
 #include <appmodel.h>
 #include <shlobj.h>
 #include <propkey.h>
 #include <wrl/client.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace taskbar {
@@ -27,39 +29,64 @@ struct TempFile {
     wchar_t path[MAX_PATH]{};
     ~TempFile() { if (*path) DeleteFileW(path); }
 };
-bool Same(const std::wstring& a, const std::wstring& b) {
-    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+bool Same(std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() && (a.empty() ||
+        CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL);
+}
+std::wstring_view ParentView(std::wstring_view path) {
+    const size_t pos = path.find_last_of(L'\\');
+    return pos == path.npos ? std::wstring_view{} : path.substr(0, pos == 2 ? 3 : pos);
 }
 std::wstring Parent(const std::wstring& path) {
-    const size_t pos = path.find_last_of(L'\\');
-    return pos == std::wstring::npos ? L"" : path.substr(0, pos == 2 ? 3 : pos);
+    return std::wstring(ParentView(path));
 }
-bool LocalPath(const std::wstring& path) {
+bool LocalPath(std::wstring_view path) {
     return path.size() > 3 && ((path[0] >= L'A' && path[0] <= L'Z')
         || (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' && path[2] == L'\\';
 }
+// A drive letter can point at a share. Check each letter once per repair,
+// before probing the shortcut, the launcher or a backup on that drive.
+struct LocalDrives {
+    unsigned verified = 0;
+    bool Accept(std::wstring_view path) {
+        if (!LocalPath(path)) return false;
+        const unsigned bit = 1u << (path[0] - (path[0] >= L'a' ? L'a' : L'A'));
+        if (verified & bit) return true;
+        const wchar_t root[] = {path[0], L':', L'\\', 0};
+        const auto type = GetDriveTypeW(root);
+        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK && type != DRIVE_CDROM)
+            return false;
+        verified |= bit;
+        return true;
+    }
+};
 bool PlainFile(const std::wstring& path) {
-    DWORD a = GetFileAttributesW(path.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    return automation::PlainFileAvailable(GetFileAttributesW(path.c_str()));
 }
 // Accept only the current package's installation root and the exact package identity.
 // No target resolution, disk search or execution of the shortcut is performed.
-bool PackageTarget(const std::wstring& target, const std::wstring& application) {
-    const std::wstring suffix = L"\\app\\ChatGPT.exe";
+bool PackageTarget(std::wstring_view target, std::wstring_view application) {
+    constexpr std::wstring_view suffix = L"\\app\\ChatGPT.exe";
     if (!LocalPath(target) || !LocalPath(application) || target.size() <= suffix.size()
         || application.size() <= suffix.size()
         || !Same(target.substr(target.size() - suffix.size()), suffix)
         || !Same(application.substr(application.size() - suffix.size()), suffix)) return false;
-    const std::wstring package = target.substr(0, target.size() - suffix.size());
-    const std::wstring current = application.substr(0, application.size() - suffix.size());
-    if (!Same(Parent(package), Parent(current))) return false;
-    const std::wstring name = package.substr(package.find_last_of(L'\\') + 1);
-    UINT32 bytes = 0;
-    if (PackageIdFromFullName(name.c_str(), PACKAGE_INFORMATION_BASIC, &bytes, nullptr)
-        != ERROR_INSUFFICIENT_BUFFER || bytes < sizeof(PACKAGE_ID) || bytes > 131072) return false;
-    std::vector<BYTE> storage(bytes);
-    if (PackageIdFromFullName(name.c_str(), PACKAGE_INFORMATION_BASIC, &bytes, storage.data())) return false;
-    const auto* id = reinterpret_cast<const PACKAGE_ID*>(storage.data());
+    target.remove_suffix(suffix.size());
+    application.remove_suffix(suffix.size());
+    if (!Same(ParentView(target), ParentView(application))) return false;
+    const std::wstring name(target.substr(target.find_last_of(L'\\') + 1));
+    alignas(PACKAGE_ID) BYTE local[512];
+    UINT32 bytes = sizeof(local);
+    auto* storage = local;
+    std::vector<BYTE> large;
+    auto result = PackageIdFromFullName(name.c_str(), PACKAGE_INFORMATION_BASIC, &bytes, storage);
+    if (result == ERROR_INSUFFICIENT_BUFFER && bytes > sizeof(local) && bytes <= 131072) {
+        large.resize(bytes);
+        storage = large.data();
+        result = PackageIdFromFullName(name.c_str(), PACKAGE_INFORMATION_BASIC, &bytes, storage);
+    }
+    if (result != ERROR_SUCCESS || bytes < sizeof(PACKAGE_ID)) return false;
+    const auto* id = reinterpret_cast<const PACKAGE_ID*>(storage);
     return id->name && id->publisherId && id->resourceId && !*id->resourceId
         && wcscmp(id->name, L"OpenAI.Codex") == 0 && wcscmp(id->publisherId, L"2p2nqsd0c76g0") == 0;
 }
@@ -80,31 +107,47 @@ bool CorrectId(IShellLinkW* link) {
     return same;
 }
 struct Values { std::wstring target, icon, directory, arguments; int iconIndex = 0; };
+HRESULT StoreField(std::wstring& field, const wchar_t* text) {
+    const auto length = wcsnlen_s(text, Capacity);
+    if (length == Capacity) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    field.assign(text, length);
+    return S_OK;
+}
 HRESULT ReadLocation(IShellLinkW* link, Values& value, wchar_t* text) {
     *text = 0;
     HRESULT hr = link->GetPath(text, static_cast<int>(Capacity), nullptr, SLGP_RAWPATH);
     if (hr != S_OK) return FAILED(hr) ? hr : E_FAIL;
-    value.target = text;
+    if (FAILED(hr = StoreField(value.target, text))) return hr;
     *text = 0;
     hr = link->GetIconLocation(text, static_cast<int>(Capacity), &value.iconIndex);
     if (FAILED(hr)) return hr;
-    value.icon = text;
+    if (FAILED(hr = StoreField(value.icon, text))) return hr;
     *text = 0;
     hr = link->GetWorkingDirectory(text, static_cast<int>(Capacity));
     if (FAILED(hr)) return hr;
-    value.directory = text;
-    return S_OK;
+    return StoreField(value.directory, text);
 }
 HRESULT ReadArguments(IShellLinkW* link, Values& value, wchar_t* text) {
     *text = 0;
     const HRESULT hr = link->GetArguments(text, static_cast<int>(Capacity));
     if (FAILED(hr)) return hr;
-    value.arguments = text;
-    return S_OK;
+    return StoreField(value.arguments, text);
 }
 bool Stable(const Values& value, const std::wstring& launcher) {
     return Same(value.target, launcher) && Same(value.icon, launcher) && value.iconIndex == 0
-        && Same(value.directory, Parent(launcher));
+        && Same(value.directory, ParentView(launcher));
+}
+// A stable shortcut has three short, known values. Leave a spare character
+// past the expected length. Any ambiguity falls back to the full repair read.
+bool StableLocation(IShellLinkW* link, const std::wstring& launcher) {
+    if (launcher.size() >= MAX_PATH - 1) return false;
+    wchar_t text[MAX_PATH + 1]{};
+    if (link->GetPath(text, MAX_PATH, nullptr, SLGP_RAWPATH) != S_OK || !Same(text, launcher)) return false;
+    int index = 0;
+    *text = 0;
+    if (link->GetIconLocation(text, MAX_PATH, &index) != S_OK || index || !Same(text, launcher)) return false;
+    *text = 0;
+    return link->GetWorkingDirectory(text, MAX_PATH) == S_OK && Same(text, ParentView(launcher));
 }
 HRESULT LastErrorHr() { return HRESULT_FROM_WIN32(GetLastError()); }
 
@@ -112,23 +155,30 @@ HRESULT LastErrorHr() { return HRESULT_FROM_WIN32(GetLastError()); }
 // S_OK: repaired; S_FALSE: unchanged/skipped; failure: original link left intact.
 template<class GetBackupPath>
 HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
-    const std::wstring& application, GetBackupPath getBackupPath) {
-    if (!LocalPath(path) || !LocalPath(launcher)
-        || path.size() >= MAX_PATH
-        || launcher.size() >= MAX_PATH || Same(launcher, application)
-        || !PlainFile(path) || !PlainFile(launcher)) return S_FALSE;
+    std::wstring_view application, GetBackupPath getBackupPath) {
+    LocalDrives drives;
+    if (path.size() >= MAX_PATH || launcher.size() >= MAX_PATH || Same(launcher, application)
+        || !drives.Accept(path) || !PlainFile(path) || !drives.Accept(launcher)) return S_FALSE;
+    // The stable and wrong-ID paths do not need to stat the launcher. Preserve
+    // the skip result for a missing or unsuitable launcher even on load errors.
+    const auto loadFailure = [&](HRESULT error) { return PlainFile(launcher) ? error : S_FALSE; };
     // Hold a read lock while loading, checking and preparing the replacement.
     Handle original;
     original.h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (original.h == INVALID_HANDLE_VALUE) return LastErrorHr();
+        OPEN_EXISTING, FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (original.h == INVALID_HANDLE_VALUE) return loadFailure(LastErrorHr());
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    if (!GetFileInformationByHandleEx(original.h, FileAttributeTagInfo, &info, sizeof(info)))
+        return loadFailure(LastErrorHr());
+    if (!automation::PlainFileAvailable(info.FileAttributes)) return S_FALSE;
     Apartment apartment;
-    if (FAILED(apartment.hr)) return apartment.hr;
+    if (FAILED(apartment.hr)) return loadFailure(apartment.hr);
     ComPtr<IShellLinkW> link;
     ComPtr<IPersistFile> persist;
     HRESULT hr = Load(path, link, persist);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) return loadFailure(hr);
     if (!CorrectId(link.Get())) return S_FALSE;
+    if (StableLocation(link.Get(), launcher) || !PlainFile(launcher)) return S_FALSE;
     Values before;
     // One scratch buffer serves the original, the staged link and any existing backup.
     std::vector<wchar_t> text(Capacity);
@@ -136,7 +186,7 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     if (!Same(before.target, launcher) && !PackageTarget(before.target, application)) return S_FALSE;
     if (Stable(before, launcher)) return S_FALSE;
     const auto backup = getBackupPath();
-    if (!LocalPath(backup) || backup.size() >= MAX_PATH) return S_FALSE;
+    if (backup.size() >= MAX_PATH || !drives.Accept(backup)) return S_FALSE;
     if (FAILED(hr = ReadArguments(link.Get(), before, text.data()))) return hr;
     if (FAILED(hr = link->SetPath(launcher.c_str()))
         || FAILED(hr = link->SetIconLocation(launcher.c_str(), 0))
@@ -167,7 +217,7 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
         if (!MoveFileExW(backupTemp.path, backup.c_str(), MOVEFILE_WRITE_THROUGH)) return LastErrorHr();
         *backupTemp.path = L'\0';
     } else {
-        if (!PlainFile(backup)) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        if (!automation::PlainFileAvailable(attributes)) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         ComPtr<IShellLinkW> saved; ComPtr<IPersistFile> savedPersist;
         Values savedValues;
         if (FAILED(hr = Load(backup, saved, savedPersist))) return hr;
@@ -184,11 +234,21 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
     return S_OK;
 }
-std::wstring Folder(REFKNOWNFOLDERID id) {
+std::wstring InFolder(REFKNOWNFOLDERID id, std::wstring_view suffix) {
     PWSTR value = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &value);
     native::TaskPtr<wchar_t> folder(value);
-    return SUCCEEDED(hr) && folder ? folder.get() : L"";
+    // Reject redirected network paths before even probing file attributes.
+    if (FAILED(hr) || !folder) return {};
+    const std::wstring_view root(folder.get());
+    if (root.empty() || root.size() >= MAX_PATH || suffix.size() >= MAX_PATH - root.size() ||
+        (id == FOLDERID_Programs && !LocalPath(root))) return {};
+    std::wstring path;
+    path.reserve(root.size() + suffix.size());
+    path.append(root).append(suffix);
+    // LocalAppData may be a drive root. Always require a local final path.
+    if (!LocalPath(path)) return {};
+    return path;
 }
 } // namespace taskbar
 
@@ -197,13 +257,10 @@ void RepairTaskbarShortcut(PCWSTR application) noexcept {
         wchar_t module[MAX_PATH]{};
         const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
         if (!length || length >= MAX_PATH) return;
-        const std::wstring programs = taskbar::Folder(FOLDERID_Programs);
-        // Reject redirected network paths before even probing file attributes.
-        if (!taskbar::LocalPath(programs)) return;
-        const std::wstring link = programs + L"\\ChatGPT.lnk";
+        const auto link = taskbar::InFolder(FOLDERID_Programs, L"\\ChatGPT.lnk");
+        if (link.empty()) return;
         taskbar::RepairLink(link, module, application, [] {
-            const auto local = taskbar::Folder(FOLDERID_LocalAppData);
-            return local.empty() ? local : local + L"\\ChatGPTProxyLauncher\\TaskbarShortcut.original.lnk";
+            return taskbar::InFolder(FOLDERID_LocalAppData, L"\\ChatGPTProxyLauncher\\TaskbarShortcut.original.lnk");
         });
     } catch (...) {
         // Icon maintenance must not prevent normal launching, even on allocation failure.

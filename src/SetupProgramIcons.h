@@ -8,6 +8,7 @@ struct ProgramIconSource { std::wstring target; LinkIcon shortcut; bool builtin 
 enum class ProgramDrive { Local, Missing, Unverified };
 ProgramDrive ClassifyProgramDrive(const std::wstring& path);
 // One PNG per resource or extension. Rows refer to the result by index.
+// Deduct both PNG text and row references from the caller's byte budget.
 automation::Json ProgramIcons(automation::Json& rows, const std::vector<ProgramIconSource>& sources,
-    size_t remainingBytes, const std::wstring& isolatedRoot);
+    size_t& remainingBytes, const std::wstring& isolatedRoot);
 }

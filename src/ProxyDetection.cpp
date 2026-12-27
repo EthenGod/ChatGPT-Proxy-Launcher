@@ -14,6 +14,9 @@
 #include <wrl/wrappers/corewrappers.h>
 #include "ProxyDetection.h"
 #include <algorithm>
+#include <emmintrin.h>
+#include <map>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -45,35 +48,46 @@ bool HasJsonMember(IJsonObject* object, PCWSTR key) {
     ComPtr<IJsonValue> value;
     return SUCCEEDED(object->GetNamedValue(HStringReference(key).Get(), &value));
 }
+struct InboundPorts {
+    std::vector<unsigned> explicitPorts, xrayMixed;
+    const std::vector<unsigned>& For(bool xray) const & {
+        return xray && explicitPorts.empty() ? xrayMixed : explicitPorts;
+    }
+    std::vector<unsigned> For(bool xray) && {
+        return std::move(xray && explicitPorts.empty() ? xrayMixed : explicitPorts);
+    }
+};
 // Windows' native JSON parser keeps outbound/server ports and nested fields separate.
-std::vector<unsigned> JsonPorts(const std::string& text, const std::wstring& protocol, bool xray) {
-    if (text.empty() || text.size() > 4 * 1024 * 1024) return {};
+InboundPorts JsonPorts(const std::string& text, const std::wstring& protocol) {
+    if (text.empty() || text.size() > 4 * 1024 * 1024 || text.find('\0') != text.npos) return {};
     RuntimeScope runtime;
     if (FAILED(runtime.result) && runtime.result != RPC_E_CHANGED_MODE) return {};
     const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
     if (!length) return {};
     std::wstring wide(static_cast<size_t>(length), L'\0');
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), wide.data(), length)) return {};
-    if (wide.front() == 0xFEFF) wide.erase(0, 1);
-    HString json;
-    if (FAILED(json.Set(wide.data(), static_cast<UINT32>(wide.size())))) return {};
+    // The input remains alive until the parser and its objects have been released.
+    const size_t skip = wide.front() == 0xFEFF ? 1 : 0;
+    if (skip == wide.size()) return {};
+    HStringReference json(wide.c_str() + skip, static_cast<UINT32>(wide.size() - skip));
     ComPtr<IJsonObjectStatics> factory;
     if (FAILED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Data_Json_JsonObject).Get(), IID_PPV_ARGS(&factory)))) return {};
     ComPtr<IJsonObject> root;
     if (FAILED(factory->Parse(json.Get(), &root))) return {};
     ComPtr<IJsonArray> inbounds;
     if (FAILED(root->GetNamedArray(HStringReference(L"inbounds").Get(), &inbounds))) return {};
-    std::vector<unsigned> ports, xrayMixed;
+    InboundPorts ports;
     for (UINT32 index = 0; index <= 256; ++index) {
         ComPtr<IJsonObject> inbound;
         const HRESULT result = inbounds->GetObjectAt(index, &inbound);
-        if (result == E_BOUNDS) return ports.empty() ? xrayMixed : ports;
+        if (result == E_BOUNDS) return ports;
         if (FAILED(result) || index == 256) return {};
         const bool singbox = HasJsonMember(inbound.Get(), L"type");
         const std::wstring kind = JsonString(inbound.Get(), singbox ? L"type" : L"protocol");
+        const bool mixed = !singbox && protocol == L"http" && kind == L"socks";
         const bool matches = singbox
             ? kind == L"mixed" || kind == (protocol == L"http" ? L"http" : L"socks")
-            : kind == (protocol == L"http" ? L"http" : L"socks") || (xray && protocol == L"http" && kind == L"socks");
+            : kind == (protocol == L"http" ? L"http" : L"socks") || mixed;
         if (!matches) continue;
         const std::wstring listen = JsonString(inbound.Get(), L"listen");
         if (HasJsonMember(inbound.Get(), L"listen") && listen != L"127.0.0.1" && listen != L"0.0.0.0" && listen != L"localhost") continue;
@@ -99,7 +113,7 @@ std::vector<unsigned> JsonPorts(const std::string& text, const std::wstring& pro
         if (FAILED(inbound->GetNamedNumber(HStringReference(singbox ? L"listen_port" : L"port").Get(), &port))) continue;
         if (port >= 1 && port <= 65535 && port == static_cast<unsigned>(port)) {
             // Older configs may provide separate HTTP and SOCKS ports. Prefer explicit HTTP.
-            auto& target = !singbox && xray && protocol == L"http" && kind == L"socks" ? xrayMixed : ports;
+            auto& target = mixed ? ports.xrayMixed : ports.explicitPorts;
             target.push_back(static_cast<unsigned>(port));
         }
     }
@@ -119,7 +133,28 @@ unsigned PortNumber(std::string_view text) {
     }
     return port <= 65535 ? port : 0;
 }
-// Deliberately accepts only simple top-level port scalars, never node/controller ports.
+// Skip only whole, indented lines. A top-level key must follow a newline
+// without indentation. Even indented "---" and "..." still need the parser.
+// Include the byte following each vector so matches across blocks are visible.
+size_t IndentedPrefix(std::string_view text) noexcept {
+    size_t offset = 0;
+    while (text.size() - offset >= 17) {
+        const auto* p = text.data() + offset;
+        const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const auto next = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 1));
+        const auto indent = _mm_or_si128(_mm_cmpeq_epi8(next, _mm_set1_epi8(' ')),
+            _mm_cmpeq_epi8(next, _mm_set1_epi8('\t')));
+        const auto line = _mm_andnot_si128(indent, _mm_cmpeq_epi8(v, _mm_set1_epi8('\n')));
+        const auto mark = _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('-')),
+            _mm_cmpeq_epi8(v, _mm_set1_epi8('.')));
+        if (_mm_movemask_epi8(_mm_or_si128(line, _mm_and_si128(mark, _mm_cmpeq_epi8(v, next))))) break;
+        offset += 16;
+    }
+    if (!offset) return 0;
+    const auto end = text.rfind('\n', offset - 1);
+    return end == text.npos ? 0 : end + 1;
+}
+// Accept only simple top-level port scalars, never node/controller ports.
 unsigned ConfigPort(std::string_view text, const std::wstring& protocol) {
     if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.remove_prefix(3);
     unsigned ports[3]{};
@@ -128,10 +163,23 @@ unsigned ConfigPort(std::string_view text, const std::wstring& protocol) {
         const auto end = text.find('\n');
         const auto line = text.substr(0, end);
         text.remove_prefix(end == text.npos ? text.size() : end + 1);
-        const auto trimmed = TrimView(line);
-        if (trimmed == "---" || trimmed == "...") return 0; // No multi-document YAML.
+        if (line.size() < 3) continue;
+        const auto head = line.front();
+        if (head != 'm' && head != 'p' && head != 's') {
+            if (head != ' ' && head != '\t' && head != '\r' && head != '-' && head != '.') continue;
+            auto visible = line;
+            while (!visible.empty() && (visible.front() == ' ' || visible.front() == '\t' || visible.front() == '\r'))
+                visible.remove_prefix(1);
+            const auto prefix = visible.substr(0, 3);
+            if ((prefix == "---" || prefix == "...") && TrimView(visible.substr(3)).empty()) return 0;
+            if (head != '\r') {
+                if (text.size() >= 256 && (text.front() == ' ' || text.front() == '\t'))
+                    text.remove_prefix(IndentedPrefix(text));
+                continue;
+            }
+        }
         const auto colon = line.find(':');
-        if (colon == std::string::npos || line.empty() || line[0] == ' ' || line[0] == '\t') continue;
+        if (colon == line.npos) continue;
         const auto key = TrimView(line.substr(0, colon));
         const int index = key == "mixed-port" ? 0 : key == "port" ? 1 : key == "socks-port" ? 2 : -1;
         if (index < 0) continue;
@@ -171,6 +219,8 @@ std::vector<Listener> Listeners() {
             AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
         if (result == NO_ERROR && !buffer.empty()) {
             const auto table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
+            const size_t capacity = (buffer.size() - offsetof(MIB_TCPTABLE_OWNER_PID, table)) / sizeof(MIB_TCPROW_OWNER_PID);
+            if (table->dwNumEntries > capacity) return {};
             std::vector<Listener> listeners;
             for (DWORD i = 0; i < table->dwNumEntries; ++i) {
                 const auto& row = table->table[i];
@@ -210,13 +260,24 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id) {
     native::TaskPtr<wchar_t> ownedPath(path);
     return path;
 }
+template<class Query>
+std::wstring ImagePath(Query query) {
+    wchar_t shortPath[MAX_PATH];
+    DWORD length = MAX_PATH;
+    if (query(shortPath, &length)) return length <= MAX_PATH ? std::wstring(shortPath, length) : std::wstring{};
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) return {};
+    std::wstring image(32768, L'\0');
+    length = static_cast<DWORD>(image.size());
+    if (!query(image.data(), &length) || length > image.size()) return {};
+    image.resize(length);
+    return image;
+}
 std::wstring ProcessImage(DWORD id) {
     Handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id)};
     if (!process.value) return {};
-    std::wstring image(32768, L'\0'); DWORD size = static_cast<DWORD>(image.size());
-    const BOOL found = QueryFullProcessImageNameW(process.value, 0, image.data(), &size);
-    if (!found) return {};
-    image.resize(size); return image;
+    return ImagePath([&](PWSTR buffer, DWORD* length) {
+        return QueryFullProcessImageNameW(process.value, 0, buffer, length);
+    });
 }
 std::wstring ParentDirectory(const std::wstring& path) {
     const auto separator = path.find_last_of(L"\\/");
@@ -255,6 +316,13 @@ struct Discovery {
         for (const auto& process : processList) if (!_wcsicmp(process.name.c_str(), name)) ids.push_back(process.id);
         return ids;
     }
+    std::vector<DWORD> ListeningProcesses(PCWSTR name, const std::vector<Listener>& listeners) const {
+        auto ids = Processes(name);
+        ids.erase(std::remove_if(ids.begin(), ids.end(), [&](DWORD id) {
+            return std::none_of(listeners.begin(), listeners.end(), [id](const Listener& item) { return item.process == id; });
+        }), ids.end());
+        return ids;
+    }
     virtual std::wstring Image(DWORD id) const {
         for (const auto& entry : images) if (entry.first == id) return entry.second;
         return images.emplace_back(id, ReadImage(id)).second;
@@ -271,14 +339,16 @@ void AddYaml(std::vector<Candidate>& candidates, const std::wstring& path, PCWST
 void DiscoverCfw(std::vector<Candidate>& candidates, const std::wstring& protocol, const std::vector<Listener>& listeners, const Discovery& io) {
     std::vector<DWORD> ids;
     for (const auto* name : {L"clash-win64.exe", L"clash-win64-n.exe", L"clash-win32.exe"}) {
-        const auto found = io.Processes(name); ids.insert(ids.end(), found.begin(), found.end());
+        const auto found = io.ListeningProcesses(name, listeners); ids.insert(ids.end(), found.begin(), found.end());
     }
     if (ids.empty()) return;
     const auto profile = io.Folder(FOLDERID_Profile);
     if (!profile.empty()) AddYaml(candidates, profile + L"\\.config\\clash\\config.yaml", L"CFW", protocol, listeners, ids, io);
-    // Portable CFW keeps its config in data beside the running GUI executable.
+    // Several GUI processes can share the same portable configuration.
+    std::set<std::wstring> directories;
     for (DWORD gui : io.Processes(L"Clash for Windows.exe")) {
         const auto directory = ParentDirectory(io.Image(gui));
+        if (directory.empty() || !directories.insert(directory).second) continue;
         std::vector<DWORD> owned;
         for (DWORD id : ids) if (UnderDirectory(io.Image(id), directory)) owned.push_back(id);
         if (!owned.empty()) AddYaml(candidates, directory + L"\\data\\config.yaml", L"CFW", protocol, listeners, owned, io);
@@ -286,24 +356,49 @@ void DiscoverCfw(std::vector<Candidate>& candidates, const std::wstring& protoco
 }
 void DiscoverV2rayN(std::vector<Candidate>& candidates, const std::wstring& protocol, const std::vector<Listener>& listeners, const Discovery& io) {
     const auto local = io.Folder(FOLDERID_LocalAppData);
+    const auto userRoot = local.empty() ? std::wstring{} : local + L"\\v2rayN";
     const bool runningGui = !io.Processes(L"v2rayN.exe").empty();
+    // Group only within one click. Xray has a different HTTP fallback. Keep
+    // its PIDs separate even when two cores read the same file.
+    struct Owners { std::vector<DWORD> standard, xray; };
+    std::map<std::wstring, Owners> owners;
     for (const auto* name : {L"xray.exe", L"v2ray.exe", L"sing-box.exe"}) {
-        for (DWORD id : io.Processes(name)) {
+        const bool xray = !_wcsicmp(name, L"xray.exe");
+        auto add = [&](const std::wstring& path, DWORD pid) {
+            auto& group = owners[path];
+            (xray ? group.xray : group.standard).push_back(pid);
+        };
+        for (DWORD id : io.ListeningProcesses(name, listeners)) {
             const auto root = V2rayDirectory(io.Image(id));
-            // Do not label unrelated standalone cores as v2rayN or scan arbitrary directories.
-            const bool localCore = !local.empty() && !_wcsicmp(root.c_str(), (local + L"\\v2rayN").c_str()) && runningGui;
-            if (root.empty() || (!io.File(root + L"\\v2rayN.exe") && !localCore)) continue;
-            std::vector<std::wstring> roots = {root};
-            if (!local.empty() && _wcsicmp(root.c_str(), (local + L"\\v2rayN").c_str())) roots.push_back(local + L"\\v2rayN");
-            const std::vector<DWORD> owner = {id};
-            for (const auto& directory : roots) {
-                const auto modern = directory + L"\\binConfigs\\config.json";
-                const auto path = io.File(modern) ? modern : directory + L"\\config.json";
-                for (unsigned port : JsonPorts(io.Read(path), protocol, !_wcsicmp(name, L"xray.exe")))
-                    if (Listening(port, listeners, &owner)) candidates.push_back({port, L"v2rayN"});
-            }
+            if (root.empty()) continue;
+            const bool isLocal = !userRoot.empty() && !_wcsicmp(root.c_str(), userRoot.c_str());
+            if (!(isLocal && runningGui) && !io.File(root + L"\\v2rayN.exe")) continue;
+            add(root, id);
+            if (!isLocal && !userRoot.empty()) add(userRoot, id);
         }
     }
+    for (const auto& [directory, group] : owners) {
+        const auto modern = directory + L"\\binConfigs\\config.json";
+        const auto path = io.File(modern) ? modern : directory + L"\\config.json";
+        const auto ports = JsonPorts(io.Read(path), protocol);
+        for (bool xray : {false, true}) {
+            const auto& ids = xray ? group.xray : group.standard;
+            if (ids.empty()) continue;
+            for (unsigned port : ports.For(xray))
+                if (Listening(port, listeners, &ids)) candidates.push_back({port, L"v2rayN"});
+        }
+    }
+}
+void DiscoverRoaming(std::vector<Candidate>& candidates, const std::wstring& protocol, const std::vector<Listener>& listeners, const Discovery& io) {
+    const auto root = io.Folder(FOLDERID_RoamingAppData);
+    if (root.empty()) return;
+    const auto verge = io.ListeningProcesses(L"verge-mihomo.exe", listeners);
+    if (!verge.empty())
+        AddYaml(candidates, root + L"\\io.github.clash-verge-rev.clash-verge-rev\\clash-verge.yaml",
+            L"Clash Verge Rev", protocol, listeners, verge, io);
+    const auto fl = io.ListeningProcesses(L"FlClashCore.exe", listeners);
+    if (!fl.empty()) for (const auto* path : {L"\\com.follow\\clash\\config.yaml", L"\\com.follow\\flclash\\config.yaml"})
+        AddYaml(candidates, root + path, L"FlClash", protocol, listeners, fl, io);
 }
 unsigned SystemHttpPort(const std::wstring& server) {
     // A Windows "https=" entry selects target URLs; it does not imply TLS to the proxy.
@@ -350,22 +445,7 @@ ProxyDetection DetectProxyPort(const std::wstring& protocol, const std::wstring&
     const Discovery io;
     DiscoverCfw(candidates, protocol, listeners, io);
     DiscoverV2rayN(candidates, protocol, listeners, io);
-    PWSTR roaming = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, nullptr, &roaming))) {
-        native::TaskPtr<wchar_t> ownedRoaming(roaming);
-        const std::wstring root(roaming);
-        const struct { PCWSTR path; PCWSTR process; PCWSTR name; } sources[] = {
-            {L"\\io.github.clash-verge-rev.clash-verge-rev\\clash-verge.yaml", L"verge-mihomo.exe", L"Clash Verge Rev"},
-            {L"\\com.follow\\clash\\config.yaml", L"FlClashCore.exe", L"FlClash"},
-            {L"\\com.follow\\flclash\\config.yaml", L"FlClashCore.exe", L"FlClash"}
-        };
-        for (const auto& source : sources) {
-            const auto ids = io.Processes(source.process);
-            if (ids.empty()) continue;
-            const unsigned port = ConfigPort(ReadConfig(root + source.path), protocol);
-            if (Listening(port, listeners, &ids)) candidates.push_back({port, source.name});
-        }
-    }
+    DiscoverRoaming(candidates, protocol, listeners, io);
     if (protocol == L"http") {
         constexpr PCWSTR key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
         DWORD enabled = 0, size = sizeof(enabled);

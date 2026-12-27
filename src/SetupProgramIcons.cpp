@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "SetupProgramIcons.h"
+#include "SetupTypeIcons.h"
 #include "AutomationIO.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -70,10 +71,9 @@ std::wstring EncodeIcon(IWICImagingFactory* factory, HICON icon) {
     return encoded;
 }
 
-std::wstring LocalResource(const std::wstring& input, const std::wstring& item, const std::wstring& isolatedRoot) {
-    if (input.empty()) return {};
-    std::wstring path = input;
+std::wstring LocalResource(std::wstring path, const std::wstring& item, const std::wstring& isolatedRoot) {
     if (path.find(L'%') != path.npos) {
+        const auto input = std::move(path);
         const DWORD n = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
         if (!n || n > 32768) return {};
         path.resize(n);
@@ -84,26 +84,30 @@ std::wstring LocalResource(const std::wstring& input, const std::wstring& item, 
     try {
         path = automation::FullPath(path);
         if (ClassifyProgramDrive(path) != ProgramDrive::Local) return {};
-        if (isolatedRoot.empty()) automation::CheckPlainPath(path);
-        else automation::CheckPathUnderRoot(path, isolatedRoot);
+        const auto attrs = isolatedRoot.empty() ? automation::CheckPlainPath(path) : automation::CheckPathUnderRoot(path, isolatedRoot);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE))) return {};
     } catch (const automation::Invalid&) { return {}; }
       catch (const automation::IoError&) { return {}; }
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE))) return {};
     return path;
 }
 
 struct IconTable {
-    IWICImagingFactory* factory;
-    size_t budget;
+    size_t& budget;
+    ComPtr<IWICImagingFactory> factory;
+    bool initialized = false;
     Json images = Json::Array();
     // An extension alone is a type icon key. Resource keys always contain a full path.
     std::map<std::pair<std::wstring, int>, int> indices{};
 
-    int Lookup(const std::wstring& key, int index, bool type) {
-        if (key.empty()) return -1;
-        auto [slot, inserted] = indices.try_emplace({key, index}, -1);
-        if (!inserted) return slot->second;
+    explicit IconTable(size_t& remaining) : budget(remaining) {}
+
+    std::wstring Load(const std::wstring& key, int index, bool type) {
+        if (!initialized) {
+            initialized = true;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(&factory)))) return {};
+        }
+        if (!factory) return {};
         HICON handle = nullptr;
         if (type) {
             SHFILEINFOW info{};
@@ -115,8 +119,28 @@ struct IconTable {
             SHDefExtractIconW(key.c_str(), index, 0, &handle, nullptr, IconSize);
         }
         OwnedIcon icon(handle);
-        if (!icon) return -1;
-        auto png = EncodeIcon(factory, icon.get());
+        return icon ? EncodeIcon(factory.Get(), icon.get()) : std::wstring{};
+    }
+
+    int Resource(const std::wstring& input, int index, const std::wstring& item, const std::wstring& isolatedRoot) {
+        if (input.empty()) return -1;
+        auto key = std::make_pair(input, index);
+        // Reuse only an exact absolute resource already resolved by this table.
+        // Reuse the image index, never permission to access the path again.
+        if (input.size() >= 3 && input[1] == L':' && input[2] == L'\\' && input.find(L'%') == input.npos) {
+            const auto found = indices.find(key);
+            if (found != indices.end()) return found->second;
+        }
+        return Lookup(LocalResource(std::move(key.first), item, isolatedRoot), index, false);
+    }
+
+    int Lookup(const std::wstring& key, int index, bool type) {
+        if (key.empty()) return -1;
+        auto [slot, inserted] = indices.try_emplace({key, index}, -1);
+        if (!inserted) return slot->second;
+        static TypeIconCache cache;
+        auto png = type ? cache.Get(key, GetSystemMetrics(SM_CXICON), GetTickCount64(),
+            [&] { return Load(key, index, true); }) : Load(key, index, false);
         if (png.empty() || png.size() + 3 > budget) return -1;
         budget -= png.size() + 3; // quotes and comma
         slot->second = static_cast<int>(images.array.size());
@@ -127,11 +151,9 @@ struct IconTable {
 }
 
 automation::Json ProgramIcons(Json& rows, const std::vector<ProgramIconSource>& sources,
-    size_t remainingBytes, const std::wstring& isolatedRoot) {
-    ComPtr<IWICImagingFactory> factory;
-    if (rows.array.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&factory)))) return Json::Array();
-    IconTable table{factory.Get(), remainingBytes};
+    size_t& remainingBytes, const std::wstring& isolatedRoot) {
+    if (sources.size() != rows.array.size()) throw automation::Invalid("icon-source-count");
+    IconTable table(remainingBytes);
     // Names and statuses have first claim on the bridge budget. Optional artwork never evicts a row.
     constexpr size_t indexBytes = 16; // ,"icon": plus the bounded row index
     for (size_t i = 0; i < rows.array.size() && table.budget >= indexBytes; ++i) {
@@ -141,11 +163,10 @@ automation::Json ProgramIcons(Json& rows, const std::vector<ProgramIconSource>& 
         if (source.builtin && row.Has(L"display")) continue;
         const auto& target = source.target.empty() ? item : source.target;
         table.budget -= indexBytes;
-        const auto custom = LocalResource(source.shortcut.path, item, isolatedRoot);
-        int index = table.Lookup(custom, source.shortcut.index, false);
+        int index = table.Resource(source.shortcut.path, source.shortcut.index, item, isolatedRoot);
         PCWSTR extension = PathFindExtensionW(target.c_str());
         if (index < 0 && !_wcsicmp(extension, L".exe")) {
-            index = table.Lookup(LocalResource(target, item, isolatedRoot), 0, false);
+            index = table.Resource(target, 0, item, isolatedRoot);
         }
         if (index < 0) {
             std::wstring type = extension;

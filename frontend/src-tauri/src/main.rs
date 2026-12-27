@@ -10,6 +10,9 @@ mod harness;
 mod jobs;
 mod mcp_proxy;
 mod model;
+#[cfg(test)]
+#[path = "../../../tests/rust/verification_settings.rs"]
+mod verification_settings_tests;
 
 use model::{
     Action, BridgeError, Detection, Options, PreferenceResult, ProgramList, SaveResult, Selection,
@@ -202,17 +205,30 @@ async fn verification_settings(
     if cfg!(feature = "test-harness") {
         return action(&state, Action::Verification, request, 0).await;
     }
+    run_verification(&state, request, |request, paths| {
+        bridge::action(Action::Verification, request, paths, 0).1
+    })
+    .await
+}
+
+async fn run_verification(
+    state: &NativeState,
+    request: serde_json::Value,
+    execute: impl FnOnce(&serde_json::Value, Option<&[u8]>) -> Result<serde_json::Value, BridgeError>
+        + Send
+        + 'static,
+) -> Result<serde_json::Value, BridgeError> {
+    // Local changes must finish even if the renderer exits. Only the network
+    // probe runs independently so a save or clear can invalidate prior checks.
+    if request["action"] != "test" {
+        return state.run(move |paths| execute(&request, paths)).await;
+    }
     static TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
     tokio::task::spawn_blocking(move || {
-        let _test = if request["action"] == "test" {
-            Some(
-                TEST.try_lock()
-                    .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?,
-            )
-        } else {
-            None
-        };
-        bridge::action(Action::Verification, &request, None, 0).1
+        let _test = TEST
+            .try_lock()
+            .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?;
+        execute(&request, None)
     })
     .await
     .map_err(|_| BridgeError::native(ERROR_ACCESS_DENIED))?
@@ -368,6 +384,22 @@ fn watch_renderer(view: tauri::webview::PlatformWebview, jobs: NativeState) -> R
             .and_then(|web| web.add_ProcessFailed(&handler, &mut token))
     }
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn set_setup_appearance(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("unexpected-window".into());
+    }
+    let (theme, gray) = if dark {
+        (tauri::Theme::Dark, 0x11)
+    } else {
+        (tauri::Theme::Light, 0xfc)
+    };
+    // Both backgrounds can show during a resize. Update them even if setting the title bar fails.
+    let title = window.set_theme(Some(theme));
+    let background = window.set_background_color(Some(tauri::window::Color(gray, gray, gray, 255)));
+    title.and(background).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -555,6 +587,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_setup_state,
             setup_window_ready,
+            set_setup_appearance,
             close_setup_window,
             validate_setup,
             detect_setup_port,

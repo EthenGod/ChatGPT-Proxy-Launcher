@@ -83,6 +83,16 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
     const auto find = [&](std::wstring_view key) {
         return std::find_if(earlier.begin(), end, [&](const Field& prior) { return prior.key == key; });
     };
+    // The default validates the entire definition first. Recheck each later
+    // selection against those same immutable choices without validating labels again.
+    const auto validateAdditional = [](const Json& field, const Json& value) {
+        if (field.At(L"type").String() != L"select") return Validate(field, value);
+        const auto& selected = value.String();
+        const auto& choices = field.At(L"choices").array;
+        Require(std::any_of(choices.begin(), choices.end(), [&](const Json& choice) {
+            return choice.At(L"value").String() == selected;
+        }));
+    };
     const Json* supplied = changed ? &overrides.At(L"settings") : nullptr;
     size_t consumed = 0;
     for (const auto& f : fields) {
@@ -98,7 +108,7 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
         Validate(f,fallback);
         const bool provided = supplied && supplied->Has(key.c_str());
         const auto& value = provided ? supplied->At(key.c_str()) : fallback;
-        if (provided) { Validate(f,value); ++consumed; }
+        if (provided) { validateAdditional(f,value); ++consumed; }
         bool hidden = false;
         if (f.Has(L"when")) {
             const auto& when = f.At(L"when");
@@ -109,7 +119,7 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
             const auto& type = prior->definition->At(L"type").String();
             Require(type == L"switch" || type == L"select");
             const auto& expected = when.At(L"equals");
-            Validate(*prior->definition, expected);
+            validateAdditional(*prior->definition, expected);
             const auto& actual = entry.config.At(parent.c_str());
             hidden = prior->hidden || (type == L"switch" ? actual.Bool() != expected.Bool() : actual.String() != expected.String());
         }
@@ -119,8 +129,10 @@ inline void Resolve(Entry& entry, const Json& manifest, const Json& overrides) {
             Require(entry.kind == companions::Kind::Exe && !slots.test(slot) &&
                 slot < entry.arguments.size() && Argument(fallback) == entry.arguments[slot]);
             slots.set(slot);
-            auto argument = Argument(value);
-            if (!hidden) entry.arguments[slot] = std::move(argument);
+            if (provided) {
+                auto argument = Argument(value);
+                if (!hidden) entry.arguments[slot] = std::move(argument);
+            }
         } else {
             Require(!entry.config.Has(key.c_str()));
             entry.config[key.c_str()] = hidden ? fallback : value;

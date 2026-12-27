@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include <optional>
 #include <vector>
 #include "LaunchFallback.h"
 
@@ -61,6 +62,8 @@ std::wstring Join(const std::wstring& directory, const std::wstring& file);
 
 // Paths and companion shortcuts (SetupCore.cpp).
 Result GetPaths(Paths& paths);
+// Use the same deployment root and writer lock without resolving shortcut destinations.
+Result GetRepairPaths(Paths& paths);
 Result EnsureCompanionFolder(const Paths& paths, std::wstring& folder);
 std::wstring CompanionShortcutPath(const std::wstring& folder, const std::wstring& program);
 Result AddCompanionProgram(const Paths& paths, const std::wstring& program);
@@ -71,10 +74,18 @@ std::wstring QuoteArgument(const std::wstring& value);
 Result BuildArguments(const Options& options, std::wstring& arguments);
 Result ParseArguments(const std::wstring& arguments, Options& options);
 
-// Deployment owns file validation, commit and rollback (SetupCore.cpp).
-Result ReplaceCodexConfig(const std::wstring& path, std::vector<BYTE> expected,
-    const std::vector<BYTE>& replacement, const std::wstring& backupId, const std::vector<BYTE>* rebased,
+// All three byte ranges remain immutable and owned by the caller throughout
+// this synchronous transaction, including validation, commit and rollback.
+Result ReplaceCodexConfig(const std::wstring& path, std::string_view expected,
+    std::string_view replacement, const std::wstring& backupId, std::optional<std::string_view> rebased,
     bool updateReceipt = false);
+// Only reuse storage within one scan. Never retain a Shell object, result or pointer into the buffer.
+class LinkReader {
+    static constexpr int Capacity = 32768;
+    std::vector<wchar_t> text;
+public:
+    Result Read(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
+};
 Result ReadLink(const std::wstring& path, Link& link, bool expandedTarget = false, LinkIcon* icon = nullptr);
 Result Load(const Paths& paths, Loaded& loaded);
 Result Apply(const Paths& paths, const Options& options, Payload payload,
