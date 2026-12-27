@@ -86,12 +86,7 @@ struct Dispatch {
     BatchEnvironment batch;
     std::vector<wchar_t> common;
     std::wstring parent, tail;
-    struct Item { bool lookedUp = false; std::wstring path; } items[static_cast<size_t>(Kind::Count)];
-    const std::wstring& Get(Kind kind) {
-        auto& item = items[static_cast<size_t>(kind)];
-        if (!item.lookedUp) { item.path = FindHost(kind); item.lookedUp = true; }
-        return item.path;
-    }
+    HostCache hosts;
 };
 std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR cwd, int show, Start start,
     Dispatch& state, ULONGLONG deadline) {
@@ -105,7 +100,7 @@ std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR c
     auto& common = state.common;
     if (kind != Kind::Batch && common.empty()) common = native::Environment({{Guard, L"1"}});
     if (kind == Kind::Exe) return launch(target, args, common.data());
-    const auto& host = state.Get(kind);
+    const auto& host = state.hosts.Get(kind);
     if (host.empty()) return ERROR_MOD_NOT_FOUND;
     if (!cwd) {
         auto& parent = state.parent;
@@ -117,12 +112,15 @@ std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR c
         // Keep the command fixed. Never append a shortcut's argument tail to cmd /c.
         return launch(host.c_str(), BatchCommand, state.batch.For(target).data());
     }
-    PCWSTR prefix = kind == Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
+    const std::wstring_view prefix = kind == Kind::PowerShell ? L"-NoLogo -NoProfile -File " :
         kind == Kind::Jar ? L"-jar " : kind == Kind::Wsh ? L"//Nologo " : L"";
+    const std::wstring_view script(target), arguments(args);
     auto& tail = state.tail;
+    const auto required = prefix.size() + script.size() + 2 + (arguments.empty() ? 0 : arguments.size() + 1);
+    if (tail.capacity() < required) tail.reserve(required);
     tail = prefix;
-    tail += L'"'; tail += target; tail += L'"';
-    if (*args) { tail += L' '; tail += args; }
+    tail += L'"'; tail += script; tail += L'"';
+    if (!arguments.empty()) { tail += L' '; tail += arguments; }
     return launch(host.c_str(), tail.c_str(), common.data());
 }
 }

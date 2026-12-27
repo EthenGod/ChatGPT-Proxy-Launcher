@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include <array>
 #include <cwchar>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -64,17 +66,21 @@ inline std::wstring FindHost(Kind kind) {
         std::wstring paths(n, L'\0');
         DWORD got = GetEnvironmentVariableW(L"PATH", &paths[0], n);
         if (!got || got >= n) return {};
-        paths.resize(got);
-        for (size_t i = 0; i < paths.size();) {
-            const auto end = paths.find(L';', i);
-            auto part = paths.substr(i, end == paths.npos ? paths.npos : end - i);
+        // Borrow the PATH entries, but terminate each candidate before LocalPath.
+        std::wstring_view remaining(paths.data(), got);
+        std::wstring host;
+        while (!remaining.empty()) {
+            const auto end = remaining.find(L';');
+            auto part = remaining.substr(0, end);
             if (part.size() > 1 && part.front() == L'"' && part.back() == L'"') part = part.substr(1, part.size() - 2);
-            if (LocalPath(part.c_str())) {
-                const auto host = part + L"\\" + name;
+            host.assign(part);
+            if (LocalPath(host.c_str())) {
+                host.push_back(L'\\');
+                host += name;
                 if (HostFile(host)) return host;
             }
-            if (end == paths.npos) break;
-            i = end + 1;
+            if (end == remaining.npos) break;
+            remaining.remove_prefix(end + 1);
         }
         return {};
     }
@@ -83,9 +89,23 @@ inline std::wstring FindHost(Kind kind) {
     wchar_t system[MAX_PATH];
     const UINT n = suffix ? GetSystemDirectoryW(system, MAX_PATH) : 0;
     if (!n || n >= MAX_PATH) return {};
-    auto host = std::wstring(system) + suffix;
-    return HostFile(host) ? host : std::wstring{};
+    std::wstring host;
+    host.reserve(n + wcslen(suffix));
+    host.assign(system, n);
+    host += suffix;
+    if (HostFile(host)) return host;
+    return {};
 }
+// One bounded cache per dispatch. An empty path is a cached lookup failure.
+class HostCache {
+    std::array<std::optional<std::wstring>, static_cast<size_t>(Kind::Count)> hosts;
+public:
+    const std::wstring& Get(Kind kind) {
+        auto& slot = hosts.at(static_cast<size_t>(kind));
+        if (!slot) slot.emplace(FindHost(kind));
+        return *slot;
+    }
+};
 // RunFolder never retains the callbacks or the environment after Start returns.
 using Start = DWORD (*)(PCWSTR exe, PCWSTR args, PCWSTR workingDirectory, int show, PWSTR environment);
 struct Observer {

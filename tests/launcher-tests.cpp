@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <appmodel.h>
 #include <stdio.h>
+#include <map>
 #include <string>
 #include <vector>
 #include "../src/TaskbarShortcut.h"
@@ -513,7 +514,74 @@ static int CheckArgumentViews() {
     return 0;
 }
 
+static int CheckEnvironmentOrder() {
+    const auto compare = [](std::wstring_view a, std::wstring_view b) {
+        return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE);
+    };
+    for (size_t index : {0u, 1u, 7u, 8u, 9u, 15u, 16u, 17u, 63u}) {
+        const auto prefix = std::wstring(index, L'A');
+        for (wchar_t x : std::wstring_view(L"!09:AZ[az_{Éé中文")) {
+            for (wchar_t y : std::wstring_view(L"09:AZ[az_{Éé中文")) {
+                const auto a = prefix + x + L".X", b = prefix + y + L".x";
+                REQUIRE(native::EnvironmentKeyOrder(a, b) == compare(a, b));
+                REQUIRE(native::EnvironmentKeyOrder(a, prefix) == compare(a, prefix));
+            }
+        }
+    }
+    const auto saved = fixtureEnvironment;
+    for (unsigned count : {94u, 95u, 96u, 97u, 192u, 409u}) {
+        for (bool disordered : {false, true}) {
+            fixtureEnvironment.clear();
+            const auto less = [compare](const auto& x, const auto& y) { return compare(x, y) == CSTR_LESS_THAN; };
+            std::map<std::wstring, std::wstring, decltype(less)> reference(less);
+            const auto add = [&](const std::wstring& key, const std::wstring& value) {
+                fixtureEnvironment.append(key).push_back(L'=');
+                fixtureEnvironment.append(value).push_back(0);
+                reference[std::wstring(NodeProxyName(key))] = value;
+            };
+            add(L"=C:", L"C:\\test");
+            add(L"hTTps_proxy", L"ignored");
+            for (unsigned i = 0; i < count; ++i) {
+                auto key = L"KEY_" + std::to_wstring(1000 + i);
+                add(key, i % 9 ? L"short=值" : L"");
+                if (i == 94 || i % 41 == 0) { key[0] = L'k'; add(key, L"last"); }
+                if (i % 29 == 5) fixtureEnvironment.append(L"malformed").push_back(0);
+            }
+            add(L"nOde_usE_env_proxy", L"0");
+            add(L"no_proxy", L"first");
+            add(L"NO_PROXY", L"last");
+            if (disordered) { add(L"key_1004", L"late"); add(L"a", L"first"); }
+            fixtureEnvironment.push_back(0);
+            reference[L"HTTPS_PROXY"] = L"http://fixture.invalid:80";
+            reference[L"KEY_1029"] = L"overridden";
+            reference[L"KEY_1030_extra"] = L"new";
+            reference[L"KEY_1093"] = L"boundary";
+            reference[L"NODE_USE_ENV_PROXY"] = L"1";
+            std::wstring expected;
+            for (const auto& [key, value] : reference) {
+                expected.append(key).push_back(L'=');
+                expected.append(value).push_back(0);
+            }
+            expected.push_back(0);
+            auto build = [] {
+                return native::Environment({{L"HTTPS_PROXY", L"http://fixture.invalid:80"}, {L"KEY_1029", L"overridden"},
+                    {L"KEY_1030_extra", L"new"}, {L"KEY_1093", L"boundary"}, {L"NODE_USE_ENV_PROXY", L"1"}, {L"skip", L"", false}}, NodeProxyName);
+            };
+            const auto block = build();
+            REQUIRE(std::equal(block.begin(), block.end(), expected.begin(), expected.end()));
+            for (const auto fail : {0, 1}) {
+                const auto frees = environmentFrees;
+                try { memory_fault::Scope reject(fail); (void)build(); } catch (const std::bad_alloc&) {}
+                REQUIRE(environmentFrees == frees + 1);
+            }
+        }
+    }
+    fixtureEnvironment = saved;
+    return 0;
+}
+
 static int CheckCloudDispatch(const std::wstring& outputDir) {
+    REQUIRE(!CheckEnvironmentOrder());
     REQUIRE(!CheckArgumentViews());
     const std::wstring args = L"\"--proxy-server=https://[::1]:9443\"\t --text=\"中文 空格\" \"\" -- --no-proxy-server";
     const std::wstring disabled = L"\"--launcher-no-cloud-proxy\"   " + args;

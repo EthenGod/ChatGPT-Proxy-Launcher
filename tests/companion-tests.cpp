@@ -120,6 +120,15 @@ static int MoreFormats(const std::wstring& root, PCWSTR self, bool liveWsh) {
     REQUIRE(!Exists(setup::Join(folder, L"plugin.test.lnk")));
     for (PCWSTR name : {L"python.exe", L"pythonw.exe", L"node.exe", L"java.exe"})
         REQUIRE(Touch(setup::Join(bin, name).c_str()));
+    const auto first = setup::Join(root, L"优先 目录");
+    const auto firstNode = setup::Join(first, L"node.exe");
+    REQUIRE(CreateDirectoryW(first.c_str(), nullptr) && Touch(firstNode.c_str()));
+    const auto search = L";.;relative;\"\";\"" + first + L"\";;" + bin + L";";
+    REQUIRE(SetEnvironmentVariableW(L"PATH", search.c_str()));
+    REQUIRE(companions::FindHost(companions::Kind::Node) == firstNode);
+    REQUIRE(companions::FindHost(companions::Kind::Python) == setup::Join(bin, L"python.exe"));
+    REQUIRE(SetEnvironmentVariableW(L"PATH", (L"\"" + first + L";" + bin + L"\"").c_str()));
+    REQUIRE(companions::FindHost(companions::Kind::Node).empty());
     REQUIRE(SetEnvironmentVariableW(L"PATH", (L".;\"" + bin + L"\"").c_str()));
     struct Case { PCWSTR file; PCWSTR host; PCWSTR prefix; };
     const Case cases[] = {
@@ -136,11 +145,13 @@ static int MoreFormats(const std::wstring& root, PCWSTR self, bool liveWsh) {
     const auto custom = setup::Join(root, L"custom.lnk");
     REQUIRE(MakeShortcut(custom, python, L"\"中文 参数\" \"\"", bin));
     REQUIRE(setup::AddCompanionProgram(paths, custom));
+    const auto longArgs = std::wstring(8192, L'x') + L" \"中文 参数\" \"\"";
+    REQUIRE(MakeShortcut(setup::Join(folder, L"long.lnk"), python, longArgs.c_str(), L""));
     const auto stale = setup::Join(root, L"moved.py");
     REQUIRE(Touch(stale.c_str()) && setup::AddCompanionProgram(paths, stale));
     REQUIRE(MoveFileW(stale.c_str(), setup::Join(root, L"renamed.py").c_str()));
     companions::RunFolder(folder, self, Record);
-    REQUIRE(invocations.size() == 6);
+    REQUIRE(invocations.size() == 7);
     auto found = [&](const std::wstring& host, const std::wstring& args, const std::wstring& cwd) {
         for (const auto& call : invocations) if (call.host == host && call.args == args && call.cwd == cwd) return true;
         return false;
@@ -148,6 +159,7 @@ static int MoreFormats(const std::wstring& root, PCWSTR self, bool liveWsh) {
     for (const auto& c : cases) REQUIRE(found(setup::Join(bin, c.host),
         std::wstring(c.prefix) + L"\"" + setup::Join(root, c.file) + L"\"", root));
     REQUIRE(found(setup::Join(bin,L"python.exe"), L"\"" + python + L"\" \"中文 参数\" \"\"", bin));
+    REQUIRE(found(setup::Join(bin,L"python.exe"), L"\"" + python + L"\" " + longArgs, root));
     REQUIRE(SetEnvironmentVariableW(L"PATH", L".;relative")); // Runtime removed after deployment.
     invocations.clear();
     REQUIRE(Touch(setup::Join(folder, L"survives.exe").c_str()));
