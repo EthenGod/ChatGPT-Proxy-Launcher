@@ -31,12 +31,12 @@ export function SwitchControl({ id, label, labelledBy, describedBy, controls, ch
 }) {
   // Settings are controlled by the snapshot. There is no HTML form to submit,
   // so the button can handle focus and Space/Enter without a hidden input per row.
-  return <BaseButton type="button" id={id} role="switch" className="switch"
+  return <button type="button" id={id} role="switch" className="switch" data-disabled={disabled ? '' : undefined}
     aria-label={label} aria-labelledby={labelledBy} aria-describedby={describedBy} aria-controls={controls}
     aria-checked={checked} aria-disabled={disabled || undefined} data-checked={checked ? '' : undefined}
     disabled={disabled} onClick={() => onChange(!checked)}>
     <span className="switch-thumb" />
-  </BaseButton>
+  </button>
 }
 export function Toggle({ label, checked, disabled, onChange, help, badge, className = '' }: {
   label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; help?: ReactNode; badge?: string; className?: string

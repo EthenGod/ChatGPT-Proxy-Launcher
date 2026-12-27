@@ -78,17 +78,21 @@ async page => {
       }
       if (document.querySelectorAll('.program-row').length !== programs) throw Error('Program count changed during input');
       const refresh = document.querySelector('.program-refresh');
-      const refreshes = [];
-      for (let round = 0; round < 5; round++) {
+      // Back-to-back refreshes may reverse an animation before it finishes.
+      // Measure settled refreshes separately. Keep the pause outside the timed interval.
+      const refreshes = [], pacedRefreshes = [];
+      for (let round = 0; round < 10; round++) {
+        const paced = round >= 5;
+        if (paced) await new Promise(resolve => setTimeout(resolve, 200));
         await until(() => refresh.getAttribute('aria-busy') !== 'true' && !refresh.disabled);
         const start = performance.now();
         refresh.click();
         await until(() => refresh.getAttribute('aria-busy') === 'true');
         const end = await until(() => refresh.getAttribute('aria-busy') === 'false');
         if (document.querySelectorAll('.program-row').length !== programs) throw Error('Unexpected list change');
-        refreshes.push(end - start);
+        (paced ? pacedRefreshes : refreshes).push(end - start);
       }
-      return { programs, toggles, typing, edits, refreshes };
+      return { programs, toggles, typing, edits, refreshes, pacedRefreshes };
     });
     return { pageReadyMs, ...interactions };
   } finally {

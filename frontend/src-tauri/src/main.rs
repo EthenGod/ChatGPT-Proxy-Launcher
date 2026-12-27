@@ -371,6 +371,22 @@ fn watch_renderer(view: tauri::webview::PlatformWebview, jobs: NativeState) -> R
 }
 
 #[tauri::command]
+async fn set_setup_appearance(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("unexpected-window".into());
+    }
+    let (theme, gray) = if dark {
+        (tauri::Theme::Dark, 0x11)
+    } else {
+        (tauri::Theme::Light, 0xfc)
+    };
+    // Both backgrounds can show during a resize. Update them even if setting the title bar fails.
+    let title = window.set_theme(Some(theme));
+    let background = window.set_background_color(Some(tauri::window::Color(gray, gray, gray, 255)));
+    title.and(background).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn setup_window_ready(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, NativeState>,
@@ -555,6 +571,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_setup_state,
             setup_window_ready,
+            set_setup_appearance,
             close_setup_window,
             validate_setup,
             detect_setup_port,

@@ -138,7 +138,11 @@ async page => {
     await page.locator('.setting-label [data-motion-text]').first().click();
     if (await startup.getAttribute('aria-checked') !== checked) throw Error('Option text toggled the switch');
     await startup.click(); await page.keyboard.press('Space');
-    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch keyboard behavior changed');
+    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch Space behavior changed');
+    await page.keyboard.press('Enter');
+    if (await startup.getAttribute('aria-checked') === checked) throw Error('Switch Enter key failed');
+    await page.keyboard.press('Enter');
+    if (await startup.getAttribute('aria-checked') !== checked) throw Error('Switch failed to return to the original value');
     await page.waitForFunction(() => !document.querySelector('.footer-actions .primary-button')?.disabled);
     if (errors.length) throw Error(JSON.stringify(errors));
     const after = checkpoints.pop();

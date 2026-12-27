@@ -196,7 +196,9 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
   const [list, setList] = useState<ProgramList | null>(null)
   const [issue, setIssue] = useState<ErrorInfo | null>(null)
   const [pending, setPending] = useState(false)
-  const showLoading = useDelayedLoading(active && pending && !list && !issue)
+  const showLoading = useDelayedLoading(active && pending && !issue)
+  // Disable immediately. Only fade existing switches if the read actually takes a while.
+  const quickRefresh = pending && !!list && !issue && !locked && !showLoading
   const [request, refresh] = useReducer(n => n + 1, 0)
   const forceCheck = useRef(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -383,7 +385,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
       }} />}
     {reviewStatus && <div className="program-advice" role="status">{t(`ui.verify.${reviewStatus}`)}</div>}
     <span className="sr-only" aria-live="polite">{showLoading && t('ui.programs.loading')}</span>
-    <div ref={results} className="program-results" aria-busy={pending}>
+    <div ref={results} className="program-results" aria-busy={pending} data-refreshing={quickRefresh && lastRevision.current === revision || undefined}>
       {entries.length > 0 && <ProgramRows entries={entries} t={t} locked={locked}
         disableSwitches={locked || pending || !!issue || lastRevision.current !== revision}
         focusSwitch={focusSwitch} onDetails={onDetails} onEnabled={onEnabled} />}

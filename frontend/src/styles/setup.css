@@ -261,6 +261,7 @@ button svg { flex-shrink: 0; }
 .program-list > li { display: flex; align-items: center; }
 .program-list .program-row { flex: 1; min-width: 0; }
 .program-list .switch { margin-inline: 6px 10px; transition-property: background-color, opacity; }
+.program-results[data-refreshing] .switch[data-disabled] { opacity: 1; }
 .program-scroll::after { content: ''; position: absolute; inset: auto 1px 0; height: 8px; border-radius: 0 0 var(--radius-control) var(--radius-control); background: linear-gradient(transparent, var(--gray-1)); pointer-events: none; opacity: 0; transition: opacity var(--motion-fast) ease-out; }
 .program-scroll[data-overflow-y-end]::after { opacity: 1; }
 .program-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 5px 8px; border: 0; border-radius: var(--radius-small); background: transparent; color: var(--gray-12); cursor: pointer; text-align: start; transition: background-color var(--motion-fast) ease-out; }
