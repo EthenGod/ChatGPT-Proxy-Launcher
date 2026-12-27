@@ -19,6 +19,14 @@ inline std::string_view Asset(WORD id) {
     if (bytes.empty()) throw automation::IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
     return bytes;
 }
+struct EmbeddedAsset {
+    PCWSTR leaf;
+    std::string_view bytes;
+    std::wstring digest;
+    EmbeddedAsset(PCWSTR name,WORD id) : leaf(name),bytes(Asset(id)),digest(programs::Sha256(bytes)) {
+        if (digest.size()!=64) throw automation::Invalid("update-digest");
+    }
+};
 inline std::wstring State(const Paths& paths) { return Join(paths.defaultDirectory,L"update-install.json"); }
 inline Json ParseState(const std::string& raw) {
     auto state=automation::ParseJson(raw);
@@ -86,23 +94,28 @@ bool ProvisionUpdate(const Paths& paths,const Options* saved,bool isolated) noex
         automation::CheckPathUnderRoot(directory,root);
         if (!CreateDirectoryW(directory.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS)
             throw automation::IoError(GetLastError());
-        const struct { PCWSTR leaf; WORD id; } assets[]={
+        // Only the read-only resources in this process are immutable. Always check disk bytes.
+        static const EmbeddedAsset assets[]={
             {updates::CheckerFile,113},{L"companion.json",114},{L"companion.ui.json",115}
         };
         for (const auto& asset:assets) {
             const auto file=Join(directory,asset.leaf);
             automation::CheckPathUnderRoot(file,root);
-            const auto bytes=Asset(asset.id);
-            const auto digest=Sha256(bytes);
-            if (digest.size()!=64) throw automation::Invalid("update-digest");
             const bool exists=Exists(file);
+            if (exists && hashes.Has(asset.leaf) && hashes.At(asset.leaf).String()==asset.digest) {
+                automation::Handle pin(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,nullptr));
+                if (!pin) throw automation::IoError(GetLastError());
+                automation::CheckFileContents(pin.value,asset.bytes);
+                continue;
+            }
             const auto old=exists?automation::ReadBytes(file,8*1024*1024):std::string{};
-            if (old!=bytes) {
+            if (old!=asset.bytes) {
                 if (exists && (!hashes.Has(asset.leaf) || hashes.At(asset.leaf).String()!=Sha256(old)))
                     throw automation::Invalid("update-file-conflict");
-                if (!PublishManaged(file,bytes,exists?&old:nullptr)) throw automation::IoError(ERROR_WRITE_FAULT);
+                if (!PublishManaged(file,asset.bytes,exists?&old:nullptr)) throw automation::IoError(ERROR_WRITE_FAULT);
             }
-            state[L"files"][asset.leaf]=Json(digest);
+            state[L"files"][asset.leaf]=Json(asset.digest);
         }
         if (removed) return save(false);
         bool committed=false;

@@ -45,15 +45,27 @@ inline std::wstring IncludedFix(const std::wstring& installed) {
 }
 inline bool Reuse(const Json& cache,ULONGLONG now,const std::wstring& scope) {
     const auto last=Time(cache,L"checked");
-    return last && now>=last && now-last<600 && cache.Has(L"scope") && cache.At(L"scope").text==scope &&
+    return last && now>=last && now-last<600 && cache.Has(L"scope") && cache.At(L"scope").type==Json::Type::String && cache.At(L"scope").text==scope &&
         cache.Has(L"tag") && cache.At(L"tag").type==Json::Type::String &&
         cache.Has(L"important") && cache.At(L"important").type==Json::Type::Boolean;
 }
+// A malformed previous reply is a miss, not a reason to delay the next check.
+inline bool CachedChoice(const Json& cache,ULONGLONG now,const std::wstring& scope,
+                         const std::wstring& installed,bool preview,Recommendation& choice) try {
+    if (!Reuse(cache,now,scope)) return false;
+    const auto& tag=cache.At(L"tag").String(128);
+    const bool important=cache.At(L"important").Bool();
+    if (tag.empty()) { choice={}; return !important; }
+    const auto version=FromTag(tag);
+    if ((!version.Stable() && (!preview || important)) || version.Compare(Version(installed))<=0) return false;
+    choice={tag,important};
+    return true;
+} catch (const automation::Invalid&) { return false; }
 inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
     request.Fields({L"preview",L"manual"});
     auto result=Json::Object();
     const bool manual=request.At(L"manual").Bool();
-    const auto prefs=Read(L"Preference");
+    const auto prefs=request.Has(L"preview") ? Json::Object() : Read(L"Preference");
     const auto script=Env(L"CGL_SETUP_ORIGIN")==L"PowerShell";
     const auto branch=script ? Env(L"CGL_SETUP_BRANCH") : L"";
     const bool preview=request.Has(L"preview") ? request.At(L"preview").Bool() :
@@ -64,23 +76,21 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
         Write(L"Preference",change);
     }
     const auto now=Now();
-    const auto cache=Read(L"Setup");
     const std::wstring installed=L"" APP_RELEASE_VERSION;
     const auto fix=IncludedFix(installed);
     const auto scope=setup::programs::Sha256(automation::Utf8(installed+L":"+fix+(preview?L":1:":L":0:")+branch));
     Require(scope.size()==64);
     try {
         Recommendation candidate;
-        if (!manual && Reuse(cache,now,scope)) {
-            candidate={cache.At(L"tag").String(128),cache.At(L"important").Bool()};
-        } else {
+        if (manual || !CachedChoice(Read(L"Setup"),now,scope,installed,preview,candidate)) {
             const auto until=Time(Read(L"Rate"),L"until");
             if (until>now && until-now<=86400) {
                 result[L"status"]=Json(L"limit");
                 return result;
             }
             api::Transport get(10000,stop);
-            candidate=Check(get,installed,preview,false,branch,fix);
+            static PolicyCache policies;
+            candidate=Check(get,installed,preview,false,branch,fix,&policies);
             Require(!stop || !stop->load());
             auto data=Json::Object();
             data[L"scope"]=Json(scope); data[L"tag"]=Json(candidate.tag);

@@ -3,6 +3,7 @@
 #include "ReleaseVersion.h"
 #include "GitHubTransport.h"
 #include <future>
+#include <mutex>
 
 namespace updates {
 namespace api=setup::programs::github;
@@ -65,8 +66,35 @@ inline void Labels(Release& r,const Json& manifest) {
         Require(fix.Stable() && (r.important==r.tag || fix.Compare(FromTag(r.tag))<0));
     }
 }
+// Keep only immutable objects for the current setup process, one per channel.
+// Every refresh still fetches the repository, release and tag reference. Never
+// hold the lock over I/O, and never let a cache hit extend its own lifetime.
+class PolicyCache {
+public:
+    struct Evidence {
+        std::wstring tag, type, object, commit;
+        std::string policy;
+        ULONGLONG fetched=0;
+    };
+private:
+    std::mutex lock;
+    Evidence slots[2];
+public:
+    Evidence Read(const Release& release, const Json& target, ULONGLONG now) {
+        std::lock_guard guard(lock);
+        const auto& e=slots[release.preview];
+        if (e.tag==release.tag && e.type==target.At(L"type").String(16) &&
+            e.object==target.At(L"sha").String(40) && now>=e.fetched && now-e.fetched<600000)
+            return e;
+        return {};
+    }
+    void Store(bool preview,Evidence e) {
+        std::lock_guard guard(lock);
+        if (slots[preview].fetched<=e.fetched) slots[preview]=std::move(e);
+    }
+};
 template<class Get>
-Release Inspect(const Json& data, Get& get, std::wstring_view compared={}) {
+Release Inspect(const Json& data, Get& get, std::wstring_view compared={}, PolicyCache* cache=nullptr) {
     Release r{data.At(L"tag_name").String(128),{},data.At(L"prerelease").Bool()};
     const auto version=FromTag(r.tag);
     Require(r.preview!=version.Stable() && !data.At(L"draft").Bool() &&
@@ -91,21 +119,37 @@ Release Inspect(const Json& data, Get& get, std::wstring_view compared={}) {
     if (historical && compared.empty()) return r;
     if (!historical) Require(data.At(L"immutable").Bool());
     auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
-    const auto commit=api::ResolveTag(metadata,Base,api::TagRef(metadata,Base,r.tag));
+    auto ref=api::TagRef(metadata,Base,r.tag);
+    const auto& target=ref.At(L"object");
+    const auto now=GetTickCount64();
+    auto proof=cache && !historical ? cache->Read(r,target,now) : PolicyCache::Evidence{};
+    const bool cached=!proof.commit.empty();
+    if (!cached) {
+        if (cache && !historical) {
+            proof.tag=r.tag;
+            proof.type=target.At(L"type").String(16);
+            proof.object=target.At(L"sha").String(40);
+            proof.fetched=now;
+        }
+        proof.commit=api::ResolveTag(metadata,Base,std::move(ref));
+    }
+    const auto& commit=proof.commit;
     Require(compared.empty() || compared==commit);
     if (historical) return r;
-    const auto policy=api::Document(get(PolicyPath(commit),api::Format::Policy),2048);
+    if (!cached) proof.policy=get(PolicyPath(commit),api::Format::Policy);
+    const auto policy=api::Document(proof.policy,2048);
     Labels(r,policy);
     if (item) {
         const auto legacy=LegacyBytes(r.tag,commit,policy.At(L"level").String(),r.important);
         Require(api::Id(item->At(L"id")) && static_cast<size_t>(item->At(L"size").Integer(1,2048))==legacy.size() &&
             api::Digest(*item)==setup::programs::Sha256(legacy));
     }
+    if (cache && !cached) cache->Store(r.preview,std::move(proof));
     return r;
 }
 template<class Get>
 Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool onlyImportant,
-                     const std::wstring& branch={},const std::wstring& installedFix={}) {
+                     const std::wstring& branch={},const std::wstring& installedFix={},PolicyCache* cache=nullptr) {
     Require(Branch(branch));
     auto metadata=[&](const std::wstring& path){return api::Document(get(Base+path,api::Format::Metadata),api::MaxMetadata);};
     preview=preview && !onlyImportant;
@@ -175,13 +219,13 @@ Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool on
         }
     }
     Require(!stable.At(L"prerelease").Bool());
-    const auto regular=Inspect(stable,get,stableCommit);
+    const auto regular=Inspect(stable,get,stableCommit,cache);
     // A verified, missed stable fix takes precedence. An unavailable preview
     // must not hide it, and older previews need no additional asset requests.
     const auto fallback=StableChoice(installed,regular,onlyImportant,installedFix);
     if (fallback.important || onlyImportant || !preview || !recent.Has(L"id")) return fallback;
     const auto candidate=FromTag(recent.At(L"tag_name").String(128));
     if (candidate.Compare(FromTag(regular.tag))<=0 || candidate.Compare(Version(installed))<=0) return fallback;
-    return {Inspect(recent,get,previewCommit).tag,false};
+    return {Inspect(recent,get,previewCommit,cache).tag,false};
 }
 }

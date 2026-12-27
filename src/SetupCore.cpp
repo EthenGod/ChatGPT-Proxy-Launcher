@@ -735,7 +735,7 @@ Result ReadLink(const std::wstring& path, Link& value, bool expandedTarget, Link
     value = std::move(read);
     return {};
 }
-Result Load(const Paths& paths, Loaded& loaded) {
+static Result LoadState(const Paths& paths, Loaded& loaded, bool includeDesktop) {
     loaded = {};
     loaded.options.directory = paths.defaultDirectory;
     Link saved;
@@ -763,7 +763,7 @@ Result Load(const Paths& paths, Loaded& loaded) {
         }
     }
     // Presence of our link records the choice; do not import desktop arguments over saved settings.
-    for (const auto* path : {&paths.legacyDesktopLink, &paths.desktopLink}) {
+    if (includeDesktop) for (const auto* path : {&paths.legacyDesktopLink, &paths.desktopLink}) {
         Link desktop;
         if (!path->empty() && Exists(*path) && ReadLink(*path, desktop)
             && Owned(desktop) && Same(desktop.target, loaded.managedTarget))
@@ -783,6 +783,7 @@ Result Load(const Paths& paths, Loaded& loaded) {
     }
     return {};
 }
+Result Load(const Paths& paths, Loaded& loaded) { return LoadState(paths,loaded,true); }
 Payload EmbeddedPayload(HMODULE module) noexcept {
     Payload payload{};
     const auto read = [&](int id, const BYTE*& data, size_t& size) {
@@ -795,7 +796,8 @@ Payload EmbeddedPayload(HMODULE module) noexcept {
     if (!read(IDR_LAUNCHER,payload.data,payload.size) || !read(IDR_NOTICE,payload.noticeData,payload.noticeSize)) return {};
     return payload;
 }
-static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight, bool programsOnly = false) {
+static Result ApplyFiles(const Paths& paths, const Options& options, Payload payload, std::wstring& deployedTarget, bool preflight, const Loaded* installed = nullptr) {
+    const bool programsOnly = installed != nullptr;
     deployedTarget.clear();
     std::wstring directory, arguments;
     Result result = NormalizeDirectory(options.directory, directory);
@@ -814,9 +816,14 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
     if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64
         || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
         return Fail(ERROR_BAD_EXE_FORMAT, l10n::Text("error.payload.architecture"));
-    Loaded previous;
-    result = Load(paths, previous);
-    if (!result) return result;
+    // UpdateInstalled already loaded this target under the same user lock. File comparisons,
+    // the pre-write version check and a fresh post-write read still protect the transaction.
+    Loaded loaded;
+    if (!installed) {
+        result = Load(paths, loaded);
+        if (!result) return result;
+    }
+    const auto& previous = installed ? *installed : loaded;
     std::wstring target = Join(directory, LauncherName);
     const bool confirmed=!options.downgradeFrom.empty();
     if (programsOnly && (!previous.hasSettings || !Same(target,previous.managedTarget)))
@@ -887,8 +894,10 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
                 !notice::MatchesInstalled(target,oldHelper.data.data(),oldHelper.data.size())))
             return Conflict(l10n::Text("error.deployment.conflict"),directory);
     }
-    result = ReadFileBytes(paths.settingsLink, oldSettings); if (!result) return result;
-    result = ReadFileBytes(paths.startupLink, oldStartup); if (!result) return result;
+    if (!programsOnly) {
+        result = ReadFileBytes(paths.settingsLink, oldSettings); if (!result) return result;
+        result = ReadFileBytes(paths.startupLink, oldStartup); if (!result) return result;
+    }
     if (touchDesktop) {
         if (paths.desktopLink.empty()) return Fail(ERROR_PATH_NOT_FOUND, l10n::Text("error.paths.desktop"));
         result = ReadFileBytes(paths.desktopLink, oldDesktop); if (!result) return result;
@@ -1040,7 +1049,7 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
             if (!result) return rollback(std::move(result));
         }
         Loaded verify;
-        result = Load(paths, verify);
+        result = LoadState(paths, verify, !programsOnly);
         if (!result) return rollback(std::move(result));
         if (!verify.deployed || !Same(verify.managedTarget,target) || (programsOnly
             ? verify.deployedVersion!=L"" APP_RELEASE_VERSION
@@ -1089,7 +1098,7 @@ Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& 
     automation::UserLock lock;
     if (const auto error=lock.AcquireForSetup(paths,isolated)) return Fail(error,l10n::Text("error.busy"));
     Loaded current;
-    auto read=Load(paths,current);
+    auto read=LoadState(paths,current,false);
     if (!read) return read;
     if (!current.hasSettings || !Same(directory,current.options.directory) || current.deployedVersion!=from ||
         (current.deployed && from.empty()) || !current.validArguments)
@@ -1100,7 +1109,7 @@ Result UpdateInstalled(const Paths& paths, Payload payload, const std::wstring& 
         !Same(deployment.At(L"launcherPath").String(),current.managedTarget))
         return Fail(ERROR_INVALID_DATA,l10n::Text("ui.update.changed"));
     std::wstring target;
-    return ApplyFiles(paths,current.options,payload,target,false,true);
+    return ApplyFiles(paths,current.options,payload,target,false,&current);
 }
 Result Preflight(const Paths& paths, const Options& options, Payload payload) {
     std::wstring unused;

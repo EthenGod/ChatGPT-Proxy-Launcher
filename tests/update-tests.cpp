@@ -65,6 +65,20 @@ int wmain(int argc,wchar_t** argv) {
     const auto cache=ParseJson(R"({"scope":"preview","tag":"v1.5.1","important":false,"checked":1000})");
     TEST(Reuse(cache,1599,L"preview") && !Reuse(cache,1600,L"preview") && !Reuse(cache,1000,L"stable") &&
         !Reuse(cache,900,L"preview"));
+    Recommendation cached;
+    TEST(CachedChoice(cache,1200,L"preview",L"1.5.0",true,cached) && cached.tag==L"v1.5.1");
+    TEST(!CachedChoice(cache,1200,L"preview",L"1.5.2",true,cached));
+    auto bad=cache;
+    bad[L"tag"]=Json(L"invalid");
+    TEST(!CachedChoice(bad,1200,L"preview",L"1.5.0",true,cached));
+    bad[L"tag"]=Json(L"v1.5.1-beta.2");
+    TEST(!CachedChoice(bad,1200,L"preview",L"1.5.0",false,cached));
+    bad[L"important"]=Json(true);
+    TEST(!CachedChoice(bad,1200,L"preview",L"1.5.0",true,cached));
+    bad[L"tag"]=Json(L"");
+    TEST(!CachedChoice(bad,1200,L"preview",L"1.5.0",true,cached));
+    bad[L"important"]=Json(false);
+    TEST(CachedChoice(bad,1200,L"preview",L"1.5.0",true,cached) && cached.tag.empty());
     TEST(Version(L"1.5.0-beta.10").Compare(Version(L"1.5.0-beta.2"))>0);
     TEST(Version(L"1.5.0").Compare(Version(L"1.5.0-beta.12"))>0);
     TEST(Version(L"1.5.0.11").Compare(Version(L"1.5.0.2"))>0);
@@ -155,6 +169,38 @@ int wmain(int argc,wchar_t** argv) {
         if (benchmark) Sleep(10);
         return get(path,format);
     };
+    // Simulate an annotated tag. Only its immutable object and the validated policy can be reused.
+    auto& currentRef=routes.at(Base+L"/git/ref/tags/v1.5.3")[L"object"];
+    const auto direct=currentRef;
+    const std::wstring object(40,L'b');
+    currentRef[L"type"]=Json(L"tag"); currentRef[L"sha"]=Json(object);
+    auto& annotated=routes[Base+L"/git/tags/"+object]=Json::Object();
+    annotated[L"sha"]=Json(object); annotated[L"object"]=direct;
+    PolicyCache policies;
+    auto refresh=[&] { return Check(delayed,L"1.5.2",false,false,{},{},&policies); };
+    const auto begin=GetTickCount64();
+    TEST(refresh().tag==L"v1.5.3" && requests==5);
+    const auto fetched=GetTickCount64();
+    requests=0;
+    TEST(refresh().tag==L"v1.5.3" && requests==3);
+    if (benchmark) printf("UPDATE annotated cold=5 warm=3 cold_ms=%llu warm_ms=%llu\n",fetched-begin,GetTickCount64()-fetched);
+    const Release channel{L"v1.5.3",{},false};
+    const auto proof=policies.Read(channel,currentRef,GetTickCount64());
+    TEST(proof.commit==commit(1) && policies.Read(channel,currentRef,proof.fetched+600000).commit.empty());
+    TEST(!proof.fetched || policies.Read(channel,currentRef,proof.fetched-1).commit.empty());
+    latest[L"immutable"]=Json(false);
+    TEST(rejected(refresh));
+    latest=stable;
+    latest[L"assets"].array.back()[L"digest"]=Json(L"sha256:"+std::wstring(64,L'f'));
+    TEST(rejected(refresh));
+    latest=stable;
+    currentRef[L"sha"]=Json(commit(3));
+    TEST(rejected(refresh));
+    currentRef=direct;
+    requests=0;
+    TEST(refresh().tag==L"v1.5.3" && requests==4);
+    TEST(rejected([&]{Inspect(stable,get,commit(2),&policies);}));
+    requests=0;
     if (benchmark) {
         for (const bool filter : {false,true}) {
             for (int round=0;round<5;++round) {
