@@ -323,6 +323,7 @@ $files = @(
     'tests/rust/bridge_contract.rs'
     'tests/rust/embedded_assets.rs'
     'tests/rust/mcp_proxy.rs'
+    'tests/rust/verification_settings.rs'
     'tests/setup-bridge-actions-tests.cpp'
     'tests/setup-bridge-runner.cpp'
     'tests/setup-bridge-tests.cpp'

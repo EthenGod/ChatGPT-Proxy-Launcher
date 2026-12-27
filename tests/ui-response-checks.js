@@ -92,6 +92,24 @@ async page => {
         if (document.querySelectorAll('.program-row').length !== programs) throw Error('Unexpected list change');
         (paced ? pacedRefreshes : refreshes).push(end - start);
       }
+      // Exercise the real WebView's focus behavior outside the timed samples.
+      const focused = document.querySelector('.program-list [role=switch]:enabled');
+      if (focused) {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        focused.focus({ preventScroll: true });
+        if (document.activeElement !== focused) throw Error('Program switch did not receive focus');
+        window.dispatchEvent(new Event('focus'));
+        await until(() => refresh.getAttribute('aria-busy') === 'true');
+        await until(() => refresh.getAttribute('aria-busy') === 'false');
+        if (document.activeElement !== focused) throw Error('Refreshing lost program switch focus');
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const next = document.querySelector('.advanced-trigger');
+        window.dispatchEvent(new Event('focus'));
+        await until(() => refresh.getAttribute('aria-busy') === 'true');
+        next.focus({ preventScroll: true });
+        await until(() => refresh.getAttribute('aria-busy') === 'false');
+        if (document.activeElement !== next) throw Error('Refreshing stole focus back from another control');
+      }
       return { programs, toggles, typing, edits, refreshes, pacedRefreshes };
     });
     return { pageReadyMs, ...interactions };

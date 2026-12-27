@@ -13,13 +13,13 @@ static std::atomic<bool> dropCompletionMessages{false};
 static bool failWorkerTimer = false;
 static HANDLE proxyGate = nullptr, proxyEntered = nullptr, saveGate = nullptr, saveEntered = nullptr;
 static BOOL WINAPI TestPostMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (dropCompletionMessages && (message == WM_APP + 1 || message == WM_APP + 3)) {
+    if (dropCompletionMessages && (message == WM_APP + 1 || message == WM_APP + 3 || message == WM_APP + 4)) {
         SetLastError(ERROR_NOT_ENOUGH_QUOTA); return FALSE;
     }
     return PostMessageW(window, message, wparam, lparam);
 }
 static UINT_PTR WINAPI TestSetTimer(HWND window, UINT_PTR id, UINT elapsed, TIMERPROC callback) {
-    if (failWorkerTimer && id == 2) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    if (failWorkerTimer && (id == 2 || id == 3)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
     return SetTimer(window, id, elapsed, callback);
 }
 static bool trackPaintBuffer = false;
@@ -123,6 +123,27 @@ static BOOL popupSelection = 0;
 static BOOL WINAPI TestFallbackMenu(HMENU menu, UINT, int, int, int, HWND, const RECT*) {
     return GetMenuItemCount(menu) == 3 ? popupSelection : 0;
 }
+#include "../src/UpdateRuntime.h"
+static HANDLE updateGate = nullptr, updateEntered = nullptr;
+static bool updateTimedOut = false, updateCancelled = false, throwInQuery = false;
+static std::atomic<unsigned> queries{0};
+namespace updates {
+static Json TestUpdateQuery(const Json& request, const std::atomic<bool>* stop) {
+    ++queries;
+    if (updateGate) {
+        SetEvent(updateEntered);
+        updateTimedOut = WaitForSingleObject(updateGate, 3000) != WAIT_OBJECT_0;
+    }
+    if (stop->load()) { updateCancelled = true; return {}; }
+    if (throwInQuery) throw std::bad_alloc();
+    auto result = Json::Object();
+    result[L"status"] = Json(L"important");
+    const bool manual = request.At(L"manual").Bool();
+    result[L"preview"] = Json(!request.Has(L"preview") || request.At(L"preview").Bool());
+    result[L"tag"] = Json(manual ? L"v9.9.9" : L"v9.9.8");
+    return result;
+}
+}
 #define TrackPopupMenu TestFallbackMenu
 #define MessageBoxW TestMessageBox
 #define ShellExecuteExW TestShellExecute
@@ -136,7 +157,9 @@ static BOOL WINAPI TestFallbackMenu(HMENU menu, UINT, int, int, int, HWND, const
 #define SetForegroundWindow TestSetForegroundWindow
 #include "../src/SetupUiServices.cpp"
 #define ProvisionUpdate TestProvisionUpdate
+#define Query TestUpdateQuery
 #include "../src/ChatGPTLauncherSetup.cpp"
+#undef Query
 #undef ProvisionUpdate
 #undef TrackPopupMenu
 #undef wWinMain
@@ -152,6 +175,57 @@ static BOOL WINAPI TestFallbackMenu(HMENU menu, UINT, int, int, int, HWND, const
 #include "../work/LocalizationData.h"
 
 #define REQUIRE(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); return 20; } } while (0)
+static int TestUpdateCompletion(App& app) {
+    // Keep both handles alive until the update finishes, even if a check fails.
+    automation::Handle gate(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    automation::Handle entered(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    REQUIRE(gate && entered);
+    const auto drain = [&] {
+        MSG m{};
+        const auto end = GetTickCount64() + 3000;
+        while (app.updateWorker.joinable() && GetTickCount64() < end) {
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (app.updateWorker.joinable()) MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, 0);
+        }
+        return !app.updateWorker.joinable();
+    };
+    dropCompletionMessages = true;
+    app.CheckUpdates(true, 1);
+    REQUIRE(drain());
+    dropCompletionMessages = false;
+    REQUIRE(queries == 1 && app.updateInfo.At(L"tag").text == L"v9.9.9");
+    REQUIRE(!KillTimer(app.window, UpdateTimer));
+    const auto previous = app.layoutPasses;
+    SendMessageW(app.window, CheckedMessage, 0, 0);
+    REQUIRE(app.layoutPasses == previous && app.updateInfo.At(L"tag").text == L"v9.9.9");
+    updateGate = gate.value; updateEntered = entered.value;
+    app.CheckUpdates(false);
+    const bool started = WaitForSingleObject(updateEntered, 3000) == WAIT_OBJECT_0;
+    // A delayed notification from the first check must not wait for the new one.
+    SendMessageW(app.window, CheckedMessage, 0, 0);
+    const bool running = app.updateWorker.joinable();
+    SetEvent(updateGate);
+    const bool finished = drain();
+    if (!finished) app.StopWorkers();
+    updateGate = updateEntered = nullptr;
+    REQUIRE(started && running && finished && !updateTimedOut && queries == 2);
+    REQUIRE(!KillTimer(app.window, UpdateTimer) && app.updateInfo.At(L"tag").text == L"v9.9.8");
+    failWorkerTimer = true;
+    app.CheckUpdates(true, 1);
+    failWorkerTimer = false;
+    REQUIRE(!app.updateWorker.joinable() && queries == 2);
+    REQUIRE(app.updateInfo.At(L"status").text == L"failed" && !app.updateInfo.Has(L"tag"));
+    REQUIRE(app.updateInfo.At(L"preview").Bool() && app.Text(UpdateButton) == l10n::Text("ui.update.check"));
+    app.CheckUpdates(true);
+    REQUIRE(drain() && app.updateInfo.At(L"tag").text == L"v9.9.9");
+    throwInQuery = true;
+    app.CheckUpdates(true);
+    REQUIRE(drain() && !app.updateInfo.Has(L"tag") && app.updateInfo.At(L"status").text == L"failed");
+    throwInQuery = false;
+    app.updateInfo = {};
+    app.UpdateButtonText();
+    return 0;
+}
 struct ButtonPaintProbe { unsigned paints = 0, captions = 0; };
 static LRESULT CALLBACK ProbeButton(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR reference) {
     auto& probe = *reinterpret_cast<ButtonPaintProbe*>(reference);
@@ -524,6 +598,14 @@ static int LanguageTests(App& app, PCWSTR folder) {
         app.Set(Footer, message);
         REQUIRE(WrappedTextFits(app.Get(Footer), app.fonts[4], message) && FooterAligned(app));
         REQUIRE(Capture(app, setup::Join(folder, L"setup-" + std::wstring(l10n::Current().tag) + L"-long-status.png").c_str()));
+        const auto stateBefore = app.Text(State), buttonBefore = app.Text(UpdateButton);
+        app.Set(State, L"A"); app.Set(UpdateButton, L"A");
+        const auto shortLayouts = app.layoutPasses;
+        app.Set(State, L"B"); app.Set(UpdateButton, L"B");
+        REQUIRE(app.layoutPasses == shortLayouts);
+        app.Set(UpdateButton, L"Update available v123.456.789");
+        REQUIRE(app.layoutPasses == shortLayouts + 1);
+        app.Set(State, stateBefore); app.Set(UpdateButton, buttonBefore);
         app.Set(Footer, L"A"); const auto layoutCount = app.layoutPasses;
         app.Set(Footer, L"B"); app.Set(Footer, L"B"); REQUIRE(app.layoutPasses == layoutCount);
         app.Refresh(false);
@@ -853,6 +935,7 @@ static int RunTests(PCWSTR folder) {
     REQUIRE(!app.detectingPort && !app.portWorker.joinable() && app.Text(Port) == L"12345");
     REQUIRE(!KillTimer(app.window, WorkerTimer)); // No idle polling after completion.
     dropCompletionMessages = false;
+    REQUIRE(TestUpdateCompletion(app) == 0);
     SetFocus(app.body);
     app.RestoreOptions(initial);
     puts("PASS async proxy fill, preview, manual input preservation, protocol/host/save invalidation, fallback and click retry (mock discovery)");
@@ -1242,30 +1325,41 @@ static int RunTests(PCWSTR folder) {
     REQUIRE(IsDialogMessageW(app.window, &finishKey));
     REQUIRE(!IsWindow(app.window) && reminderCalls == finalReminders);
     {
-        App closingApp; closingApp.instance = app.instance; closingApp.paths = app.paths; closingApp.payload = app.payload;
-        REQUIRE(CreateWindowExW(0, L"SetupTestWindow", L"Worker lifetime test", WS_OVERLAPPEDWINDOW,
-            -20000, -20000, 720, 812, nullptr, nullptr, app.instance, &closingApp));
         automation::Handle proxyEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         automation::Handle proxyStarted(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         automation::Handle saveEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         automation::Handle saveStarted(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         REQUIRE(proxyEvent && proxyStarted && saveEvent && saveStarted);
+        automation::Handle checkStarted(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        REQUIRE(checkStarted);
+        // All event handles outlive the worker-owning app, including on an early return.
+        App closingApp; closingApp.instance = app.instance; closingApp.paths = app.paths; closingApp.payload = app.payload;
+        REQUIRE(CreateWindowExW(0, L"SetupTestWindow", L"Worker lifetime test", WS_OVERLAPPEDWINDOW,
+            -20000, -20000, 720, 812, nullptr, nullptr, app.instance, &closingApp));
         proxyGate = proxyEvent.value; proxyEntered = proxyStarted.value;
         saveGate = saveEvent.value; saveEntered = saveStarted.value;
         closingApp.Check(Proxy, true); closingApp.Check(CodexEnv, true); closingApp.Check(Startup, false);
         closingApp.Set(Directory, root); closingApp.Set(Port, L"");
         closingApp.DetectPort(); REQUIRE(closingApp.detectingPort);
         closingApp.Set(Port, L"12345"); closingApp.BeginSave(); REQUIRE(closingApp.busy);
-        HANDLE workerStartedEvents[]{proxyEntered, saveEntered};
-        REQUIRE(WaitForMultipleObjects(2, workerStartedEvents, TRUE, 5000) == WAIT_OBJECT_0);
-        std::thread releaseWorkers([&] { Sleep(20); SetEvent(proxyGate); SetEvent(saveGate); });
+        updateGate = proxyGate; updateEntered = checkStarted.value;
+        closingApp.CheckUpdates(false);
+        HANDLE workerStartedEvents[]{proxyEntered, saveEntered, updateEntered};
+        REQUIRE(WaitForMultipleObjects(3, workerStartedEvents, TRUE, 5000) == WAIT_OBJECT_0);
+        std::thread releaseWorkers([&] {
+            const auto deadline = GetTickCount64() + 2000;
+            while (!closingApp.stopUpdates.load() && GetTickCount64() < deadline) Sleep(1);
+            SetEvent(proxyGate); SetEvent(saveGate);
+        });
         DestroyWindow(closingApp.window); // System/owner teardown may bypass WM_CLOSE's busy guard.
         releaseWorkers.join();
         REQUIRE(closingApp.closing && !closingApp.window && !closingApp.pendingSave);
         REQUIRE(!closingApp.worker.joinable() && !closingApp.portWorker.joinable());
-        proxyGate = proxyEntered = saveGate = saveEntered = nullptr;
+        REQUIRE(!closingApp.updateWorker.joinable() && closingApp.stopUpdates.load());
+        REQUIRE(!updateTimedOut && updateCancelled);
+        updateGate = updateEntered = proxyGate = proxyEntered = saveGate = saveEntered = nullptr;
     }
-    puts("PASS worker ownership: lost messages, duplicate notifications, timer failure, idle timer cleanup and concurrent save/detection during window teardown");
+    puts("PASS worker ownership: lost messages, duplicate notifications, timer failure, idle timer cleanup and concurrent save/detection/update during window teardown");
     REQUIRE(GuiInstanceTests() == 0);
     printf("PASS UI defaults, button repaint after captions/styles/state and 120 toggles, live preview, secondary page, retained fields, 301 scrolls without relayout (%lld ms), saved-state restore and Settings handoff (mocked)\n", milliseconds);
     puts("PASS dirty-region buffers and pixel-identical partial/full surface painting across themes, scaling and scrolling");
