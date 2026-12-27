@@ -222,6 +222,8 @@ try {
 } finally { Pop-Location }
 ```
 
+[交互检查](../tests/ui-interaction-checks.js)每 6 轮回到相同的语言、主题和协议，再收起提示并请求垃圾回收。结果中的 `before`、`checkpoints` 和 `after` 分别记录开始、中途和结束时的计数。分别看页面元素、浏览器节点和事件监听器。脚本堆大小还受运行时编译影响，单次增加不能判定泄漏。长测可以在 `work/` 复制一份脚本，将 `5 * cycle` 调大。
+
 在同一会话用 `-Action Resize -Functional -Session $session.root -Width 480 -Height 400` 调整外框后，可再运行交互检查。尺寸单位是物理像素，页面可用尺寸会扣除标题栏和边框。结束前先用 `-Action Inspect` 记录所属进程；点击标题栏关闭，检查 Esc 返回和放弃更改，再用 `-Action VerifyClosed` 核对退出。后三个动作也须传入 `-Functional -Session $session.root`。不要把脚本附加到正式配置器。
 
 复测语言亮度和窄窗布局时，另开一个隔离功能窗口，将上例的 `--filename` 改为 `../../tests/ui-responsive-checks.js`。它采样深浅色中“恢复默认”的画面，检查 540 像素断点两侧的换行、焦点和反向拖动，再检查三语菜单及说明窗的边界。
