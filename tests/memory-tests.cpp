@@ -213,6 +213,9 @@ static int JsonOutput() {
             memory_fault::Scope fail(0);
             REQUIRE(JsonSize(row) == wire.size());
         }
+        REQUIRE(WriteBoundedJson(row, wire.size(), "limit") == wire);
+        try { WriteBoundedJson(row, wire.size() - 1, "limit"); REQUIRE(false); }
+        catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "limit"); }
         auto limited = WriteJsonBuffer(row, wire.size() - 1, SIZE_MAX);
         REQUIRE(!limited.bytes && !limited.size);
         for (const size_t hint : {size_t{}, wire.size()}) {
@@ -224,6 +227,7 @@ static int JsonOutput() {
     for (const auto c : {0xd800, 0xdc00}) {
         Json bad(std::wstring(16, static_cast<wchar_t>(c)));
         try { JsonSize(bad); REQUIRE(false); } catch (const Invalid&) {}
+        try { WriteBoundedJson(bad, 1024, "limit"); REQUIRE(false); } catch (const Invalid&) {}
         try { WriteJsonBuffer(bad, 1024); REQUIRE(false); } catch (const Invalid&) {}
     }
     Json nested;
@@ -237,6 +241,11 @@ static int JsonOutput() {
     const Json payload(std::wstring(24000, L'a'));
     const auto size = JsonSize(payload);
     for (int failAt = 0; failAt < 2; ++failAt) {
+        try {
+            memory_fault::Scope fail(failAt);
+            WriteBoundedJson(payload, size, "limit");
+            REQUIRE(false);
+        } catch (const std::bad_alloc&) {}
         try {
             memory_fault::Scope fail(failAt);
             WriteJsonBuffer(payload, size, size);

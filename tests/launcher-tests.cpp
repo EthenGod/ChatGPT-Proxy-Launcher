@@ -485,6 +485,30 @@ static int CheckCloudDispatch(const std::wstring& outputDir) {
         constexpr wchar_t merged[]=L"=C:=C:\\dir\0a=2\0B=added\0First=new=value\0z=last\0空=\0";
         const auto block=native::Environment({{L"A",L"2"},{L"B",L"added"}});
         REQUIRE(block==std::vector<wchar_t>(merged,merged+_countof(merged)));
+        // Exercise both sides of the inline workspace and its allocation failure path.
+        for (const unsigned count : {1u, 93u, 94u, 95u, 96u, 97u, 640u}) {
+            fixtureEnvironment.clear();
+            for (unsigned i = 0; i < count; ++i) {
+                fixtureEnvironment += L"KEY_" + std::to_wstring(1000 + i) + L"=value=文";
+                fixtureEnvironment.push_back(0);
+            }
+            fixtureEnvironment.push_back(0);
+            auto wanted = std::wstring(L"A=first");
+            wanted.push_back(0);
+            wanted += fixtureEnvironment;
+            wanted.pop_back();
+            wanted += L"Z=last";
+            wanted.append(2, 0);
+            const auto build = [] { return native::Environment({{L"Z",L"last"}, {L"A",L"first"}}); };
+            const auto result = build();
+            REQUIRE(std::equal(result.begin(), result.end(), wanted.begin(), wanted.end()));
+            const auto reads = environmentReads;
+            const auto frees = environmentFrees;
+            bool failed = false;
+            try { memory_fault::Scope fail(0); (void)build(); }
+            catch (const std::bad_alloc&) { failed = true; }
+            REQUIRE(failed && environmentReads == reads + 1 && environmentFrees == frees + 1);
+        }
         fixtureEnvironment=saved;
     }
     testCompanion = true;
@@ -707,11 +731,11 @@ static int BenchmarkEnvironment() {
     constexpr wchar_t after[] = L"HTTPS_PROXY=http://proxy.invalid:3128\0NODE_USE_ENV_PROXY=1\0no_proxy=.fixture.invalid\0";
     fixtureEnvironment.append(before, _countof(before));
     expected.append(after, _countof(after));
-    const std::map<std::wstring, std::wstring> overrides{
-        {L"HTTPS_PROXY", L"http://proxy.invalid:3128"}, {L"NODE_USE_ENV_PROXY", L"1"}
-    };
     auto prepare = [&] {
-        auto block = native::Environment(overrides, NodeProxyName);
+        // Include construction of the two production overrides in the measured operation.
+        auto block = native::Environment({
+            {L"HTTPS_PROXY", L"http://proxy.invalid:3128"}, {L"NODE_USE_ENV_PROXY", L"1"}
+        }, NodeProxyName);
         return std::equal(block.begin(), block.end(), expected.begin(), expected.end());
     };
     size_t allocations = 0, bytes = 0;

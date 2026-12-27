@@ -45,13 +45,21 @@ bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, s
 namespace {
 std::array<unsigned long, 3> Version(const std::wstring& value) {
     if (value.size() > 32) throw Invalid("invalid-version");
-    std::array<unsigned long, 3> fields{}; size_t begin = 0;
-    for (size_t i = 0; i < 3; ++i) {
-        const auto end = value.find(L'.', begin); const auto part = value.substr(begin, end == value.npos ? end : end - begin);
-        if (part.empty() || part.size() > 10 || part.find_first_not_of(L"0123456789") != part.npos || (part.size() > 1 && part[0] == L'0')
-            || (i < 2 && end == value.npos) || (i == 2 && end != value.npos)) throw Invalid("invalid-version");
-        const auto n = _wcstoui64(part.c_str(), nullptr, 10); if (n > 2147483647) throw Invalid("version-overflow");
-        fields[i] = static_cast<unsigned long>(n); begin = end + 1;
+    std::array<unsigned long, 3> fields{};
+    size_t pos = 0;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const auto begin = pos;
+        unsigned long long n = 0;
+        while (pos < value.size() && value[pos] != L'.') {
+            const auto c = value[pos++];
+            if (c < L'0' || c > L'9' || pos - begin > 10) throw Invalid("invalid-version");
+            n = n * 10 + (c - L'0');
+        }
+        if (pos == begin || (pos - begin > 1 && value[begin] == L'0')
+            || (pos == value.size()) != (i + 1 == fields.size())) throw Invalid("invalid-version");
+        if (n > 2147483647) throw Invalid("version-overflow");
+        fields[i] = static_cast<unsigned long>(n);
+        if (pos < value.size()) ++pos;
     }
     return fields;
 }
@@ -74,20 +82,21 @@ std::wstring Relative(const std::wstring& base, const std::wstring& rel) {
     if (!automation::SamePath(full, base) && (full.size() < prefix.size() || !automation::SamePath(full.substr(0, prefix.size()), prefix))) throw Invalid("path-escapes-package");
     return full;
 }
-void ApplyOverrides(Entry& e, const Json& overrides) {
+void ApplyOverrides(Entry& e, const Json& overrides, bool validateOnly = false) {
     overrides.Fields({L"enabled", L"arguments", L"config", L"timeoutMs", L"maxAttempts", L"settings"});
     if (overrides.Has(L"settings") && (overrides.At(L"settings").type != Json::Type::Object || overrides.At(L"settings").object.size() > 32))
         throw Invalid("invalid-companion-settings");
     if (overrides.Has(L"enabled")) e.enabled = overrides.At(L"enabled").Bool();
     if (overrides.Has(L"arguments")) e.arguments = Arguments(overrides.At(L"arguments"));
-    if (overrides.Has(L"config")) e.config = overrides.At(L"config");
+    const auto* config = overrides.Has(L"config") ? &overrides.At(L"config") : nullptr;
     if (overrides.Has(L"timeoutMs")) e.timeout = static_cast<DWORD>(overrides.At(L"timeoutMs").Integer(rules::TimeoutMinMs, rules::TimeoutMaxMs));
     if (overrides.Has(L"maxAttempts")) e.attempts = static_cast<DWORD>(overrides.At(L"maxAttempts").Integer(1, rules::AttemptsMax));
-    if (e.config.type != Json::Type::Object) throw Invalid("config-must-be-object");
+    if ((config ? *config : e.config).type != Json::Type::Object) throw Invalid("config-must-be-object");
+    if (config && !validateOnly) e.config = *config;
 }
 }
 int CompareVersion(const std::wstring& left, const std::wstring& right) { const auto a = Version(left), b = Version(right); return a == b ? 0 : a < b ? -1 : 1; }
-void ValidateOverrides(const Json& overrides) { Entry value; ApplyOverrides(value, overrides); }
+void ValidateOverrides(const Json& overrides) { Entry value; ApplyOverrides(value, overrides, true); }
 Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead, ManifestSnapshot* snapshot) {
     if (overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool()) {
         Entry e; e.id = id; e.manifestPath = automation::FullPath(manifest); ApplyOverrides(e, overrides); return e;
@@ -212,7 +221,8 @@ static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& ov
     if ((e.attempts > 1 && !e.safe) || (e.safe && !capabilities.count(rules::RetryCapability))) throw Invalid("unsafe-retry");
     return e;
 }
-std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots) {
+static std::vector<Record> ScanRegistry(const std::wstring& root, RegistrationJson registration,
+    ManifestPathFilter canRead, ManifestSnapshots* snapshots, std::wstring_view replaced, std::string* original) {
     const auto folder = Join(root, rules::RegistryFolder); automation::CheckPlainPath(folder);
     std::vector<Record> records;
     WIN32_FIND_DATAW data{}; HANDLE raw = FindFirstFileW(Join(folder, L"*.json").c_str(), &data);
@@ -223,7 +233,12 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
     struct Find { HANDLE value; ~Find() { FindClose(value); } } find{raw};
     do {
         if (records.size() == rules::Entries) throw Invalid("entry-limit");
-        Record r; r.path = Join(folder, data.cFileName); r.id = data.cFileName; r.id.resize(r.id.size() - 5);
+        Record r;
+        r.path = Join(folder, data.cFileName);
+        const std::wstring_view name(data.cFileName);
+        if (name.size() > 5 && !_wcsicmp(data.cFileName + name.size() - 5, L".json"))
+            r.id = name.substr(0, name.size() - 5);
+        const bool replacing = original && replaced == r.id;
         try {
             if (!ValidId(r.id) || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) throw Invalid("invalid-registration-file");
             ManifestSnapshot* snapshot = nullptr;
@@ -231,19 +246,33 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
                 const auto it = snapshots->find(r.id);
                 if (it != snapshots->end()) snapshot = &it->second;
             }
-            r.json = automation::ParseJson(snapshot ? automation::ReadLockedBytes(r.path, snapshot->registration)
-                : automation::ReadBytes(r.path));
+            {
+                auto bytes = snapshot ? automation::ReadLockedBytes(r.path, snapshot->registration) : automation::ReadBytes(r.path);
+                r.json = automation::ParseJson(bytes);
+                if (replacing) *original = std::move(bytes);
+            }
             r.json.Fields({L"schemaVersion", L"managedBy", L"id", L"manifestPath", L"overrides"});
             if (r.json.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::RegistrySchema) throw Invalid("unsupported-schema-version");
             if (r.json.At(L"managedBy").String() != rules::ManagedBy || r.json.At(L"id").String() != r.id) throw Invalid("foreign-registration");
-            r.entry = ReadRegisteredEntry(r.id, r.json.At(L"manifestPath").String(), r.json.At(L"overrides"), canRead, snapshot);
+            if (replacing) r.error = L"registration-pending";
+            else r.entry = ReadRegisteredEntry(r.id, r.json.At(L"manifestPath").String(), r.json.At(L"overrides"), canRead, snapshot);
         } catch (const Invalid& ex) { r.error = automation::FromUtf8(ex.what()); }
         catch (const automation::IoError&) { r.error = L"read-failed"; }
-        if (registration == RegistrationJson::Discard) r.json = Json{};
+        // Editing needs the old JSON for one entry. The rest of the graph
+        // only needs the validated entries, not a second copy of their overrides.
+        if (registration == RegistrationJson::Discard || (original && !replacing)) r.json = Json{};
         records.push_back(std::move(r));
     } while (FindNextFileW(raw, &data));
     if (GetLastError() != ERROR_NO_MORE_FILES) throw automation::IoError(GetLastError());
     std::sort(records.begin(), records.end(), [](const Record& a, const Record& b) { return a.id < b.id; }); return records;
+}
+std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration, ManifestPathFilter canRead,
+    ManifestSnapshots* snapshots) {
+    return ScanRegistry(root, registration, canRead, snapshots, {}, nullptr);
+}
+std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original) {
+    original.clear();
+    return ScanRegistry(root, RegistrationJson::Keep, nullptr, nullptr, id, &original);
 }
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order) {
     order.clear();

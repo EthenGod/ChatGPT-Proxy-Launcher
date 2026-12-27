@@ -151,6 +151,8 @@ Send-CglReply -Context $context -Status ready
 
 新增源码、测试或文档时，更新 `tools/release-sources.ps1`。文档引用的本地文件也要随源码 ZIP 交付。编译、静态分析、完整测试和实际窗口验收的顺序见[开发命令](ui-refactor.md#开发命令)。
 
+性能复测先运行 `cmd /c tests\test-build.cmd`。再用 `powershell -NoProfile -ExecutionPolicy Bypass -File tests\performance-tests.ps1` 单独测耗时和分配。分组、界面测量和对照方法见[性能复测入口](performance-review.md#复测入口)。
+
 ## 项目地图
 
 目录树从仓库根目录起算，列出 Git 跟踪的目录。目录增删或移动时，用 `git ls-tree -dr --name-only HEAD` 核对已提交的结构。单个目录的完整文件清单可用 `git ls-files -- src/` 查看，把 `src/` 换成要查的目录即可。

@@ -68,6 +68,8 @@ bool SameJson(const Json& a, const Json& b);
 // Encoded byte counts include the final newline, without a NUL terminator.
 size_t JsonSize(const Json& value);
 std::string WriteJson(const Json& value);
+// Enforce the wire limit before allocating either output string.
+std::string WriteBoundedJson(const Json& value, size_t maximum, const char* tooLarge);
 struct JsonBuffer {
     std::unique_ptr<uint8_t[]> bytes;
     size_t size = 0;

@@ -303,13 +303,15 @@ void AppendString(std::wstring& out, const std::wstring& value) {
 // Count only. Walk the same keys and delimiters as the writer, and use
 // Windows for UTF-8 lengths when text is not purely ASCII.
 struct ByteCount {
-    size_t total = 0;
-    void operator+=(wchar_t) { ++total; }
-    void operator+=(const wchar_t* s) { total += wcslen(s); }
-    void operator+=(const std::wstring& number) { total += number.size(); }
+    size_t units = 0; // Serialized UTF-16 code units, including escapes.
+    size_t extra = 0; // Additional bytes required when encoded as UTF-8.
+    size_t bytes() const { return units + extra; }
+    void operator+=(wchar_t) { ++units; }
+    void operator+=(const wchar_t* s) { units += wcslen(s); }
+    void operator+=(const std::wstring& number) { units += number.size(); }
 };
 void AppendString(ByteCount& out, const std::wstring& value) {
-    size_t bytes = value.size() + 2;
+    size_t units = value.size() + 2;
     bool ascii = true;
     for (size_t i = 0; i < value.size();) {
         if (value.size() - i >= 8) {
@@ -323,12 +325,12 @@ void AppendString(ByteCount& out, const std::wstring& value) {
             i += first / 2;
         }
         const auto c = value[i++];
-        if (c < 32) bytes += 5;
-        else if (c == L'"' || c == L'\\') ++bytes;
+        if (c < 32) units += 5;
+        else if (c == L'"' || c == L'\\') ++units;
         else if (c >= 128) ascii = false;
     }
-    if (!ascii) bytes += Utf8Size(value) - value.size();
-    out.total += bytes;
+    if (!ascii) out.extra += Utf8Size(value) - value.size();
+    out.units += units;
 }
 template<class Output>
 void Append(Output& out, const Json& j, unsigned depth) {
@@ -352,11 +354,13 @@ Json ParseJson(std::string_view bytes, size_t maximum) {
     return Reader(FromUtf8(bytes)).Read();
 }
 bool SameJson(const Json& a, const Json& b) { return Equal(a, b, 0); }
-size_t JsonSize(const Json& value) {
+static ByteCount Measure(const Json& value) {
     ByteCount count;
     Append(count, value, 0);
-    return count.total + 1;
+    count += L'\n';
+    return count;
 }
+size_t JsonSize(const Json& value) { return Measure(value).bytes(); }
 static std::wstring Document(const Json& value, size_t reserve = 0) {
     std::wstring out;
     if (reserve) out.reserve(reserve);
@@ -365,6 +369,14 @@ static std::wstring Document(const Json& value, size_t reserve = 0) {
     return out;
 }
 std::string WriteJson(const Json& value) { return Utf8(Document(value)); }
+std::string WriteBoundedJson(const Json& value, size_t maximum, const char* tooLarge) {
+    const auto count = Measure(value);
+    if (count.bytes() > maximum || count.bytes() > INT_MAX) throw Invalid(tooLarge);
+    const auto text = Document(value, count.units);
+    std::string bytes(count.bytes(), '\0');
+    Encode(text, bytes.data(), static_cast<int>(bytes.size()));
+    return bytes;
+}
 JsonBuffer WriteJsonBuffer(const Json& value, size_t maximum, size_t hint) {
     const auto text = Document(value, std::min(maximum, hint));
     const size_t size = Utf8Size(text);

@@ -330,6 +330,7 @@ $files = @(
     'tests/startup-tests.cpp'
     'tests/taskbar-tests.cpp'
     'tests/test-bridge.cmd'
+    'tests/performance-tests.ps1'
     'tests/test-build.cmd'
     'tests/ui-accessibility-checks.js'
     'tests/ui-interaction-checks.js'

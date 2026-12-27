@@ -46,7 +46,10 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& manifest, const Json&
 void ValidateOverrides(const Json& overrides);
 // Disabled registrations remain manageable even when their package is unavailable.
 Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead = nullptr, ManifestSnapshot* snapshot = nullptr);
-std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
+std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep,
+    ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
+// For RegistryCommand only. The replaced entry is not runnable until revalidated.
+std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original);
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order);
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings,

@@ -133,7 +133,7 @@ std::string EncodeContext(Json& context, Json& config) {
         ~Restore() { destination.Swap(source); }
     } restore{slot, config};
     slot.Swap(config);
-    return automation::WriteJson(context);
+    return automation::WriteBoundedJson(context, rules::JsonBytes, "context-too-large");
 }
 AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, const std::wstring& runId, unsigned attempt, ULONGLONG globalDeadline, std::map<companions::Kind, std::wstring>& hosts, bool checker, PendingChecker* pending) {
     const auto began = GetTickCount64();
@@ -177,7 +177,6 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
         chat[L"readiness"] = Json(L"unknown");
         context[L"chatgpt"] = std::move(chat);
         const auto bytes = EncodeContext(context, e.config);
-        if (bytes.size() > rules::JsonBytes) throw Invalid("context-too-large");
         // The child only needs a complete, closed file for this attempt. Its
         // context is discarded afterwards and does not need to survive power loss.
         Handle file(CreateFileW(files.context.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
@@ -202,9 +201,7 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
             const wchar_t* prefix = e.kind == companions::Kind::PowerShell ? L"-NoLogo -NoProfile -File " : e.kind == companions::Kind::Wsh ? L"//Nologo " : e.kind == companions::Kind::Jar ? L"-jar " : L"";
             tail = prefix + automation::Quote(e.target);
         }
-        std::map<std::wstring, std::wstring> variables{{Guard, L"1"}, {L"CGL_CHAIN_PROTOCOL", std::to_wstring(rules::ChainProtocol)}, {L"CGL_CONTEXT_FILE", files.context},
-            {L"CGL_LAUNCHER_PATH", options.launcher}, {L"CGL_LAUNCHER_VERSION", automation::FromUtf8(APP_VERSION_TEXT)}, {L"CGL_RUN_ID", runId}, {L"CGL_ENTRY_ID", e.id}, {L"CGL_ATTEMPT", std::to_wstring(attempt)}};
-        if (e.kind == companions::Kind::Batch) { variables[L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH"] = e.target; tail = L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\""; }
+        if (e.kind == companions::Kind::Batch) { tail = L"/d /v:off /s /c \"\"%CHATGPT_PROXY_LAUNCHER_BATCH_PATH%\"\""; }
         else for (const auto& arg : e.arguments) { if (!tail.empty()) tail += L' '; tail += automation::Quote(arg); }
         std::wstring command = automation::Quote(program) + (tail.empty() ? L"" : L" " + tail);
         if (command.size() + 1 > 32767) throw Invalid("command-too-long");
@@ -217,7 +214,19 @@ AttemptResult Attempt(Entry& e, const RunOptions& options, const Json& info, con
             attributes.Job(job.value); sx.lpAttributeList = attributes.value; sx.StartupInfo.cb = sizeof(sx); flags |= EXTENDED_STARTUPINFO_PRESENT;
         }
         if (e.hidden) { flags |= CREATE_NO_WINDOW; sx.StartupInfo.dwFlags = STARTF_USESHOWWINDOW; sx.StartupInfo.wShowWindow = SW_HIDE; }
-        auto env = Environment(variables); PROCESS_INFORMATION pi{};
+        // All views, including the numeric temporaries, live through this call.
+        auto env = Environment({
+            {Guard, L"1"},
+            {L"CGL_CHAIN_PROTOCOL", std::to_wstring(rules::ChainProtocol)},
+            {L"CGL_CONTEXT_FILE", files.context},
+            {L"CGL_LAUNCHER_PATH", options.launcher},
+            {L"CGL_LAUNCHER_VERSION", automation::FromUtf8(APP_VERSION_TEXT)},
+            {L"CGL_RUN_ID", runId},
+            {L"CGL_ENTRY_ID", e.id},
+            {L"CGL_ATTEMPT", std::to_wstring(attempt)},
+            {L"CHATGPT_PROXY_LAUNCHER_BATCH_PATH", e.target, e.kind == companions::Kind::Batch}
+        });
+        PROCESS_INFORMATION pi{};
         const auto now = GetTickCount64();
         // Pin verification, deployment discovery or slow temporary storage may
         // consume the remaining time after the initial schedule check.

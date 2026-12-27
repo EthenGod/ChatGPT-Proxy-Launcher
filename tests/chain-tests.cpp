@@ -265,6 +265,42 @@ static ULONGLONG CpuTime() {
     FILETIME born{}, end{}, kernel{}, user{}; GetProcessTimes(GetCurrentProcess(), &born, &end, &kernel, &user);
     return (static_cast<ULONGLONG>(kernel.dwHighDateTime) << 32) + kernel.dwLowDateTime + (static_cast<ULONGLONG>(user.dwHighDateTime) << 32) + user.dwLowDateTime;
 }
+static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
+    Case item(base, L"registration", self, L"task");
+    item.Register();
+    auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
+    request[L"overrides"][L"config"][L"padding"] = Json(std::wstring(24000, L'x'));
+    auto configure = [&] {
+        bool committed = false;
+        auto warnings = Json::Array();
+        chain::RegistryCommand(L"companion-configure", item.paths, L"", L"", request, false, committed, warnings);
+        return committed;
+    };
+    REQUIRE(configure());
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    std::array<double, 15> times{};
+    size_t calls = 0, bytes = 0;
+    for (auto& time : times) {
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        {
+            memory_fault::Scope scope;
+            REQUIRE(!configure());
+            calls = memory_fault::calls;
+            bytes = memory_fault::bytes;
+        }
+        QueryPerformanceCounter(&end);
+        time = (end.QuadPart - begin.QuadPart) * 1000.0 / frequency.QuadPart;
+    }
+    std::sort(times.begin(), times.end());
+    printf("REGISTRY unchanged overrides: %zu allocations, %zu requested bytes; p50=%.3f ms (24 KB config, 15 checks)\n",
+        calls, bytes, times[times.size() / 2]);
+    const auto records = chain::ReadRegistry(item.paths.defaultDirectory);
+    REQUIRE(records.size() == 1 && records.front().error.empty());
+    REQUIRE(records.front().entry.config.At(L"padding").String().size() == 24000);
+    return 0;
+}
 static int ContextBenchmark(const std::wstring& base, const std::wstring& self) {
     LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
     std::vector<double> times;
@@ -333,15 +369,17 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (!Env(L"CGL_CONTEXT_FILE").empty()) return Fixture(argc, argv);
         const bool benchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark");
+        const bool registration = argc == 3 && !wcscmp(argv[2], L"--benchmark-registration");
         const bool contextBenchmark = argc == 3 && !wcscmp(argv[2], L"--benchmark-context");
         const bool routeTest = argc == 3 && !wcscmp(argv[2], L"--chatroute");
-        if (argc != 2 && !benchmark && !contextBenchmark && !routeTest) return 2;
+        if (argc != 2 && !benchmark && !contextBenchmark && !registration && !routeTest) return 2;
         REQUIRE(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
         SetEnvironmentVariableW(L"CHATGPT_PROXY_LAUNCHER_COMPANION", nullptr);
         const auto base = Join(argv[1], L"chain-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         REQUIRE(CreateDirectoryW(base.c_str(), nullptr)); wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
         protocolTempRoot = base + L"\\";
         if (routeTest) { const auto code = chatroute_tests::Run(base, self); CoUninitialize(); return code; }
+        if (registration) { const auto code = RegistrationBenchmark(base, self); CoUninitialize(); return code; }
         if (benchmark || contextBenchmark) elevationTest = ElevationTest::Actual;
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
@@ -357,6 +395,28 @@ int wmain(int argc, wchar_t** argv) {
             const auto retry = automation::ParseJson(chain::EncodeContext(context, config));
             REQUIRE(automation::WriteJson(retry.At(L"input").At(L"config")) == expected);
             REQUIRE(automation::WriteJson(config) == expected);
+            Json large(std::wstring(12000, L'\n'));
+            try { (void)chain::EncodeContext(context, large); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "context-too-large"); }
+            REQUIRE(large.text == std::wstring(12000, L'\n'));
+            REQUIRE(context.At(L"input").At(L"config").type == Json::Type::Null);
+        }
+        {
+            const std::wstring maximum = L"2147483647.2147483647.2147483647";
+            const std::wstring zero = L"0.0.0";
+            {
+                memory_fault::Scope fault(0);
+                REQUIRE(chain::CompareVersion(maximum, zero) == 1);
+                REQUIRE(chain::CompareVersion(zero, maximum) == -1);
+                REQUIRE(chain::CompareVersion(maximum, maximum) == 0);
+            }
+            for (auto bad : {L"", L"1", L"1.2", L"0..0", L".2.0", L"1.2.", L"1.2.3.", L"1.2.3.4",
+                L"1.2.+3", L"1.02.3", L"０.0.0", L"21474836470.0.0", L"0.1.999999999x"}) {
+                try { chain::CompareVersion(bad, zero); REQUIRE(false); }
+                catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-version"); }
+            }
+            try { chain::CompareVersion(L"0.2147483648.0", zero); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "version-overflow"); }
         }
         {
             const auto resultPath = Join(base, L"failed-folder-result.json");
@@ -384,9 +444,8 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(GetFileAttributesW(Join(unreadablePolicy.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
         {
             syntheticEnvironment = L"Alpha=old\0=C:=C:\\example\0Keep=value\0";
-            const std::map<std::wstring, std::wstring> changes{{L"alpha", L"新 值"}, {L"Beta", L"a=b"}};
             const wchar_t expected[] = L"=C:=C:\\example\0Alpha=新 值\0Beta=a=b\0Keep=value\0";
-            const auto block = chain::Environment(changes);
+            const auto block = chain::Environment({{L"alpha", L"新 值"}, {L"Beta", L"a=b"}, {L"Unused", L"disabled", false}});
             REQUIRE(block == std::vector<wchar_t>(expected, expected + _countof(expected)));
             syntheticEnvironment = L"\0";
             REQUIRE(chain::Environment({}) == std::vector<wchar_t>({0, 0}));
@@ -568,6 +627,37 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(task.Call(L"companion-register", Json::Object(), true).At(L"exitCode").Integer(0, 255) == 0);
         REQUIRE(task.Call(L"companion-remove").At(L"exitCode").Integer(0, 255) == 0 && chain::ReadRegistry(task.paths.defaultDirectory).empty());
         REQUIRE(GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(Join(task.package, L"Addon.exe").c_str()) != INVALID_FILE_ATTRIBUTES);
+        {
+            Case edit(base, L"replace-one", self, L"task");
+            edit.Register();
+            std::string bytes;
+            const auto pending = chain::ReadRegistryForEdit(edit.paths.defaultDirectory, L"org.example.addon", bytes);
+            REQUIRE(pending.size() == 1 && !pending.front().error.empty() && !bytes.empty());
+            const auto& file = pending.front().path;
+            REQUIRE(bytes == automation::ReadBytes(file));
+            auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
+            auto warnings = Json::Array();
+            bool committed = false;
+            auto save = [&](const std::string& expected) {
+                chain::RegistryCommand(L"companion-configure", edit.paths, L"", L"", request, false, committed, warnings, &expected);
+            };
+            try { save(bytes + "\n"); REQUIRE(false); }
+            catch (const automation::IoError& ex) { REQUIRE(ex.code == ERROR_RETRY); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            request[L"overrides"][L"config"][L"large"] = Json(std::wstring(12000, L'\n'));
+            try { save(bytes); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "registration-too-large"); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            request[L"overrides"][L"config"] = Json::Object();
+            edit.document[L"version"] = Json(L"bad"); edit.Save();
+            try { save(bytes); REQUIRE(false); }
+            catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-version"); }
+            REQUIRE(!committed && automation::ReadBytes(file) == bytes);
+            edit.document[L"version"] = Json(L"1.2.3"); edit.Save();
+            save(bytes);
+            const auto checked = chain::ReadRegistry(edit.paths.defaultDirectory);
+            REQUIRE(committed && checked.size() == 1 && checked.front().error.empty() && checked.front().entry.version == L"1.2.3");
+        }
         Case unsafe(base, L"unsafe", self, L"task", false, 2); REQUIRE(unsafe.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 20);
         unsafe.document[L"retry"][L"maxAttempts"] = Json::Number(1); unsafe.document[L"entry"][L"path"] = Json(L"..\\outside.exe"); unsafe.Save();
         REQUIRE(unsafe.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 20);
@@ -604,6 +694,14 @@ int wmain(int argc, wchar_t** argv) {
             add(L"org.example.c", nullptr, L"org.example.z");
             add(L"org.example.z", L"high", nullptr);
             add(L"org.example.a", L"high", L"org.example.b", true);
+            std::string beforeEdit;
+            const auto graph = chain::ReadRegistryForEdit(mixed.paths.defaultDirectory, L"org.example.a", beforeEdit);
+            REQUIRE(graph.size() == 4 && graph[0].id == L"org.example.a" && !beforeEdit.empty());
+            REQUIRE(!graph[0].error.empty() && graph[0].json.type == Json::Type::Object);
+            for (size_t i = 1; i < graph.size(); ++i) {
+                REQUIRE(graph[i].error.empty() && graph[i].json.type == Json::Type::Null);
+                REQUIRE(!graph[i].entry.version.empty());
+            }
             REQUIRE(mixed.Call(L"companion-register").At(L"code").String() == L"launcher-v2-required");
             REQUIRE(CopyFileW(self,Join(mixed.package,L"Other.exe").c_str(),TRUE));
             REQUIRE(setup::AddCompanionProgram(mixed.paths,Join(mixed.package,L"Other.exe")));

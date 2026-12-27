@@ -63,7 +63,7 @@ Json Summary(const Record& r) {
     return j;
 }
 void Warn(Json& warnings, PCWSTR code, const std::wstring& message = L"") {
-    auto warning = Json::Object(); warning[L"code"] = Json(code); warning[L"message"] = Json(message); warnings.array.push_back(warning);
+    auto warning = Json::Object(); warning[L"code"] = Json(code); warning[L"message"] = Json(message); warnings.array.push_back(std::move(warning));
 }
 Record ReadOwned(const std::wstring& path, const std::wstring& id, std::string& bytes) {
     Record r; r.path = path; r.id = id; bytes = automation::ReadBytes(path);
@@ -75,8 +75,11 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
     const std::string* expectedRecord) {
     auto data = Json::Object(); committed = false;
     if (operation == L"companion-list") {
-        const auto records = ReadRegistry(paths.defaultDirectory);
-        data[L"entries"] = Json::Array(); for (const auto& r : records) data[L"entries"].array.push_back(Summary(r)); return data;
+        const auto records = ReadRegistry(paths.defaultDirectory, RegistrationJson::Discard);
+        auto& entries = data[L"entries"] = Json::Array();
+        entries.array.reserve(records.size());
+        for (const auto& record : records) entries.array.push_back(Summary(record));
+        return data;
     }
     std::wstring id = inputId; Entry candidate; Json overrides = Json::Object();
     if (operation == L"companion-register") { candidate = ReadManifest(manifest); id = candidate.id; }
@@ -91,7 +94,8 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
     const bool disabling = operation == L"companion-configure" && overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool();
     const bool recovery = disabling || operation == L"companion-remove";
     std::vector<Record> records;
-    try { records = ReadRegistry(paths.defaultDirectory); }
+    std::string original;
+    try { records = ReadRegistryForEdit(paths.defaultDirectory, id, original); }
     catch (...) {
         if (!recovery) throw;
         // Recovery addresses exactly one owned record, without trusting the rest of the registry.
@@ -111,10 +115,14 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         }
     } else if (exists) {
         OwnedRecord(*current); previous = automation::ReadBytes(current->path);
-        if (!automation::SameJson(automation::ParseJson(previous), current->json)) throw Invalid("registration-changed");
+        // Always re-read. Equal bytes already passed the parser. A formatting-only
+        // edit is allowed by the protocol unless the caller pinned exact bytes.
+        if (previous != original && !automation::SameJson(automation::ParseJson(previous), current->json))
+            throw Invalid("registration-changed");
     }
     if (expectedRecord && (!exists || *expectedRecord != previous)) throw automation::IoError(ERROR_RETRY);
     data[L"id"] = Json(id);
+    const Entry* replacement = nullptr;
     if (operation == L"companion-remove") {
         if (exists) { RemoveRecord(path, previous); committed = true; }
     } else {
@@ -123,7 +131,9 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
             candidate = ReadRegisteredEntry(id, current->json.At(L"manifestPath").String(), overrides);
         } else if (exists) {
             if (!replace && !automation::SamePath(candidate.manifestPath, current->json.At(L"manifestPath").String())) throw automation::IoError(ERROR_ALREADY_EXISTS);
-            overrides = current->json.At(L"overrides"); candidate = ReadRegisteredEntry(id, candidate.manifestPath, overrides);
+            if (!current->json.Has(L"overrides")) throw Invalid("missing-field");
+            overrides = std::move(current->json[L"overrides"]);
+            candidate = ReadRegisteredEntry(id, candidate.manifestPath, overrides);
         }
         if (candidate.id != id) throw Invalid("manifest-id-changed");
         if (!exists && records.size() >= rules::Entries) throw Invalid("entry-limit");
@@ -135,23 +145,34 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
                 throw Invalid("launcher-v2-required");
         }
         if (candidate.enabled) CheckLegacy(paths, candidate);
-        Record proposed; proposed.id = id; proposed.path = path; proposed.entry = candidate; proposed.json = Json::Object();
-        proposed.json[L"schemaVersion"] = Json::Number(rules::RegistrySchema); proposed.json[L"managedBy"] = Json(rules::ManagedBy);
-        proposed.json[L"id"] = Json(id); proposed.json[L"manifestPath"] = Json(candidate.manifestPath); proposed.json[L"overrides"] = overrides;
-        if (exists) *current = proposed; else records.push_back(proposed);
-        std::vector<size_t> order; if (candidate.enabled && !SortEntries(records, order)) throw Invalid("invalid-graph");
-        if (candidate.enabled) for (const auto& dep : candidate.dependencies) {
+        // Complete any vector growth before taking references. Only the local
+        // graph changes here. The original bytes stay available for AtomicRecord.
+        auto& proposed = exists ? *current : records.emplace_back();
+        proposed.id = id;
+        proposed.path = path;
+        proposed.error.clear();
+        proposed.entry = std::move(candidate);
+        replacement = &proposed.entry;
+        proposed.json = Json::Object();
+        proposed.json[L"schemaVersion"] = Json::Number(rules::RegistrySchema);
+        proposed.json[L"managedBy"] = Json(rules::ManagedBy);
+        proposed.json[L"id"] = Json(id);
+        proposed.json[L"manifestPath"] = Json(replacement->manifestPath);
+        proposed.json[L"overrides"] = std::move(overrides);
+        std::vector<size_t> order;
+        if (replacement->enabled && !SortEntries(records, order)) throw Invalid("invalid-graph");
+        if (replacement->enabled) for (const auto& dep : replacement->dependencies) {
             const auto found = std::find_if(records.begin(), records.end(), [&](const Record& r) { return r.id == dep.id; });
             if (found == records.end() || !found->error.empty() || !found->entry.enabled
                 || (!dep.minimumVersion.empty() && CompareVersion(found->entry.version, dep.minimumVersion) < 0)) throw Invalid("dependency-unavailable");
         }
-        const auto bytes = automation::WriteJson(proposed.json);
+        const auto bytes = automation::WriteBoundedJson(proposed.json, rules::JsonBytes, "registration-too-large");
         if (!exists || bytes != previous) { AtomicRecord(path, bytes, exists ? &previous : nullptr); committed = true; }
     }
     for (const auto& r : records) {
         if (!r.error.empty() || !r.entry.enabled || r.id == id) continue;
-        for (const auto& dep : r.entry.dependencies) if (dep.id == id && (operation == L"companion-remove" || !candidate.enabled
-            || (!dep.minimumVersion.empty() && CompareVersion(candidate.version, dep.minimumVersion) < 0))) {
+        for (const auto& dep : r.entry.dependencies) if (dep.id == id && (!replacement || !replacement->enabled
+            || (!dep.minimumVersion.empty() && CompareVersion(replacement->version, dep.minimumVersion) < 0))) {
             Warn(warnings, L"dependency-unavailable", r.id);
         }
     }
