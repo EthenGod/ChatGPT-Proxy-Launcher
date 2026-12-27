@@ -86,9 +86,9 @@ static void TestRemoveUnchangedFile(const std::wstring& path, std::string_view e
     }
     RemoveUnchangedFile(path, expected, revision);
 }
-static void TestCheckPlainPath(const std::wstring& path) {
+static DWORD TestCheckPlainPath(const std::wstring& path) {
     if (redirectedPath && SamePath(path, redirectedPath)) throw Invalid("redirected-path");
-    CheckPlainPath(path);
+    return CheckPlainPath(path);
 }
 }
 static bool AllowFileCommit() {

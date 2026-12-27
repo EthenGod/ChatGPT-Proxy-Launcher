@@ -90,8 +90,11 @@ int wmain(int argc, wchar_t** argv) {
             fileIdError = ERROR_SUCCESS;
         }
         const auto changed = root + L"\\changed.json"; Write(changed, "foreign");
+        REQUIRE(automation::CheckPlainPath(root) & FILE_ATTRIBUTE_DIRECTORY);
+        REQUIRE(automation::CheckPlainPath(changed) == GetFileAttributesW(changed.c_str()));
         REQUIRE(automation::CheckPathUnderRoot(changed, root) != INVALID_FILE_ATTRIBUTES);
         const auto absent = root + L"\\absent.json";
+        REQUIRE(automation::CheckPlainPath(absent) == INVALID_FILE_ATTRIBUTES);
         REQUIRE(automation::CheckPathUnderRoot(absent, root) == INVALID_FILE_ATTRIBUTES);
         std::string bytes = "stale";
         REQUIRE(!automation::ReadOptionalBytes(absent, bytes, 64) && bytes.empty());
@@ -105,6 +108,10 @@ int wmain(int argc, wchar_t** argv) {
         for (DWORD code : {ERROR_SUCCESS, ERROR_ACCESS_DENIED}) {
             inspectionError = code;
             DWORD failed = ERROR_SUCCESS;
+            try { REQUIRE(automation::CheckPlainPath(absent) == FILE_ATTRIBUTE_NORMAL); }
+            catch (const automation::IoError& e) { failed = e.code; }
+            REQUIRE(failed == code);
+            failed = ERROR_SUCCESS;
             try { automation::ReadOptionalBytes(absent, bytes, 64); }
             catch (const automation::IoError& e) { failed = e.code; }
             REQUIRE(failed == (code ? code : ERROR_FILE_NOT_FOUND));

@@ -113,6 +113,7 @@ $files = @(
     'src/AppVersion.h'
     'src/ReleaseVersion.h'
     'src/UpdateCheck.h'
+    'src/UpdateRepair.h'
     'src/UpdateRuntime.h'
     'src/UpdateSchedule.h'
     'src/SetupUpdate.h'

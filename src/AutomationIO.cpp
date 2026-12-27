@@ -112,7 +112,7 @@ DWORD CheckPlainComponents(std::wstring full) {
     }
 }
 }
-void CheckPlainPath(const std::wstring& path) { CheckPlainComponents(FullPath(path)); }
+DWORD CheckPlainPath(const std::wstring& path) { return CheckPlainComponents(FullPath(path)); }
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory) {
     auto file = FullPath(target);
     auto folder = FullPath(directory);

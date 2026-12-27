@@ -10,7 +10,7 @@
 #include <thread>
 
 #ifdef LAUNCHER_TOML_REPAIR
-extern "C" size_t repair_mcp(const wchar_t*,size_t,const char*,size_t,const char*,size_t,BYTE*,size_t);
+#include "UpdateRepair.h"
 #endif
 
 namespace updates {
@@ -33,9 +33,7 @@ bool RepairTools(const setup::Paths& paths) {
     if (home.empty() || !companions::LocalPath(home.c_str())) return false;
     const auto path=setup::Join(home,L"config.toml");
     const auto receipt=path+L".launcher-owner";
-    automation::CheckPlainPath(receipt);
-    if (GetFileAttributesW(receipt.c_str())==INVALID_FILE_ATTRIBUTES)
-        return GetLastError()==ERROR_FILE_NOT_FOUND || GetLastError()==ERROR_PATH_NOT_FOUND;
+    if (automation::CheckPlainPath(receipt)==INVALID_FILE_ATTRIBUTES) return true;
     automation::UserLock lock;
     if (lock.Acquire(path,50)) return false;
     automation::Handle pin(CreateFileW(receipt.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
@@ -43,14 +41,10 @@ bool RepairTools(const setup::Paths& paths) {
     if (!pin) return false;
     const auto header=automation::ReadBytes(receipt,256);
     if (header=="launcher-disabled") return true;
-    automation::CheckPlainPath(path);
-    const auto input=automation::ReadBytes(path,1024*1024);
-    std::vector<BYTE> output(1024*1024);
-    const auto n=repair_mcp(home.data(),home.size(),input.data(),input.size(),header.data(),header.size(),
-        output.data(),output.size());
-    if (!n || n>output.size()) return false;
-    output.resize(n);
-    if (input.size()==n && !memcmp(input.data(),output.data(),n)) return true;
+    const auto input=automation::ReadBytes(path,repair::Limit);
+    std::vector<BYTE> output;
+    if (!repair::Plan(home,input,header,output)) return false;
+    if (output.empty()) return true;
     return static_cast<bool>(setup::ReplaceCodexConfig(path,{input.begin(),input.end()},output,L"",nullptr));
 #else
     (void)paths;
@@ -104,7 +98,6 @@ int CheckInstalled() {
     if (instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0)) return 0;
     const auto file=PathVariable(L"CGL_CONTEXT_FILE");
     Require(!file.empty() && companions::LocalPath(file.c_str()));
-    automation::CheckPlainPath(file);
     const auto payload=automation::ParseJson(automation::ReadBytes(file));
     Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
         payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());

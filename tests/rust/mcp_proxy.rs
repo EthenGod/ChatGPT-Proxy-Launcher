@@ -323,7 +323,11 @@ fn automatic_repair_preserves_desktop_edits_and_checks_service_identity() {
     let bytes = read(&home.join("config.toml")).unwrap();
     let header = bytes.split(|&c| c == b'\n').next().unwrap();
     let reset=b"# new desktop\n[mcp_servers.example]\ncommand='demo'\nenv_vars=['KEEP','HTTP_PROXY']\n[mcp_servers.fresh]\ncommand='other'\n";
+    let unchanged = repair_document(&home, &bytes, header).unwrap();
+    assert!(matches!(unchanged, Cow::Borrowed(_)));
+    assert_eq!(unchanged.as_ptr(), bytes.as_ptr());
     let repaired = repair_document(&home, reset, header).unwrap();
+    assert!(matches!(repaired, Cow::Owned(_)));
     let text = std::str::from_utf8(&repaired).unwrap();
     assert!(text.contains("# new desktop") && text.contains("KEEP"));
     let doc = parse(&repaired).unwrap();

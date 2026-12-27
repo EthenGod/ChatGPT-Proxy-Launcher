@@ -39,7 +39,7 @@ fn same_tool(name: &str, old: &Item, now: &Item) -> bool {
     package(first).is_some_and(|a| Some(a) == package(last))
 }
 
-fn repair_document(home: &Path, current: &[u8], header: &[u8]) -> Result<Vec<u8>> {
+fn repair_document<'a>(home: &Path, current: &'a [u8], header: &[u8]) -> Result<Cow<'a, [u8]>> {
     let marker = std::str::from_utf8(header).map_err(|_| CHANGED)?;
     let mut pieces = marker.strip_prefix(MARK).ok_or(CHANGED)?.split_whitespace();
     let id = pieces.next().ok_or(CHANGED)?;
@@ -72,8 +72,8 @@ fn repair_document(home: &Path, current: &[u8], header: &[u8]) -> Result<Vec<u8>
     if body.is_empty() || body.contains(MARK) {
         return Err(CHANGED);
     }
-    if digest(body.as_bytes()) == managed_hash && text.starts_with(MARK) {
-        return Ok(current.to_vec());
+    if text.starts_with(MARK) && digest(body.as_bytes()) == managed_hash {
+        return Ok(Cow::Borrowed(current));
     }
     let saved = saved_body(home, &original, body.as_bytes(), managed_hash).or_else(|_| {
         for target in [
@@ -224,16 +224,11 @@ fn repair_document(home: &Path, current: &[u8], header: &[u8]) -> Result<Vec<u8>
     } else {
         b"\n".as_slice()
     };
-    let data = [
-        &current[..current.len() - body_bytes(current).len()],
-        header,
-        newline,
-        rendered.as_slice(),
-    ]
-    .concat();
-    if data.len() > LIMIT {
+    let prefix = &current[..current.len() - body_bytes(current).len()];
+    if prefix.len() + header.len() + newline.len() + rendered.len() > LIMIT {
         return Err(INVALID);
     }
+    let data = [prefix, header, newline, rendered.as_slice()].concat();
     baseline(home, &data)?;
-    Ok(data)
+    Ok(Cow::Owned(data))
 }

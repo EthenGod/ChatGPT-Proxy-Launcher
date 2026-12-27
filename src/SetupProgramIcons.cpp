@@ -84,12 +84,10 @@ std::wstring LocalResource(std::wstring path, const std::wstring& item, const st
     try {
         path = automation::FullPath(path);
         if (ClassifyProgramDrive(path) != ProgramDrive::Local) return {};
-        if (isolatedRoot.empty()) automation::CheckPlainPath(path);
-        else automation::CheckPathUnderRoot(path, isolatedRoot);
+        const auto attrs = isolatedRoot.empty() ? automation::CheckPlainPath(path) : automation::CheckPathUnderRoot(path, isolatedRoot);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE))) return {};
     } catch (const automation::Invalid&) { return {}; }
       catch (const automation::IoError&) { return {}; }
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE))) return {};
     return path;
 }
 

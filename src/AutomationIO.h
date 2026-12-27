@@ -28,7 +28,8 @@ bool SamePath(const std::wstring& a, const std::wstring& b);
 std::wstring FullPath(const std::wstring& path);
 std::wstring ParentPath(const std::wstring& path);
 std::wstring Quote(const std::wstring& value);
-void CheckPlainPath(const std::wstring& path); // Reject existing reparse points; no writes.
+// Reject existing reparse points. Only a missing leaf/path returns INVALID_FILE_ATTRIBUTES.
+DWORD CheckPlainPath(const std::wstring& path);
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory);
 // Strict descendant. Return the checked leaf attributes, or INVALID_FILE_ATTRIBUTES if absent.
 DWORD CheckPathUnderRoot(const std::wstring& path, const std::wstring& root);

@@ -1,10 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "MemoryFault.h"
 #include "../src/UpdateRuntime.h"
+#include "../src/UpdateRepair.h"
 #include <cstdio>
 #include <chrono>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
+// Only synthesize the backup. Never read CODEX_HOME or change a real configuration.
+int RepairPlan(PCWSTR base) {
+    using namespace updates::repair;
+    const auto home = std::wstring(base) + L"\\repair-" + std::to_wstring(GetCurrentProcessId())
+        + L"-" + std::to_wstring(GetTickCount64());
+    TEST(CreateDirectoryW(home.c_str(), nullptr));
+    const std::string original = "[mcp_servers.example]\ncommand='demo'\n";
+    const auto managed = original + "env_vars = [\"HTTP_PROXY\", \"HTTPS_PROXY\", \"ALL_PROXY\", \"NO_PROXY\", \"NODE_USE_ENV_PROXY\"]\n";
+    const auto backup = home + L"\\config.toml.launcher-" + std::wstring(32, L'a') + L".bak";
+    {
+        automation::Handle file(CreateFileW(backup.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        DWORD written = 0;
+        TEST(file && WriteFile(file.value, original.data(), static_cast<DWORD>(original.size()), &written, nullptr));
+        TEST(written == original.size());
+    }
+    const auto receipt = [&](std::string_view backupBytes) {
+        return "# ChatGPT Launcher MCP v1 " + std::string(32, 'a') + " "
+            + automation::Utf8(setup::programs::Sha256(backupBytes)) + " " + automation::Utf8(setup::programs::Sha256(managed));
+    };
+    const auto header = receipt(original);
+    const auto active = header + "\n" + managed;
+    std::vector<BYTE> output;
+    {
+        memory_fault::Scope fail(0);
+        TEST(Plan(home, active, header, output) && output.empty() && !memory_fault::calls);
+        TEST(!Plan(home, original, header, output) && output.empty() && memory_fault::calls == 1);
+    }
+    TEST(!Plan(home, {}, header, output) && !Plan(home, original, {}, output));
+    TEST(!Plan(home, std::string(Limit + 1, 'a'), header, output) && output.empty());
+    TEST(!Plan(home, original, std::string(257, 'a'), output) && output.empty());
+    const auto bad = receipt(original + "# changed");
+    TEST(!Plan(home, bad + "\n" + managed, bad, output) && output.empty());
+    TEST(!Plan(home, "[mcp_servers.example]\ncommand='other'\n", header, output) && output.empty());
+    TEST(Plan(home, original, header, output));
+    TEST(output.size() == active.size() && !memcmp(output.data(), active.data(), output.size()));
+    TEST(!Plan(home, original, header, output)); // A previous plan must not be appended to or overwritten.
+    TEST(output.size() == active.size() && !memcmp(output.data(), active.data(), output.size()));
+    puts("PASS offline MCP repair: Rust/C++ byte match, no unchanged output, allocation failure, limits and service identity");
+    return 0;
+}
 // Read resources by ID. A matching byte sequence elsewhere in an EXE does not count.
 struct Image {
     HMODULE module;
@@ -34,6 +76,7 @@ int Resources(PCWSTR setupPath,PCWSTR launcherPath,PCWSTR helperPath,PCWSTR poli
 }
 
 int wmain(int argc,wchar_t** argv) {
+    if (argc==3 && !wcscmp(argv[1],L"--repair")) return RepairPlan(argv[2]);
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
     const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
     TEST(benchmark || argc==1);
