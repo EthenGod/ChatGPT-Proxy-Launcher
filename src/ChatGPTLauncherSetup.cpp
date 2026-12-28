@@ -1435,11 +1435,11 @@ void App::DrawControl(HWND control, HDC dc) {
         const bool heart = id == ProjectButton;
         const bool pink = heart && enabled && !contrast;
         const float intensity = enabled ? (pressed ? 1.0f : hover) : 0.0f;
-        COLORREF fill = Blend(colors.surface, colors.hover, intensity), edge = colors.divider;
+        const COLORREF fill = Blend(colors.surface, colors.hover, intensity);
+        COLORREF edge = colors.divider;
         if (pink) {
             const auto base = dark ? RGB(32,19,24) : RGB(254,247,249);
             textColor = dark ? RGB(254,188,211) : RGB(234,74,138);
-            fill = Blend(base, dark ? RGB(56,21,37) : RGB(255,233,240), intensity);
             edge = Blend(base, textColor, .42f + .20f * intensity);
         }
         const float phase = heart && projectPulse ? static_cast<float>(now % 3600) / 1800.0f - 1.0f : 1.0f;

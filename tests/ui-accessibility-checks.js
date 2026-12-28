@@ -165,11 +165,14 @@ async page => {
           const selected = getComputedStyle(document.querySelector('.segment[data-checked]'));
           const card = getComputedStyle(document.querySelector('.settings-card'));
           const heart = document.querySelector('.project-button');
-          const box = heart.getBoundingClientRect();
-          if (box.width !== box.height || box.width < 36 || box.right >= document.querySelector('.appearance-controls').getBoundingClientRect().left)
+          const box = heart.getBoundingClientRect(), controls = document.querySelector('.appearance-controls');
+          const surface = getComputedStyle(heart, '::before');
+          if (box.width !== box.height || box.width < 36 || box.right >= controls.getBoundingClientRect().left)
             throw Error('Project button lost its square shape or overlaps the appearance controls');
+          if (!matchMedia('(forced-colors: active)').matches && surface.backgroundColor !== getComputedStyle(controls).backgroundColor)
+            throw Error('Project button surface differs from the adjacent controls');
           return { background: selected.backgroundColor, color: selected.color, border: card.borderTopColor,
-            heartAnimation: getComputedStyle(heart, '::before').animationName,
+            heartAnimation: surface.animationName,
             cardColor: card.color, transition: selected.transitionDuration, scheme: getComputedStyle(document.documentElement).colorScheme,
             reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, forced: matchMedia('(forced-colors: active)').matches,
             animations: document.getAnimations().filter(animation => animation.playState === 'running').length };
