@@ -553,7 +553,8 @@ static int LanguageTests(App& app, PCWSTR folder) {
         REQUIRE(reminderCalls == dialogs + 2 && app.editRevision == revision);
         const auto heart = app.Get(ProjectButton);
         REQUIRE(app.Text(ProjectButton) == l10n::Text("setup.project.hint"));
-        REQUIRE(GetNextDlgTabItem(app.window, app.Get(ThemeToggle), FALSE) == heart);
+        REQUIRE(GetNextDlgTabItem(app.window, heart, FALSE) == app.Get(LanguageButton));
+        REQUIRE(GetNextDlgTabItem(app.window, app.Get(LanguageButton), FALSE) == app.Get(ThemeToggle));
         const auto opened = folderCalls;
         openFolderSucceeds = true;
         SetFocus(heart);
@@ -594,10 +595,10 @@ static int LanguageTests(App& app, PCWSTR folder) {
                 }
                 RECT title{}, language{}, version{};
                 GetWindowRect(app.Get(Title), &title); GetWindowRect(app.Get(LanguageButton), &language); GetWindowRect(app.Get(SetupVersion), &version);
-                REQUIRE(title.right < language.left && (version.bottom <= language.top || version.top >= language.bottom || version.right < language.left));
                 RECT theme{}, support{};
                 GetWindowRect(app.Get(ThemeToggle), &theme); GetWindowRect(heart, &support);
-                REQUIRE(language.right < theme.left && theme.right < support.left && theme.top == support.top);
+                REQUIRE(title.right < support.left && (version.bottom <= support.top || version.top >= support.bottom || version.right < support.left));
+                REQUIRE(support.right < language.left && language.right < theme.left && theme.top == support.top);
                 REQUIRE(support.right - support.left == app.S(HeaderButtonHeight) && support.bottom == theme.bottom);
                 if (dpi == 96 && mode != 2) {
                     const std::wstring name = L"setup-" + std::wstring(l10n::Current().tag) + (advanced ? L"-advanced" : L"-main") + (mode ? L"-dark.png" : L"-light.png");

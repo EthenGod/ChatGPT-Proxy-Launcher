@@ -90,17 +90,21 @@ button svg { flex-shrink: 0; }
 .icon-button:hover:not(:disabled) { background: var(--gray-4); color: var(--gray-12); }
 /* Scale only the inset surface. The border grows inward without moving the heart or its hit area. */
 .icon-button.project-button {
+  --project-ink: color-mix(in srgb, var(--crimson-9) 90%, var(--crimson-6));
   position: relative; isolation: isolate; width: 40px; height: 40px; border: 0; border-radius: var(--radius-surface);
-  color: var(--red-11); background: color-mix(in srgb, var(--red-9) 42%, var(--gray-6));
+  color: var(--project-ink); background: color-mix(in srgb, var(--project-ink) 42%, var(--crimson-2));
 }
+:root.dark .project-button { --project-ink: color-mix(in srgb, var(--crimson-12) 65%, var(--crimson-11)); }
 .project-button::before {
   content: ''; position: absolute; inset: 1px; z-index: -1; border-radius: calc(var(--radius-surface) - 1px);
-  background: var(--gray-2); transition: background-color var(--motion-fast) ease-out;
+  background: var(--crimson-2); transition: background-color var(--motion-fast) ease-out;
 }
-.project-button svg { fill: transparent; transition: fill var(--motion-fast) ease-out; }
-.project-button:is(:hover, :focus-visible):not(:disabled) { color: var(--red-11); background: var(--red-8); }
-.project-button:is(:hover, :focus-visible):not(:disabled)::before { background: var(--red-3); }
-.project-button:is(:hover, :focus-visible):not(:disabled) svg { fill: var(--red-5); }
+.project-button svg { fill: var(--crimson-4); transition: fill var(--motion-fast) ease-out; }
+.project-button:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--project-ink); background: color-mix(in srgb, var(--project-ink) 62%, var(--crimson-2));
+}
+.project-button:is(:hover, :focus-visible):not(:disabled)::before { background: var(--crimson-3); }
+.project-button:is(:hover, :focus-visible):not(:disabled) svg { fill: var(--crimson-6); }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .project-button::before { animation: project-breathe 3.6s ease-in-out infinite; }
   .project-button:disabled::before, [inert] .project-button::before { animation-play-state: paused; }

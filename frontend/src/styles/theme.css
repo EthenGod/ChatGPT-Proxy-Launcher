@@ -2,9 +2,11 @@
 @import '@radix-ui/colors/gray.css';
 @import '@radix-ui/colors/blue.css';
 @import '@radix-ui/colors/red.css';
+@import '@radix-ui/colors/crimson.css';
 @import '@radix-ui/colors/gray-dark.css';
 @import '@radix-ui/colors/blue-dark.css';
 @import '@radix-ui/colors/red-dark.css';
+@import '@radix-ui/colors/crimson-dark.css';
 
 /* Scan JSX templates only. Plain TypeScript contains animation properties, not utility classes. */
 @source '../**/*.tsx';

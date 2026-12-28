@@ -564,6 +564,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {snapshot ? <span className="version-badge">{t('setup.version', { version: snapshot.setupVersion })}</span>
           : firstRead && <span data-skeleton-wait={!showLoading || undefined} className="skeleton-bar skeleton-version" aria-hidden="true" />}</div>
         <div className="header-actions">
+          <Hint label={t('setup.project.hint')}><Button className="icon-button project-button" aria-label={t('setup.project.hint')}
+            aria-haspopup="dialog" disabled={busy || loading} onClick={() => void openLocation('project')}>
+            <Heart size={18} aria-hidden="true" />
+          </Button></Hint>
           <div className="appearance-controls" data-detect-pending={detectionPhase === 'pending' || undefined}><ChoiceMenu label={t('ui.language')} value={language} onChange={changeLanguage} changeAfterClose disabled={appearanceLocked}
             items={[{ value: 'auto', label: t('setup.language.system') }, ...languageItems]} icon={<Globe2 size={16} />} variant="icon" />
             <Hint label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}><Button className="icon-button" onClick={() => {
@@ -571,10 +575,6 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
               transitionAppearance('theme', () => setDark(next)); void preferences(next, requestedLanguage.current)
             }} disabled={appearanceLocked} aria-label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}>{dark ? <Sun size={16} /> : <Moon size={16} />}</Button></Hint>
           </div>
-          <Hint label={t('setup.project.hint')}><Button className="icon-button project-button" aria-label={t('setup.project.hint')}
-            aria-haspopup="dialog" disabled={busy || loading} onClick={() => void openLocation('project')}>
-            <Heart size={18} aria-hidden="true" />
-          </Button></Hint>
         </div>
       </header>
       {firstRead ? <SetupSkeleton visible={showLoading} />

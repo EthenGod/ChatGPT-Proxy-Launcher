@@ -58,6 +58,12 @@ async page => {
     await modalKeyboard();
     await closeModal(project);
     await page.mouse.move(2, 2);
+    const appearance = page.locator('.appearance-controls button');
+    for (const index of [0, 1]) {
+      await key('Tab');
+      if (!await appearance.nth(index).evaluate(element => document.activeElement === element))
+        throw Error('Header tab order must be project, language, theme');
+    }
     const proxy = page.getByRole('switch', { name: '使用指定代理' });
     if (await proxy.getAttribute('aria-checked') !== 'true') {
       await tabTo(proxy); await key('Space');
@@ -160,7 +166,7 @@ async page => {
           const card = getComputedStyle(document.querySelector('.settings-card'));
           const heart = document.querySelector('.project-button');
           const box = heart.getBoundingClientRect();
-          if (box.width !== box.height || box.width < 36 || box.left < document.querySelector('.appearance-controls').getBoundingClientRect().right)
+          if (box.width !== box.height || box.width < 36 || box.right >= document.querySelector('.appearance-controls').getBoundingClientRect().left)
             throw Error('Project button lost its square shape or overlaps the appearance controls');
           return { background: selected.backgroundColor, color: selected.color, border: card.borderTopColor,
             heartAnimation: getComputedStyle(heart, '::before').animationName,

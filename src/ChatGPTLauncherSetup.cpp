@@ -342,9 +342,9 @@ void App::CreateControls() {
     const DWORD edit = WS_TABSTOP | ES_AUTOHSCROLL;
     add(Title, L"STATIC", l10n::Text("common.launcher"), label, 2);
     add(SetupVersion, L"STATIC", l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}).c_str(), label, 3);
+    add(ProjectButton, L"BUTTON", HelpText(ProjectButton), WS_TABSTOP | BS_OWNERDRAW);
     add(LanguageButton, L"BUTTON", l10n::Current().name, WS_TABSTOP | BS_OWNERDRAW);
     add(ThemeToggle, L"BUTTON", l10n::Text("setup.theme.light"), WS_TABSTOP | BS_OWNERDRAW);
-    add(ProjectButton, L"BUTTON", HelpText(ProjectButton), WS_TABSTOP | BS_OWNERDRAW);
     add(UpdateButton, L"BUTTON", l10n::Text("ui.update.check"), WS_TABSTOP | BS_OWNERDRAW, 3);
     add(State, L"STATIC", l10n::Text("setup.state.initial"), label, 3);
     add(StartTitle, L"STATIC", l10n::Text("setup.section.startup"), label, 1);
@@ -698,9 +698,12 @@ void App::Layout() {
     const int width = MulDiv(area.right, 96, static_cast<int>(dpi));
     const int inner = width - 96;
     const int languageWidth = std::clamp(CaptionWidth(LanguageButton, 0) + 40, 112, 180);
-    const int languageLeft = width - 128 - languageWidth;
+    constexpr int headerGap = 12;
+    const int themeLeft = width - 32 - HeaderButtonHeight;
+    const int languageLeft = themeLeft - headerGap - languageWidth;
+    const int projectLeft = languageLeft - headerGap - HeaderButtonHeight;
     const int titleWidth = CaptionWidth(Title, 2), versionWidth = CaptionWidth(SetupVersion, 3);
-    const int versionOffset = 44 + titleWidth + versionWidth > languageLeft - 16 ? 24 : 0;
+    const int versionOffset = 44 + titleWidth + versionWidth > projectLeft - 16 ? 24 : 0;
     const int updateWidth = UpdateWidth(width);
     const int stateHeight = StateHeight(width, updateWidth);
     headerOffset = versionOffset + stateHeight - 20;
@@ -716,9 +719,9 @@ void App::Layout() {
     };
     place(Title, 32, 24, titleWidth + 2, 34);
     place(SetupVersion, versionOffset ? 32 : 44 + titleWidth, versionOffset ? 64 : 39, versionWidth, 20);
+    place(ProjectButton, projectLeft, 24, HeaderButtonHeight, HeaderButtonHeight);
     place(LanguageButton, languageLeft, 24, languageWidth, HeaderButtonHeight);
-    place(ThemeToggle, width - 116, 24, HeaderButtonHeight, HeaderButtonHeight);
-    place(ProjectButton, width - 68, 24, HeaderButtonHeight, HeaderButtonHeight);
+    place(ThemeToggle, themeLeft, 24, HeaderButtonHeight, HeaderButtonHeight);
     place(State, 32, 66 + versionOffset, width - 76 - updateWidth, stateHeight);
     place(UpdateButton, width - 32 - updateWidth, 64 + versionOffset, updateWidth, 30);
     place(StartTitle, 32, 108, width - 64, 20, !advanced);
@@ -1430,9 +1433,15 @@ void App::DrawControl(HWND control, HDC dc) {
         SelectObject(dc, old); return;
     } else if (id == ThemeToggle || id == ProjectButton) {
         const bool heart = id == ProjectButton;
-        if (heart && enabled && !contrast) textColor = dark ? RGB(255,149,146) : RGB(206,44,49);
-        const COLORREF fill = enabled ? Blend(colors.surface, colors.hover, pressed ? 1.0f : hover) : colors.surface;
-        const COLORREF edge = heart && enabled && !contrast ? Blend(colors.divider, textColor, .5f) : colors.divider;
+        const bool pink = heart && enabled && !contrast;
+        const float intensity = enabled ? (pressed ? 1.0f : hover) : 0.0f;
+        COLORREF fill = Blend(colors.surface, colors.hover, intensity), edge = colors.divider;
+        if (pink) {
+            const auto base = dark ? RGB(32,19,24) : RGB(254,247,249);
+            textColor = dark ? RGB(254,188,211) : RGB(234,74,138);
+            fill = Blend(base, dark ? RGB(56,21,37) : RGB(255,233,240), intensity);
+            edge = Blend(base, textColor, .42f + .20f * intensity);
+        }
         const float phase = heart && projectPulse ? static_cast<float>(now % 3600) / 1800.0f - 1.0f : 1.0f;
         const float pulse = 1.0f - phase * phase;
         Rounded(dc, rect, S(HeaderButtonRadius), fill, focusVisible ? colors.accent : edge,
@@ -1454,6 +1463,12 @@ void App::DrawControl(HWND control, HDC dc) {
             path.AddBezier(0, -5, 3, -9, 8, -7, 8, -3);
             path.AddBezier(8, -3, 8, 1, 2, 5, 0, 7);
             path.CloseFigure();
+            if (pink) {
+                const auto tint = Blend(dark ? RGB(77,18,47) : RGB(254,220,231),
+                    dark ? RGB(109,37,69) : RGB(243,190,209), intensity);
+                Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(tint), GetGValue(tint), GetBValue(tint)));
+                graphics.FillPath(&brush, &path);
+            }
             graphics.DrawPath(&pen, &path);
         } else if (dark) {
             // Sun: switching from dark to light. Vector strokes stay crisp at every DPI.
