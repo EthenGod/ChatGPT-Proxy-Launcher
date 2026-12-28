@@ -698,10 +698,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         </span>}</div>
       <NoticeToasts manager={noticeManager} t={t} onOpen={item => { setSelectedNotice(item); openDialog('notice'); focusReturn.current = doneButton.current }} />
     </footer>
-    {dialog === 'feedback' ? <FeedbackDialog open={dialogOpen} focusReturn={focusReturn} service={service} t={t}
+    {/* Keep both roots mounted while closed so Base UI can animate the first open. */}
+    <FeedbackDialog open={dialogOpen && dialog === 'feedback'} focusReturn={focusReturn} service={service} t={t}
       onClose={() => setDialogOpen(false)} deployed={snapshot?.deployedVersion}
       errors={{ load: loadError?.issue, save: result, operation: notice?.error, validation: validationDetails, details: error }} />
-      : <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
+    <Modal open={dialogOpen && dialog !== 'feedback'} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
       description={text?.description && t(text.description)}
       actions={discard ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('ui.keepediting')}</Button><Button className="button danger-button" disabled={busy} onClick={() => void close()}>{t('ui.discard')}</Button></>
         : dialog === 'downgrade' ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
@@ -755,6 +756,6 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {noticeDetail && <p ref={observeTextReflow}>{typeof noticeDetail === 'string' ? noticeDetail : t(noticeDetail.message, noticeDetail.values)}</p>}
         {selectedNotice.error && errorDetails(selectedNotice.error)}
       </div>}
-    </Modal>}
+    </Modal>
   </div>
 }

@@ -27,18 +27,19 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
   service: SetupService; t: ReturnType<typeof translator>
 }) {
   const [summary, setSummary] = useState('')
-  const [recording, setRecording] = useState<boolean>()
+  const [recording, setRecording] = useState<boolean | 'loading'>()
   const [history, setHistory] = useState('')
   const [message, setMessage] = useState<MessageKey>()
   const [pending, setPending] = useState(false)
   const sequence = useRef(0)
   const cancel = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    if (!open) { setHistory(''); setSummary(''); return }
+    if (!open) return
     // Freeze the preview until dismissal. Background validation must not change what gets copied.
     setSummary(currentSummary(current))
-    setHistory(''); setMessage(undefined); setRecording(undefined)
+    setHistory(''); setMessage(undefined); setRecording('loading')
     void read('status')
+    // Cancel pending reads now. Keep the approved preview intact until the portal exits.
     return () => { sequence.current++ }
   }, [open, service])
 
@@ -58,7 +59,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
       if (data.status !== 'ok') setMessage(`feedback.${data.status}`)
     } catch {
       if (token !== sequence.current) return
-      if (operation === 'status') setMessage('feedback.unknown')
+      if (operation === 'status') { setRecording(undefined); setMessage('feedback.unknown') }
       else setMessage(operation === 'history' ? 'feedback.unavailable' : 'feedback.savefailed')
     } finally {
       if (token === sequence.current) setPending(false)
@@ -100,16 +101,16 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     }
   }
   return <Modal open={open} title={t('feedback.title')} description={t('feedback.intro')} focusReturn={focusReturn}
-    initialFocus={cancel} onClose={onClose} actions={<>
+    initialFocus={cancel} onClose={onClose} onClosed={() => { setSummary(''); setHistory(''); setMessage(undefined) }} actions={<>
       <Button ref={cancel} className="button secondary-button" onClick={onClose}>{t('common.close')}</Button>
       <Button className="button secondary-button" disabled={pending} onClick={() => void send(false)}>{t('feedback.open')}</Button>
       <Button className="button primary-button" disabled={pending || !summary} onClick={() => void send(true)}>{t('feedback.copy')}</Button>
     </>}>
-    <div className="feedback-options">
+    <div className="feedback-options" aria-busy={recording === 'loading'}>
       {recording === undefined
         ? <div className="setting-row"><span>{t('feedback.record')}</span><Button className="control-button" disabled={pending}
           onClick={() => void read('status')}>{t('ui.retry')}</Button></div>
-        : <Toggle label={t('feedback.record')} checked={recording} disabled={pending} onChange={value => void read(value ? 'enable' : 'disable')} />}
+        : <Toggle label={t('feedback.record')} checked={recording === true} disabled={pending} onChange={value => void read(value ? 'enable' : 'disable')} />}
       {recording && <Toggle label={t('feedback.include')} checked={!!history} disabled={pending} onChange={value => {
         if (value) void read('history')
         else { setHistory(''); setMessage(undefined) }

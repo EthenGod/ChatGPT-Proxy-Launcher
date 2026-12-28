@@ -484,7 +484,7 @@ struct ScrollRail : std::enable_shared_from_this<ScrollRail> {
 
 // One frame clock drives the HWND and XAML together. Unsubscribe as soon as
 // the transition settles. A timer also completes it if rendering is suspended.
-enum class Phase { Idle, Opening, Restoring, Enter, Leave, Minimize, Close };
+enum class Phase { Idle, Opening, Restoring, Enter, Leave, Report, Minimize, Close };
 struct Motion {
     using Clock=std::chrono::steady_clock;
     using Target=x::Media::CompositionTarget;
@@ -495,6 +495,7 @@ struct Motion {
     RECT before{},after{};
     bool waiting=false;
     bool Page() const { return phase==Phase::Enter || phase==Phase::Leave; }
+    bool ReportTransition() const { return phase==Phase::Report; }
     bool Exiting() const { return phase==Phase::Close || phase==Phase::Minimize; }
     void Stop(HWND hwnd) noexcept {
         frames.revoke();
@@ -515,7 +516,7 @@ struct Motion {
         try {
             // Coalesce expensive resize work on high-refresh displays. The XAML
             // rendering event runs on the UI thread. Never block that thread.
-            const auto interval=std::chrono::milliseconds(Page() ? 10 : 7);
+            const auto interval=std::chrono::milliseconds((Page() || ReportTransition()) ? 10 : 7);
             frames=Target::Rendering(winrt::auto_revoke,[hwnd,interval,due=start](auto&&,auto&&) mutable {
                 const auto now=Clock::now();
                 if (now>=due && PostMessageW(hwnd,MotionTick,0,0)) due=now+interval;
@@ -565,6 +566,7 @@ struct Display {
         if (rail) rail->StopFrames();
         rail.reset();
         try { if (hintAnimation) hintAnimation.Stop(); } catch (...) {}
+        try { if (themeFade) themeFade.Stop(); } catch (...) {}
         try { if (selection.IsOpen()) selection.Hide(); } catch (...) {}
     }
     static void ShowCopy(const c::Flyout& menu,const c::TextBlock& label,const p::FlyoutShowOptions& options) {
@@ -782,10 +784,13 @@ struct Display {
     std::shared_ptr<ScrollRail> rail;
     size_t selected=0, last=0;
     p::ButtonBase::Click_revoker copyHandler, reportHandler, logsHandler, sendHandler, openHandler;
-    bool reporting=false, included=false;
-    double savedOffset=0;
+    bool reporting=false, reportShown=false, included=false, fitReport=false;
+    double savedOffset=0, reportPosition=0;
+    c::Grid reportHeader=Get<c::Grid>(L"FeedbackHeader"), reportActions=Get<c::Grid>(L"FeedbackActions");
+    x::Media::TranslateTransform pageOffset=Get<x::Media::TranslateTransform>(L"PageOffset");
     c::StackPanel feedbackPane=Get<c::StackPanel>(L"FeedbackPane");
     c::TextBlock previewText=Get<c::TextBlock>(L"FeedbackPreview"), statusText=Get<c::TextBlock>(L"FeedbackStatus");
+    c::TextBlock sendLabel=Get<c::TextBlock>(L"SendLabel"), openLabel=Get<c::TextBlock>(L"OpenLabel");
     c::Button logs=Get<c::Button>(L"FeedbackLogs"), send=Get<c::Button>(L"FeedbackCopy"), open=Get<c::Button>(L"FeedbackOpen");
     void Status(const wchar_t* message=nullptr) {
         statusText.Text(message ? message : L"");
@@ -813,35 +818,87 @@ struct Display {
             if (!recording) Status(l10n::Text(setting ? "feedback.off" : "feedback.unknown"));
         }
         Show(logs,recording);
-        logs.Content(winrt::box_value(l10n::Text(included ? "feedback.remove" : "feedback.include")));
+        const auto label=l10n::Text(included ? "feedback.remove" : "feedback.include");
+        Get<c::TextBlock>(L"LogsLabel").Text(label);
+        Get<c::FontIcon>(L"LogsIcon").Glyph(included ? L"\uE738" : L"\uE710");
+        AutomationProperties::SetName(logs,label);
         previewText.Text(text);
     }
+    // One scroll viewer, one accessible page. Hand it over only at zero opacity.
+    void DrawReport(double position) {
+        reportPosition=position;
+        constexpr double split=0.42;
+        const bool next=position>=split;
+        if (reportShown!=next) {
+            viewport.Opacity(0);
+            Show(home,!next && !selected); Show(body,!next && selected);
+            Show(headline,!next && selected); Show(dock,!next && selected);
+            Show(reportHeader,next); Show(feedbackPane,next); Show(reportActions,next);
+            viewport.Margin({0,0,0,!next && selected ? BodyInset : 0.0});
+            root.UpdateLayout();
+            scroll.ChangeView(nullptr,next ? 0.0 : savedOffset,nullptr,true);
+            reportShown=next;
+        }
+        const double alpha=next ? Ramp(position,split,0.96) : 1-Ramp(position,0,split);
+        const double shift=next ? 14*(1-Ease((position-split)/(1-split))) : -9*Ramp(position,0,split);
+        pageOffset.X(shift);
+        viewport.Opacity(alpha);
+        dock.Opacity(next ? 0 : alpha);
+        const double reveal=Ramp(position,0,0.84);
+        report.Opacity(1-reveal);
+        if (!selected) card.Opacity(reveal);
+        if (!selected || count==1) {
+            back.Opacity(reveal);
+            captionOffset.X(-40*(1-reveal));
+        }
+    }
+    void FinishReport() {
+        Show(report,!reporting);
+        Show(back,reporting || (selected && count>1));
+        Show(card,reporting || selected);
+        card.Opacity(1); dock.Opacity(1); report.Opacity(1); back.Opacity(1);
+        captionOffset.X(0); pageOffset.X(0); viewport.Opacity(1);
+        if (!reporting) {
+            previewText.Text(L""); included=false; Status();
+        }
+        stage.IsHitTestVisible(true);
+        report.IsHitTestVisible(true);
+        root.UpdateLayout();
+        if (!reporting && fitReport) {
+            scroll.ChangeView(nullptr,savedOffset,nullptr,true);
+            fitReport=false;
+        }
+        rail->suspended=false;
+        rail->Update(true);
+        (reporting ? back : report).Focus(x::FocusState::Programmatic);
+    }
     void ReportPage(bool visible,bool sample=false) {
-        if (visible==reporting || motion.Exiting() || motion.Page()) return;
-        if (motion.phase!=Phase::Idle) Tick(true);
-        if (visible) {
+        if (visible==reporting || motion.Exiting() || IsIconic(hwnd)) return;
+        if (!motion.ReportTransition() && motion.phase!=Phase::Idle) Tick(true);
+        if (visible && !motion.ReportTransition()) {
             savedOffset=scroll.VerticalOffset();
             Preview(false,sample);
-        } else {
-            previewText.Text(L"");
-            Status();
+            // Single-error windows can be as short as 280 DIP. Only enlarge those
+            // that lack room for the preview, and respect subsequent user resizing.
+            fitReport=GetWindowRect(hwnd,&motion.before) && motion.before.bottom-motion.before.top<Scale(hwnd,480);
+            if (fitReport) {
+                motion.after=FitHeight(motion.before,480);
+                fitReport=motion.after.bottom-motion.after.top>motion.before.bottom-motion.before.top;
+            }
         }
         if (selection.IsOpen()) selection.Hide();
         ResetHints(); rail->Suspend();
         reporting=visible;
-        Show(home,!visible && !selected); Show(body,!visible && selected);
-        Show(headline,!visible && selected); Show(dock,!visible && selected);
-        Show(card,visible || selected); Show(feedbackPane,visible);
-        Show(report,!visible); Show(back,visible || (selected && count>1));
-        viewport.Margin({0,0,0,visible || selected ? BodyInset : 0.0});
-        root.UpdateLayout();
-        scroll.ChangeView(nullptr,visible ? 0.0 : savedOffset,nullptr,true);
-        rail->suspended=false;
-        rail->Update(true);
-        (visible ? back : report).Focus(x::FocusState::Programmatic);
+        stage.IsHitTestVisible(false);
+        report.IsHitTestVisible(false);
+        Show(card,true); Show(back,true); Show(report,true);
+        motion.origin=reportPosition;
+        const double distance=visible ? 1-reportPosition : reportPosition;
+        motion.Start(hwnd,Phase::Report,(visible ? 265 : 220)*distance);
+        Tick();
     }
     void OpenIssue(bool withCopy,bool sample) noexcept try {
-        if (!reporting || sample || motion.Exiting()) return;
+        if (!reporting || sample || motion.Exiting() || motion.ReportTransition()) return;
         if (withCopy && included && !journal::Enabled()) {
             Preview(false,sample);
             Status(l10n::Text("feedback.changed"));
@@ -884,7 +941,6 @@ struct Display {
         AutomationProperties::SetName(minimize,l10n::Text("notice.minimize"));
         dismiss.Click([window](auto&&,auto&&){PostMessageW(window,WM_CLOSE,0,0);});
         minimize.Click([window](auto&&,auto&&){PostMessageW(window,WM_SYSCOMMAND,SC_MINIMIZE,0);});
-        if (sample) theme.Visibility(x::Visibility::Visible);
         theme.Click([window](auto&&,auto&&){PostMessageW(window,ToggleTheme,0,0);});
         AutomationProperties::SetName(back,l10n::Text("notice.back"));
         AutomationProperties::SetName(copy,l10n::Text("notice.copy"));
@@ -896,7 +952,7 @@ struct Display {
                 PostMessageW(window,HintResize,0,0);
         });
         copyHandler=copy.Click(winrt::auto_revoke,[this](auto&&,auto&&) noexcept {
-            if (!selected || reporting || motion.Exiting()) return;
+            if (!selected || reporting || motion.ReportTransition() || motion.Exiting()) return;
             try {
                 const bool success=Copy(hwnd,views[last].CopyText());
                 Get<c::FontIcon>(L"CopyIcon").Glyph(success ? L"\uE73E" : L"\uE711");
@@ -905,8 +961,18 @@ struct Display {
         });
         Get<c::TextBlock>(L"FeedbackTitle").Text(l10n::Text("feedback.title"));
         Get<c::TextBlock>(L"FeedbackIntro").Text(l10n::Text("feedback.intro"));
-        send.Content(winrt::box_value(l10n::Text("feedback.copy")));
-        open.Content(winrt::box_value(l10n::Text("feedback.open")));
+        Get<c::TextBlock>(L"FeedbackLabel").Text(l10n::Text("feedback.preview"));
+        sendLabel.Text(l10n::Text("feedback.copy"));
+        openLabel.Text(l10n::Text("feedback.open"));
+        reportActions.SizeChanged([primary=winrt::make_weak(sendLabel),secondary=winrt::make_weak(openLabel)]
+            (auto&&,const x::SizeChangedEventArgs& e) {
+            const bool compact=e.NewSize().Width<396;
+            if (compact==(e.PreviousSize().Width<396) && e.PreviousSize().Width>0) return;
+            if (auto label=primary.get()) label.Text(l10n::Text(compact ? "notice.copyshort" : "feedback.copy"));
+            if (auto label=secondary.get()) label.Text(l10n::Text(compact ? "notice.openshort" : "feedback.open"));
+        });
+        AutomationProperties::SetName(send,l10n::Text("feedback.copy"));
+        AutomationProperties::SetName(open,l10n::Text("feedback.open"));
         send.IsEnabled(!sample); open.IsEnabled(!sample);
         EnableSelection(previewText); EnableSelection(statusText);
         reportHandler=report.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) noexcept {
@@ -915,7 +981,7 @@ struct Display {
             }
         });
         logsHandler=logs.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) noexcept {
-            try { if (reporting) Preview(!included,sample); } catch (...) {
+            try { if (reporting && !motion.ReportTransition()) Preview(!included,sample); } catch (...) {
                 try { ReportPage(false); Feedback(ReportBug,"feedback.unavailable"); } catch (...) {}
             }
         });
@@ -927,14 +993,66 @@ struct Display {
             if (auto label=weak.get()) label.FontSize(args.NewSize().Width<470 ? 19 : 24);
         });
     }
+    anim::Storyboard themeFade{nullptr};
+    using Color=winrt::Windows::UI::Color;
+    x::ResourceDictionary Palette(bool light) const {
+        return root.Resources().ThemeDictionaries().Lookup(winrt::box_value(light ? L"Light" : L"Default")).as<x::ResourceDictionary>();
+    }
+    static x::Media::SolidColorBrush Paint(const x::ResourceDictionary& colors,PCWSTR name) {
+        return colors.Lookup(winrt::box_value(name)).as<x::Media::SolidColorBrush>();
+    }
     void ApplyTheme() const {
         const BOOL dark=!frame.light;
         DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
         root.RequestedTheme(frame.light ? x::ElementTheme::Light : x::ElementTheme::Dark);
         Get<c::FontIcon>(L"ThemeIcon").Glyph(frame.light ? L"\uE708" : L"\uE706");
         AutomationProperties::SetName(theme,l10n::Text(frame.light ? "notice.dark" : "notice.light"));
-        using winrt::Windows::UI::Color;
+        frame.brush.StopAnimation(L"Color");
         frame.brush.Color(frame.light ? Color{255,244,245,247} : Color{255,17,20,24});
+    }
+    void SwitchTheme() {
+        if (motion.Exiting()) return;
+        // Animate shared brushes, not individual controls or bitmaps of private text.
+        static constexpr PCWSTR names[]={L"CanvasBrush",L"PanelBrush",L"Ink",L"Secondary",L"Edge",
+            L"Accent",L"OnAccent",L"Hover",L"Rail",L"RailActive",L"WarningBG",L"WarningInk"};
+        Color previous[_countof(names)]{};
+        HIGHCONTRASTW contrast{sizeof(contrast)};
+        bool animate=MotionEnabled() && SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)
+            && !(contrast.dwFlags&HCF_HIGHCONTRASTON);
+        if (animate) try {
+            const auto colors=Palette(frame.light);
+            for (size_t i=0;i<_countof(names);++i) previous[i]=Paint(colors,names[i]).Color();
+        } catch (...) { animate=false; }
+        if (themeFade) { themeFade.Stop(); themeFade=nullptr; }
+        frame.light=!frame.light;
+        ApplyTheme();
+        if (!animate) return;
+        try {
+            const auto colors=Palette(frame.light);
+            constexpr std::chrono::milliseconds duration{210};
+            themeFade=anim::Storyboard();
+            anim::CubicEase ease; ease.EasingMode(anim::EasingMode::EaseOut);
+            for (size_t i=0;i<_countof(names);++i) {
+                const auto brush=Paint(colors,names[i]);
+                anim::ColorAnimation change;
+                change.From(previous[i]); change.To(brush.Color());
+                change.Duration(x::DurationHelper::FromTimeSpan(duration));
+                change.EasingFunction(ease);
+                change.FillBehavior(anim::FillBehavior::Stop);
+                anim::Storyboard::SetTarget(change,brush);
+                anim::Storyboard::SetTargetProperty(change,L"Color");
+                themeFade.Children().Append(change);
+            }
+            auto composer=frame.brush.Compositor();
+            auto edge=composer.CreateColorKeyFrameAnimation();
+            edge.Duration(duration);
+            edge.InsertKeyFrame(0,previous[0]);
+            edge.InsertKeyFrame(1,frame.brush.Color(),composer.CreateCubicBezierEasingFunction({1.0f/3,1},{2.0f/3,1}));
+            themeFade.Begin();
+            frame.brush.StartAnimation(L"Color",edge);
+        } catch (...) {
+            if (themeFade) { themeFade.Stop(); themeFade=nullptr; }
+        }
     }
     void AddIssue(const Row& row,bool lastLine) const {
         c::StackPanel lines; lines.Spacing(6);
@@ -1007,9 +1125,6 @@ struct Display {
         }
     }
     RECT DesiredWindow(RECT current) const {
-        MONITORINFO monitor{sizeof(monitor)};
-        if (IsZoomed(hwnd) || IsIconic(hwnd) ||
-            !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) return current;
         const int dpi=GetDpiForWindow(hwnd);
         const float width=static_cast<float>(MulDiv(current.right-current.left,96,dpi)-40);
         const auto& panel=selected ? body : home;
@@ -1017,8 +1132,14 @@ struct Display {
         // Two 20 DIP insets, a 32 DIP title bar and a 16 DIP gap.
         const double headerHeight=selected ? headline.DesiredSize().Height+BodyInset : 0;
         const auto desired=static_cast<int>(std::ceil(panel.DesiredSize().Height+headerHeight))+88;
+        return FitHeight(current,std::clamp(desired,280,740));
+    }
+    RECT FitHeight(RECT current,int heightDip) const {
+        MONITORINFO monitor{sizeof(monitor)};
+        if (IsZoomed(hwnd) || IsIconic(hwnd) ||
+            !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) return current;
         const auto& area=monitor.rcWork;
-        const auto height=(std::min<LONG>)(area.bottom-area.top,MulDiv(std::clamp(desired,280,740),dpi,96));
+        const auto height=(std::min<LONG>)(area.bottom-area.top,Scale(hwnd,heightDip));
         const auto y=std::clamp((current.top+current.bottom-height)/2,area.top,area.bottom-height);
         return {current.left,y,current.right,y+height};
     }
@@ -1117,6 +1238,13 @@ struct Display {
         if (motion.phase==Phase::Idle) return;
         const double p=finish ? 1.0 : motion.Progress();
         const auto phase=motion.phase;
+        if (motion.ReportTransition()) {
+            const auto position=Mix(motion.origin,reporting ? 1.0 : 0.0,p);
+            if (fitReport) Place(Ramp(position,0,1));
+            DrawReport(position);
+            if (p>=1) { motion.Stop(hwnd); FinishReport(); }
+            return;
+        }
         if (motion.Page()) {
             pagePosition=Mix(motion.origin,phase==Phase::Enter ? 1.0 : 0.0,p);
             if (!EqualRect(&motion.before,&motion.after)) Place(Ramp(pagePosition,0,1));
@@ -1162,6 +1290,7 @@ struct Display {
         if (IsIconic(hwnd)) { if (!minimize) PostQuitMessage(0); return; }
         if (selection.IsOpen()) selection.Hide();
         ResetHints();
+        if (motion.ReportTransition() && minimize) Tick(true);
         if (motion.Page() && minimize) {
             // Preserve the intended page height on restore, without showing a size jump.
             pendingSize=selected ? motion.after : motion.before;
@@ -1172,7 +1301,7 @@ struct Display {
         if (!motion.duration || !windowOpacity) Tick(true);
     }
     void Navigate(size_t next,bool initial=false) {
-        if (next>count || (!next && count<2) || motion.Exiting() || IsIconic(hwnd)) return;
+        if (next>count || (!next && count<2) || reporting || motion.ReportTransition() || motion.Exiting() || IsIconic(hwnd)) return;
         if (!initial && (next!=0)==(selected!=0)) return;
         if (motion.phase==Phase::Enter && !next) {
             selected=0;
@@ -1248,6 +1377,8 @@ struct Display {
             if (msg.message==BeginExit) { Exit(msg.wParam!=0); return true; }
             if (msg.message==Restored) { Open(true); return true; }
             if (msg.message==EndResize) {
+                fitReport=false;
+                if (motion.ReportTransition()) Tick(true);
                 if (motion.Page()) {
                     GetWindowRect(hwnd,&motion.after);
                     motion.before=motion.after;
@@ -1256,7 +1387,7 @@ struct Display {
                 return true;
             }
             if (msg.message==HintHover) {
-                if (!motion.Page() && !motion.Exiting() && !IsIconic(hwnd))
+                if (!motion.Page() && !motion.ReportTransition() && !motion.Exiting() && !IsIconic(hwnd))
                     Hover(static_cast<Hint>(msg.wParam),msg.lParam!=0);
                 return true;
             }
@@ -1272,11 +1403,12 @@ struct Display {
             if (selection.IsOpen()) { selection.Hide(); return true; }
             if (!(msg.lParam & (1L<<30))) {
                 if (reporting) ReportPage(false);
+                else if (motion.ReportTransition()) return true;
                 else if (count>1 && selected) Navigate(0); else PostMessageW(hwnd,WM_CLOSE,0,0);
             }
             return true;
         }
-        if (msg.message==WM_KEYDOWN && motion.Page()) {
+        if (msg.message==WM_KEYDOWN && (motion.Page() || motion.ReportTransition())) {
             if (msg.wParam==VK_TAB) Tick(true); else return true;
         }
         if (msg.message==WM_KEYDOWN && !selection.IsOpen() && rail->Key(msg.wParam)) return true;
@@ -1291,13 +1423,13 @@ struct Display {
         } else if (msg.message==SelectPage && reporting) ReportPage(false);
         else if (msg.message==SelectPage && count>1) Navigate(msg.wParam);
         else if (msg.message==ToggleTheme) {
-            frame.light=!frame.light; ApplyTheme();
+            SwitchTheme();
             if (hovered==Theme && anchor==Theme && !feedback) ShowHint(Theme);
         }
         else if (msg.message==WM_TIMER && msg.wParam==ScrollTimer) rail->Idle();
         else if (msg.message==WM_TIMER && msg.wParam==HintTimer) {
             KillTimer(hwnd,HintTimer);
-            if (!feedback && !motion.Page() && !motion.Exiting()) {
+            if (!feedback && !motion.Page() && !motion.ReportTransition() && !motion.Exiting()) {
                 if (hovered) ShowHint(hovered); else HideHint();
             }
         } else if (msg.message==WM_TIMER && msg.wParam==FeedbackTimer) {

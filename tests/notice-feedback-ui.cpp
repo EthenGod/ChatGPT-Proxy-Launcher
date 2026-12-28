@@ -36,8 +36,26 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     frame.Fit(window);
     page.ApplyTheme();
     page.Navigate(1,true);
+    RECT natural{};
+    if (!GetWindowRect(window,&natural)) return false;
+    const auto light=frame.light;
+    page.SwitchTheme();
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    const bool animated=MotionEnabled() && SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)
+        && !(contrast.dwFlags&HCF_HIGHCONTRASTON);
+    if (frame.light==light || bool(page.themeFade)!=animated) return false;
+    page.SwitchTheme();
+    if (frame.light!=light) return false;
     for (int i=0;i<3;++i) {
         page.ReportPage(true,true);
+        if (page.motion.ReportTransition()) {
+            page.DrawReport(0.7);
+            if (!page.reportShown || page.viewport.Opacity()<=0 || page.viewport.Opacity()>=1) return false;
+        }
+        page.Tick(true);
+        RECT current{};
+        if (!GetWindowRect(window,&current) || current.bottom-current.top<natural.bottom-natural.top ||
+            page.pageOffset.X()!=0 || page.viewport.Opacity()!=1 || !page.stage.IsHitTestVisible()) return false;
         const std::wstring text=page.previewText.Text().c_str();
         if (!page.reporting || page.send.IsEnabled() || page.open.IsEnabled() ||
             page.logs.Visibility()!=x::Visibility::Collapsed || page.back.Visibility()!=x::Visibility::Visible ||
@@ -45,13 +63,50 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
             text.find(L"runtime-missing")==text.npos) return false;
         MSG escape{};
         escape.message=WM_KEYDOWN; escape.wParam=VK_ESCAPE;
-        if (!page.Handle(escape) || page.reporting || !page.previewText.Text().empty() ||
+        if (!page.Handle(escape) || page.reporting) return false;
+        if (page.motion.ReportTransition()) {
+            page.DrawReport(0.78);
+            if (page.previewText.Text()!=text || page.viewport.Opacity()>=1) return false;
+            if (!i) {
+                page.ReportPage(true,true);
+                page.Tick(true);
+                if (!page.reporting || page.previewText.Text()!=text) return false;
+                page.ReportPage(false);
+            }
+        }
+        page.Tick(true);
+        if (!GetWindowRect(window,&current) || !EqualRect(&natural,&current) || page.pageOffset.X()!=0 ||
+            page.motion.phase!=Phase::Idle || !page.previewText.Text().empty() ||
             page.body.Visibility()!=x::Visibility::Visible || page.back.Visibility()!=x::Visibility::Collapsed ||
             page.dock.Visibility()!=x::Visibility::Visible || page.report.Visibility()!=x::Visibility::Visible) return false;
     }
     settingStatus=ERROR_FILE_NOT_FOUND;
     page.ReportPage(true,false);
+    page.Tick(true);
     if (!page.reporting || page.included || page.logs.Visibility()!=x::Visibility::Visible || historyReads) return false;
+    for (int width : {360,580}) {
+        SetWindowPos(window,nullptr,0,0,Scale(window,width),Scale(window,420),SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
+        frame.Fit(window);
+        // XAML delivers the island's new size after the host's WM_SIZE.
+        const auto start=GetTickCount64();
+        for (;;) {
+            MSG event{};
+            while (PeekMessageW(&event,nullptr,0,0,PM_REMOVE)) {
+                TranslateMessage(&event);
+                DispatchMessageW(&event);
+            }
+            page.root.UpdateLayout();
+            const auto actual=page.reportActions.ActualWidth();
+            if (actual>0 && (actual<396)==(width==360)) break;
+            if (GetTickCount64()-start>1500) return false;
+            MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        }
+        MSG resized{}; resized.hwnd=window; resized.message=EndResize;
+        page.Handle(resized);
+        if (page.fitReport || page.sendLabel.Text()!=l10n::Text(width==360 ? "notice.copyshort" : "feedback.copy") ||
+            page.openLabel.Text()!=l10n::Text(width==360 ? "notice.openshort" : "feedback.open") ||
+            page.scroll.ActualHeight()<=0 || page.reportActions.ActualWidth()<=0) return false;
+    }
     // A second window turns logging off between rendering and copying.
     page.included=true;
     page.previewText.Text(L"fixture-history");
@@ -65,6 +120,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     if (page.logs.Visibility()!=x::Visibility::Collapsed || page.statusText.Text()!=l10n::Text("feedback.unknown") ||
         historyReads) return false;
     page.ReportPage(false);
+    page.Tick(true);
     host.Content(nullptr);
     return true;
 }
