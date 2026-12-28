@@ -5,7 +5,7 @@
 
 namespace project {
 inline constexpr wchar_t Home[] = L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher";
-inline constexpr wchar_t Report[] = L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new";
+inline constexpr wchar_t Report[] = L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new?template=bug.yml";
 
 // Only fixed destinations. Never include a diagnostic, user path or URL supplied by the webview.
 enum class Page { Home, Report };

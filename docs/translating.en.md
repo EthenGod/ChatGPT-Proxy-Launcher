@@ -35,7 +35,7 @@ The three built-in languages must be complete. New languages may start with part
 ## Writing rules
 
 - Keep UI text concise. Buttons name actions. Errors explain what went wrong and what to do next.
-- Use `setup.*` for the configurator, `help.*` for question-mark help and `error.*` for deployment and input errors. Use `proxy.*` for port detection, `startup.*` for startup reports, `notice.*` for launch failure notifications and details, and `download.*` for PowerShell.
+- Use `setup.*` for the configurator, `help.*` for question-mark help and `error.*` for deployment and input errors. Use `proxy.*` for port detection, `startup.*` for startup reports, `notice.*` for launch failure notifications and details, `feedback.*` for the shared bug report flow, and `download.*` for PowerShell.
 - The native configurator translates `error.*` and `startup.*` before sending complete messages to the page. Use `ui.error.*` for explanations shown by the web UI. The [web message list](../frontend/src/i18n/messageKeys.ts) controls both bundling and type checking. Keep the native entries in each source catalog.
 - Keep technical names such as ChatGPT, Codex, `.env`, HTTP, SOCKS5 and PowerShell unchanged.
 - Do not translate flags such as `--proxy-server`, JSON fields, machine error codes, filenames, environment variable names or ownership markers. Programs and scripts depend on these fixed values.

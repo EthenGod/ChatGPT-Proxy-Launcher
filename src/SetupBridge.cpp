@@ -7,6 +7,8 @@
 #include "Localization.h"
 #include "AppVersion.h"
 #include "ProjectLinks.h"
+#include "Feedback.h"
+#include <atomic>
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
@@ -903,7 +905,10 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         const auto request = automation::ParseJson({reinterpret_cast<const char*>(requestBytes), requestLength});
         setup::Paths paths;
         // A preview only checks the supplied text. Still validate any explicit harness paths.
-        if (action != SETUP_VALIDATE || pathBytes || pathsLength) Require(ResolvePaths(pathBytes, pathsLength, paths));
+        const bool fixedPage = action == SETUP_OPEN_LOCATION && request.Has(L"location") &&
+            (request.At(L"location").text == L"project" || request.At(L"location").text == L"report");
+        if (pathBytes || pathsLength || (action != SETUP_VALIDATE && action != SETUP_FEEDBACK && !fixedPage))
+            Require(ResolvePaths(pathBytes, pathsLength, paths));
         if (action == SETUP_VALIDATE) {
             const auto options = ParseOptions(request);
             std::wstring arguments, directory;
@@ -1061,6 +1066,27 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             if (match == list.entries.array.end()) return ERROR_RETRY;
             if (!isolated && reinterpret_cast<INT_PTR>(ShellExecuteW(reinterpret_cast<HWND>(owner), L"open", url.c_str(),
                 nullptr, nullptr, SW_SHOWNORMAL)) <= 32) return ERROR_OPEN_FAILED;
+        } else if (action == SETUP_FEEDBACK) {
+            request.Fields({L"operation"});
+            const auto& mode = request.At(L"operation").String(16);
+            static std::atomic_bool testRecording{notice::journal::DefaultEnabled};
+            if (mode == L"enable" || mode == L"disable") {
+                if (isolated) testRecording = mode == L"enable";
+                else if (!notice::journal::Configure(mode == L"enable")) return ERROR_WRITE_FAULT;
+            } else if (mode != L"status" && mode != L"history") throw automation::Invalid("feedback-operation");
+            diagnostics::History recent;
+            if (mode == L"history" && !isolated) {
+                recent = diagnostics::Recent();
+            } else {
+                const auto enabled = isolated ? std::optional<bool>{testRecording.load()} : notice::journal::ReadEnabled();
+                if (!enabled) recent.status = L"unknown";
+                else if (!*enabled) recent.status = L"off";
+                else if (mode == L"history") recent = diagnostics::RecentAt(paths.defaultDirectory);
+            }
+            const std::wstring_view status(recent.status);
+            response[L"recording"] = Json(status != L"off" && status != L"unknown");
+            response[L"status"] = Json(recent.status);
+            response[L"history"] = Json(std::move(recent.text));
         } else if (action == SETUP_VERIFICATION) {
             response=VerificationPreferences(request,isolated);
         } else if (action == SETUP_LIST_PROGRAMS) {
@@ -1105,8 +1131,9 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             request.Fields({L"location"});
             const auto& location = request.At(L"location").String(32);
             const bool programConflict = location == L"program-conflict";
-            if (location == L"project") {
-                if (!isolated && !project::Open(reinterpret_cast<HWND>(owner), project::Page::Home)) return ERROR_OPEN_FAILED;
+            if (fixedPage) {
+                const auto page = location == L"project" ? project::Page::Home : project::Page::Report;
+                if (!isolated && !project::Open(reinterpret_cast<HWND>(owner), page)) return ERROR_OPEN_FAILED;
             } else if (location == L"windows") {
                 if (!isolated) Require(setup::OpenStartupSettings(reinterpret_cast<HWND>(owner)));
             } else if (location != L"startup" && location != L"deployment" && location != L"conflict" && !programConflict) {

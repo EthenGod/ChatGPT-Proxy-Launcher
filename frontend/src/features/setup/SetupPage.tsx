@@ -4,7 +4,7 @@ import { Collapsible } from '@base-ui/react/collapsible'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleHelp, FlaskConical,
-  ChevronRight, FolderOpen, Globe2, Heart, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
+  ChevronRight, FolderOpen, Globe2, Heart, Bug, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
 import { Button, ChoiceMenu, Hint, Modal, SwitchControl, TextField, Toggle } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import { ErrorDetails } from '../../components/ErrorDetails'
@@ -17,16 +17,18 @@ import { portErrorKey, sameOptions, supportsCloudCodex } from './options'
 import { useSetupValidation } from './useSetupValidation'
 import { ArgumentPreview } from './ArgumentPreview'
 import { SetupSkeleton, useDelayedLoading } from './SetupSkeleton'
+import { FeedbackDialog } from './FeedbackDialog'
 import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
 import { canUpdateInstalled, SetupUpdates } from './SetupUpdates'
 import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
-type DialogState = 'project' | 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
+type DialogState = 'feedback' | 'project' | 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
 type Operation = 'install' | 'retry' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
+  feedback: { title: 'feedback.title' },
   project: { title: 'setup.project.title', description: 'setup.project.star' },
   downgrade: { title: 'ui.update.back' },
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
@@ -568,6 +570,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
             aria-haspopup="dialog" disabled={busy || loading} onClick={() => void openLocation('project')}>
             <Heart size={18} aria-hidden="true" />
           </Button></Hint>
+          <Hint label={t('feedback.title')}><Button className="icon-button report-button" aria-label={t('feedback.title')}
+            aria-haspopup="dialog" disabled={busy || loading} onClick={() => openDialog('feedback')}>
+            <Bug size={18} aria-hidden="true" />
+          </Button></Hint>
           <div className="appearance-controls" data-detect-pending={detectionPhase === 'pending' || undefined}><ChoiceMenu label={t('ui.language')} value={language} onChange={changeLanguage} changeAfterClose disabled={appearanceLocked}
             items={[{ value: 'auto', label: t('setup.language.system') }, ...languageItems]} icon={<Globe2 size={16} />} variant="icon" />
             <Hint label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}><Button className="icon-button" onClick={() => {
@@ -692,7 +698,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         </span>}</div>
       <NoticeToasts manager={noticeManager} t={t} onOpen={item => { setSelectedNotice(item); openDialog('notice'); focusReturn.current = doneButton.current }} />
     </footer>
-    <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
+    {dialog === 'feedback' ? <FeedbackDialog open={dialogOpen} focusReturn={focusReturn} service={service} t={t}
+      onClose={() => setDialogOpen(false)} deployed={snapshot?.deployedVersion}
+      errors={{ load: loadError?.issue, save: result, operation: notice?.error, validation: validationDetails, details: error }} />
+      : <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
       description={text?.description && t(text.description)}
       actions={discard ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('ui.keepediting')}</Button><Button className="button danger-button" disabled={busy} onClick={() => void close()}>{t('ui.discard')}</Button></>
         : dialog === 'downgrade' ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
@@ -746,6 +755,6 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {noticeDetail && <p ref={observeTextReflow}>{typeof noticeDetail === 'string' ? noticeDetail : t(noticeDetail.message, noticeDetail.values)}</p>}
         {selectedNotice.error && errorDetails(selectedNotice.error)}
       </div>}
-    </Modal>
+    </Modal>}
   </div>
 }

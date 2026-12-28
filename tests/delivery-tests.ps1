@@ -124,6 +124,8 @@ foreach($exe in @($setup,$launcher,$notice,$update)) {
 $capability=Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/src-tauri/capabilities/main-window.json') -Raw | ConvertFrom-Json
 $config=Get-Content -LiteralPath (Join-Path $projectRoot 'frontend/src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
 $enabled=@($config.app.security.capabilities)
+Require ($capability.permissions -ccontains 'allow-setup-feedback') 'Missing main window feedback permission'
+Require ($binaryText.Contains('setup_feedback')) 'Tauri stripped the feedback command'
 Require ($capability.permissions -ccontains 'allow-verify-program-source') 'Missing main window verification permission'
 Require ($binaryText.Contains('verify_program_source')) 'Tauri stripped the source verification command'
 Require ($capability.permissions -ccontains 'allow-verification-settings') 'Missing main window verification settings permission'

@@ -27,6 +27,7 @@
     "allow-program-settings",
     "allow-choose-setting-file",
     "allow-configure-chatroute",
+    "allow-setup-feedback",
     "allow-open-setup-location",
     "allow-set-setup-preferences"
   ]

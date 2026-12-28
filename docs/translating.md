@@ -33,7 +33,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/locales.ps1
 ## 文案约定
 
 - 界面用短句。按钮说明操作，错误说明出了什么问题以及下一步怎么做。
-- `setup.*` 用于配置器。`help.*` 用于问号帮助。`error.*` 用于部署或输入错误。`proxy.*` 用于端口检测。`startup.*` 用于自启动报告。`notice.*` 用于启动失败通知和详情。`download.*` 用于 PowerShell。
+- `setup.*` 用于配置器。`help.*` 用于问号帮助。`error.*` 用于部署或输入错误。`proxy.*` 用于端口检测。`startup.*` 用于自启动报告。`notice.*` 用于启动失败通知和详情。`feedback.*` 用于配置器和通知程序的问题反馈。`download.*` 用于 PowerShell。
 - 原生程序先翻译 `error.*` 和 `startup.*`，再把整句交给页面。页面直接查找的错误说明用 `ui.error.*`。网页的[文案范围](../frontend/src/i18n/messageKeys.ts)同时约束打包和类型检查。不要删原始语言文件里的词条。
 - 技术名称保留原样：ChatGPT、Codex、`.env`、HTTP、SOCKS5、PowerShell 等。
 - 不翻译 `--proxy-server` 等参数、JSON 字段、机器错误代码、文件名、环境变量名和管理标记。程序和脚本依赖这些固定值。

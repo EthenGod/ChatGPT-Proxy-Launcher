@@ -187,6 +187,7 @@ Send-CglReply -Context $context -Status ready
 | [tests/rust/](../tests/rust/) | Rust 桥接契约和内嵌资源测试 |
 | [tools/](../tools/) | 原生构建、翻译生成、核验和打包工具 |
 | [.github/](../.github/) | GitHub 仓库配置 |
+| [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) | 问题反馈和功能建议表单 |
 | [.github/workflows/](../.github/workflows/) | 正式发布后通知发行索引的可选工作流 |
 
 ### 常用修改入口
@@ -202,6 +203,7 @@ Send-CglReply -Context $context -Status ready
 | 代理覆盖范围 | [分项对照](proxy-coverage.md)区分启动器、系统代理和 TUN。[代理路径与验证](launcher-review.md#代理路径与验证)说明独立进程、转发方案和验收方法。 |
 | 失败通知 | [NoticeClient.h](../src/NoticeClient.h) 校验并启动独立程序。[LauncherNotice.cpp](../src/LauncherNotice.cpp) 处理通知和点击。[NoticeWindow.cpp](../src/NoticeWindow.cpp) 与 [NoticeWindow.xaml](../src/NoticeWindow.xaml) 显示详情。 |
 | 通知错误与记录 | [错误码表](notice-errors.md) 按来源查原因和处理方法。[NoticeErrors.h](../src/NoticeErrors.h) 定义匹配规则。[NoticeLog.h](../src/NoticeLog.h) 处理可选的本地记录。 |
+| 问题反馈 | [反馈规范](feedback.md) 定义公开字段。[Feedback.h](../src/Feedback.h) 筛选历史记录。[FeedbackDialog.tsx](../frontend/src/features/setup/FeedbackDialog.tsx) 在配置器预览摘要。 |
 | 通知滚动条 | [NoticeScroll.h](../src/NoticeScroll.h) 计算滑块位置与长度。[通知测试](../tests/notice-tests.cpp) 覆盖中途反向、连续缩放和关闭动画。 |
 | 多语言 | [翻译指南](translating.md)说明如何添加语言。[多语言设计](localization-design.md)说明哪些文本由前端、原生程序和下载脚本共用。 |
 | 排查旧版本 | [原生配置器设计](setup-design.md)、[后台接口早期实现](automation-review.md)和[历次维护审查](maintainability-review.md)保留当时的选择。先核对文档所用的版本。 |

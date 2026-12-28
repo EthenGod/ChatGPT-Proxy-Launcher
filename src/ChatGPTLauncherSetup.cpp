@@ -11,6 +11,7 @@
 #include "ProxyDetection.h"
 #include "AppVersion.h"
 #include "ProjectLinks.h"
+#include "Feedback.h"
 #include "UpdateRuntime.h"
 #pragma comment(lib,"crypt32.lib")
 #include "CodexClose.h"
@@ -46,9 +47,9 @@ enum ControlId {
     ProxyTitle, Proxy, CodexEnv, CodexEnvHelp, ProtocolLabel, ProtocolHelp, Protocol, ProtocolHttps, ProtocolSocks, HostLabel, HostHelp, Host, PortLabel, PortHelp, Port,
     PreviewTitle, Preview, Advanced, DirectoryLabel, Directory, Browse, Reset,
     DirectoryHint, BypassLabel, Bypass, ExtraLabel, Extra, CompanionLabel, AddProgram, OpenCompanions, Footer, ApplyButton, CloseButton, CloudCodex, CloudCodexHelp,
-    FallbackLabel, FallbackHelp, FallbackChoice, UpdateButton, ProjectButton
+    FallbackLabel, FallbackHelp, FallbackChoice, UpdateButton, ProjectButton, ReportButton
 };
-constexpr int TooltipControls[] = {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp, ProjectButton};
+constexpr int TooltipControls[] = {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp, ProjectButton, ReportButton};
 struct Palette {
     COLORREF background, surface, text, secondary, border, accent;
     COLORREF field, hover, selected, selectedText, divider, primary, primaryHover, primaryText;
@@ -86,12 +87,13 @@ bool IsSegment(int id) { return id == Protocol || id == ProtocolHttps || id == P
 bool IsField(int id) { return id == Host || id == Port || id == Directory || id == Bypass || id == Extra || id == Preview; }
 bool IsHelp(int id) { return id == FallbackHelp || id == CodexEnvHelp || id == CloudCodexHelp || id == ProtocolHelp || id == HostHelp || id == PortHelp; }
 bool IsButton(int id) {
-    return id == UpdateButton || IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == AddProgram || id == OpenCompanions;
+    return id == UpdateButton || IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == ReportButton || id == AddProgram || id == OpenCompanions;
 }
 bool IsActionButton(int id) { return IsButton(id) && !IsSwitch(id) && !IsSegment(id); }
 bool IsOwnerDrawButton(int id) { return IsActionButton(id) || IsSegment(id); }
 constexpr wchar_t AppearanceKey[] = L"Software\\Community\\ChatGPTLauncherSetup";
 PCWSTR HelpText(int id) {
+    if (id == ReportButton) return l10n::Text("feedback.title");
     if (id == ProjectButton) return l10n::Text("setup.project.hint");
     if (id == FallbackHelp) return l10n::Text("help.fallback");
     if (id == CodexEnvHelp) return l10n::Text("help.codex");
@@ -145,6 +147,7 @@ struct App {
     UINT dpi = 96;
     bool advanced = false, loading = true, dirty = false, busy = false, fatal = false;
     bool compatibility = false, isolatedPreview = false;
+    DWORD lastSetupError = 0;
     bool savedThisSession = false, startupReminderShown = false;
     bool dark = false, contrast = false, draggingScroll = false;
     bool preferredDark = true;
@@ -343,6 +346,7 @@ void App::CreateControls() {
     add(Title, L"STATIC", l10n::Text("common.launcher"), label, 2);
     add(SetupVersion, L"STATIC", l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}).c_str(), label, 3);
     add(ProjectButton, L"BUTTON", HelpText(ProjectButton), WS_TABSTOP | BS_OWNERDRAW);
+    add(ReportButton, L"BUTTON", HelpText(ReportButton), WS_TABSTOP | BS_OWNERDRAW);
     add(LanguageButton, L"BUTTON", l10n::Current().name, WS_TABSTOP | BS_OWNERDRAW);
     add(ThemeToggle, L"BUTTON", l10n::Text("setup.theme.light"), WS_TABSTOP | BS_OWNERDRAW);
     add(UpdateButton, L"BUTTON", l10n::Text("ui.update.check"), WS_TABSTOP | BS_OWNERDRAW, 3);
@@ -669,6 +673,7 @@ void App::TranslateControls() {
     Set(SetupVersion, l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}));
     Set(LanguageButton, l10n::Current().name);
     Set(ProjectButton, HelpText(ProjectButton));
+    Set(ReportButton, HelpText(ReportButton));
     UpdateButtonText();
     SetWindowTextW(window, l10n::Text(compatibility ? "setup.compatibility.window" : "setup.window")); SetWindowTextW(body, l10n::Text("setup.body"));
     SendMessageW(Get(Port), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(l10n::Text("setup.placeholder.port")));
@@ -698,10 +703,11 @@ void App::Layout() {
     const int width = MulDiv(area.right, 96, static_cast<int>(dpi));
     const int inner = width - 96;
     const int languageWidth = std::clamp(CaptionWidth(LanguageButton, 0) + 40, 112, 180);
-    constexpr int headerGap = 12;
+    constexpr int headerGap = 8;
     const int themeLeft = width - 32 - HeaderButtonHeight;
     const int languageLeft = themeLeft - headerGap - languageWidth;
-    const int projectLeft = languageLeft - headerGap - HeaderButtonHeight;
+    const int reportLeft = languageLeft - headerGap - HeaderButtonHeight;
+    const int projectLeft = reportLeft - headerGap - HeaderButtonHeight;
     const int titleWidth = CaptionWidth(Title, 2), versionWidth = CaptionWidth(SetupVersion, 3);
     const int versionOffset = 44 + titleWidth + versionWidth > projectLeft - 16 ? 24 : 0;
     const int updateWidth = UpdateWidth(width);
@@ -719,6 +725,7 @@ void App::Layout() {
     };
     place(Title, 32, 24, titleWidth + 2, 34);
     place(SetupVersion, versionOffset ? 32 : 44 + titleWidth, versionOffset ? 64 : 39, versionWidth, 20);
+    place(ReportButton, reportLeft, 24, HeaderButtonHeight, HeaderButtonHeight);
     place(ProjectButton, projectLeft, 24, HeaderButtonHeight, HeaderButtonHeight);
     place(LanguageButton, languageLeft, 24, languageWidth, HeaderButtonHeight);
     place(ThemeToggle, themeLeft, 24, HeaderButtonHeight, HeaderButtonHeight);
@@ -847,6 +854,7 @@ setup::Options App::Options() const {
 }
 void App::Refresh(bool edited) {
     if (loading) return;
+    EnableWindow(Get(ReportButton), !busy && !isolatedPreview);
     EnableWindow(Get(ProjectButton), !busy && !isolatedPreview);
     UpdateProjectPulse();
     if (edited) { dirty = true; ++editRevision; }
@@ -1043,7 +1051,7 @@ void App::UpdateButtonText() {
     else Set(UpdateButton,l10n::Text("ui.update.check"));
 }
 
-bool CopyUpdateCommand(HWND window,const std::wstring& command) {
+bool CopyToClipboard(HWND window,const std::wstring& command) {
     const size_t length=(command.size()+1)*sizeof(wchar_t);
     const auto block=GlobalAlloc(GMEM_MOVEABLE,length);
     if (!block) return false;
@@ -1089,7 +1097,7 @@ void App::UpdateMenu() try {
     if (action==1 && updateInfo.Has(L"tag")) {
         if (updateInfo.Has(L"command")) {
             const auto& command=updateInfo.At(L"command").text;
-            if (!CopyUpdateCommand(window,command)) throw automation::IoError(ERROR_BUSY);
+            if (!CopyToClipboard(window,command)) throw automation::IoError(ERROR_BUSY);
             Set(Footer,l10n::Text("ui.update.ps"));
         } else {
             const auto link=updates::Link(updateInfo.At(L"tag").text);
@@ -1109,11 +1117,53 @@ void App::UpdateMenu() try {
     }
 } catch (...) { Set(Footer,l10n::Text("ui.update.failed")); }
 
+void ReportProblem(HWND window, DWORD error) try {
+    const auto title = l10n::Text("feedback.title");
+    auto preview = diagnostics::Header(L"compatibility");
+    if (error) preview += diagnostics::Number(L"\nsetup error=", error);
+    bool included = false;
+    const auto setting = notice::journal::ReadEnabled();
+    if (!setting) preview += std::wstring(L"\n") + l10n::Text("feedback.unknown");
+    if (setting.value_or(false)) {
+        const int choice = MessageBoxW(window, l10n::Text("feedback.ask"), title, MB_YESNOCANCEL | MB_DEFBUTTON2);
+        if (choice == IDYES) {
+            const auto recent = diagnostics::Recent();
+            preview += L"\n\n";
+            if (!recent.text.empty()) {
+                preview += l10n::Text("feedback.logs");
+                preview += L"\n" + recent.text;
+                included = true;
+            }
+            if (std::wstring_view(recent.status) != L"ok") {
+                preview += L"\n";
+                preview += l10n::Text("feedback." + automation::Utf8(recent.status));
+            }
+        } else if (choice != IDNO) return;
+    }
+    const auto message = std::wstring(l10n::Text("feedback.intro")) + L"\n\n" + preview + L"\n\n" + l10n::Text("feedback.confirm");
+    const int choice = MessageBoxW(window, message.c_str(), title, MB_YESNOCANCEL | MB_DEFBUTTON3);
+    if (choice == IDYES) {
+        if (included && !notice::journal::Enabled()) {
+            MessageBoxW(window, l10n::Text("feedback.changed"), title, MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (!CopyToClipboard(window, preview)) {
+            MessageBoxW(window, l10n::Text("feedback.copyfailed"), title, MB_OK | MB_ICONWARNING);
+            return;
+        }
+    } else if (choice != IDNO) return;
+    if (!project::Open(window, project::Page::Report)) {
+        const auto link = std::wstring(l10n::Text("feedback.openfailed")) + L"\n" + project::Report;
+        MessageBoxW(window, link.c_str(), title, MB_OK | MB_ICONWARNING);
+    }
+} catch (...) { MessageBoxW(window, l10n::Text("feedback.unavailable"), l10n::Text("feedback.title"), MB_OK); }
+
 void App::Command(int id, int notification) {
     if (loading || busy) return;
     if (isolatedPreview && id != Advanced && id != CloseButton && !IsHelp(id)) return;
     if (id == UpdateButton && notification == BN_CLICKED) { UpdateMenu(); return; }
     if (id == LanguageButton && notification == BN_CLICKED) { LanguageMenu(); return; }
+    if (id == ReportButton && notification == BN_CLICKED) { ReportProblem(window, lastSetupError); return; }
     if (id == ProjectButton && notification == BN_CLICKED) {
         std::wstring message = l10n::Text("setup.project.star");
         if (!project::Open(window, project::Page::Home)) {
@@ -1263,6 +1313,7 @@ void App::FinishSave(std::unique_ptr<Completion> done) {
     busy = false;
     if (!detectingPort) KillTimer(window, WorkerTimer);
     for (const auto& control : controls) EnableWindow(control.window, TRUE);
+    lastSetupError = done->result.code;
     if (done->result) {
         const bool preferenceSaved = SaveCodexEnvPreference(done->codexEnv);
         setup::Loaded loaded;
@@ -1410,7 +1461,7 @@ void App::DrawControl(HWND control, HDC dc) {
     for (const auto& item : controls) if (item.window == control) {
         hover = item.hover.Value(now); toggle = item.toggle.Value(now); break;
     }
-    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == AddProgram || id == OpenCompanions || id == FallbackChoice || id == FallbackHelp ? background : IsSegment(id) ? field : surface);
+    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == ReportButton || id == AddProgram || id == OpenCompanions || id == FallbackChoice || id == FallbackHelp ? background : IsSegment(id) ? field : surface);
     SetBkMode(dc, TRANSPARENT);
     COLORREF textColor = enabled ? colors.text : colors.secondary;
     RECT text = rect;
@@ -1431,7 +1482,7 @@ void App::DrawControl(HWND control, HDC dc) {
         HGDIOBJ old = SelectObject(dc, fonts[3]);
         DrawTextW(dc, L"?", 1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, old); return;
-    } else if (id == ThemeToggle || id == ProjectButton) {
+    } else if (id == ThemeToggle || id == ProjectButton || id == ReportButton) {
         const bool heart = id == ProjectButton;
         const bool pink = heart && enabled && !contrast;
         const float intensity = enabled ? (pressed ? 1.0f : hover) : 0.0f;
@@ -1452,7 +1503,19 @@ void App::DrawControl(HWND control, HDC dc) {
         const float x = rect.right / 2.0f, y = rect.bottom / 2.0f + (pressed ? scale : 0.0f);
         Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(textColor), GetGValue(textColor), GetBValue(textColor)), 1.6f * scale);
         pen.SetStartCap(Gdiplus::LineCapRound); pen.SetEndCap(Gdiplus::LineCapRound);
-        if (heart) {
+        if (id == ReportButton) {
+            graphics.TranslateTransform(x, y);
+            graphics.ScaleTransform(scale, scale);
+            pen.SetWidth(1.5f);
+            graphics.DrawEllipse(&pen, -4.5f, -4.5f, 9.0f, 12.0f);
+            graphics.DrawArc(&pen, -3.0f, -7.0f, 6.0f, 6.0f, 180.0f, 180.0f);
+            graphics.DrawLine(&pen, 0.0f, 0.0f, 0.0f, 7.0f);
+            for (float side : {-1.0f, 1.0f}) {
+                graphics.DrawLine(&pen, side*3.5f, -2.0f, side*7.0f, -5.0f);
+                graphics.DrawLine(&pen, side*4.5f, 1.0f, side*8.0f, 1.0f);
+                graphics.DrawLine(&pen, side*3.5f, 5.0f, side*7.0f, 7.0f);
+            }
+        } else if (heart) {
             graphics.TranslateTransform(x, y);
             graphics.ScaleTransform(scale, scale);
             pen.SetWidth(1.6f);
@@ -1753,6 +1816,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if (!result) {
             loaded.options.directory = app->paths.defaultDirectory;
             app->fatal = true;
+            app->lastSetupError = result.code;
             ShowSetupError(window, result, l10n::Text("setup.error.load"));
         }
         app->RestoreOptions(loaded);

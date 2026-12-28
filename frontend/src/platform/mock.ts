@@ -4,7 +4,7 @@ import chatRouteDisplay from '../../../extensions/chatroute/companion.ui.json'
 import chatRouteManifest from '../../../extensions/chatroute/companion.json'
 import { version as setupVersion } from '../../package.json'
 import { defaultFallback, type SetupOptions, type SetupSnapshot } from './types'
-import type { PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
+import type { FeedbackState, FeedbackOperation, PreviewSetupService, SaveResult, ProgramEntry, ListedProgram, Detection } from '../features/setup/contract'
 import { translator, resolveLanguage, type MessageKey } from '../i18n'
 import { portErrorKey } from '../features/setup/options'
 import audioIcon from '../assets/sample-audio.png'
@@ -171,6 +171,12 @@ export class MockSetupService implements PreviewSetupService {
       row.revision ??= row.id.includes('\\') ? (row.status === 'disabled' ? 'off:0:0:0' : 'on:0:0:0') : 'reg:' + '0'.repeat(64)
     }
     return { entries, incomplete }
+  }
+  private recording = true
+  async feedback(operation: FeedbackOperation): Promise<FeedbackState> {
+    if (operation === 'enable' || operation === 'disable') this.recording = operation === 'enable'
+    const history = operation === 'history' && this.recording ? '2026-01-01T12:00Z start error=5 toast-accepted eventError=0 resultError=0 total=0' : ''
+    return { recording: this.recording, status: history ? 'ok' : this.recording ? 'empty' : 'off', history }
   }
   async openLocation() { this.calls.open++; await wait(0) }
 }

@@ -329,6 +329,19 @@ async fn open_program_link(
     Ok(())
 }
 #[tauri::command]
+async fn setup_feedback(
+    state: tauri::State<'_, NativeState>,
+    operation: String,
+) -> Result<serde_json::Value, BridgeError> {
+    action(
+        &state,
+        Action::Feedback,
+        serde_json::json!({"operation":operation}),
+        0,
+    )
+    .await
+}
+#[tauri::command]
 async fn open_setup_location(
     state: tauri::State<'_, NativeState>,
     window: tauri::WebviewWindow,
@@ -604,6 +617,7 @@ fn main() {
             program_settings,
             choose_setting_file,
             configure_chatroute,
+            setup_feedback,
             open_setup_location,
             set_setup_preferences
         ])

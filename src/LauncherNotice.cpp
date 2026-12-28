@@ -165,7 +165,7 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
     if (mode==L"--record") {
         Report event;
         if (argc!=3 || !Decode(argv[2],event)) return 20;
-        return journal::Enabled() && journal::Record(event) ? 0 : 50;
+        return journal::Record(event) ? 0 : 50;
     }
     const bool sample = mode == L"--preview-chain" || mode == L"--preview-launch";
     const bool previewLight = sample && argc == 3 && !wcscmp(argv[2],L"--light");
@@ -198,13 +198,12 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
             const auto delivery=send(payload,summary);
             // Dispatch the notification before optional disk I/O. Activation,
             // fallback summaries and previews never repeat the original failure.
-            const bool log=journal::Enabled();
             if (delivery.Sent()) {
-                if (log) journal::RecordPayload(payload,delivery);
+                journal::Record(report,delivery,payload);
                 return 0;
             }
             if (report.total && !Decode(payload,report)) return 20;
-            if (log) journal::Record(report,delivery);
+            journal::Record(report,delivery);
         } else return 20;
     }
     const auto view = Present(std::move(report));

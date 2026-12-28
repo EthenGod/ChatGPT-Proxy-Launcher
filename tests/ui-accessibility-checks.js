@@ -57,12 +57,19 @@ async page => {
     await page.getByRole('dialog', { name: '支持这个项目' }).getByText(/Star/).waitFor();
     await modalKeyboard();
     await closeModal(project);
+    const report = page.locator('.report-button');
+    await key('Tab');
+    if (!await report.evaluate(button => button === document.activeElement)) throw Error('Bug button tab order');
+    await key('Enter');
+    await page.getByRole('dialog', { name: '反馈问题' }).locator('.feedback-preview').waitFor();
+    await modalKeyboard();
+    await closeModal(report);
     await page.mouse.move(2, 2);
     const appearance = page.locator('.appearance-controls button');
     for (const index of [0, 1]) {
       await key('Tab');
       if (!await appearance.nth(index).evaluate(element => document.activeElement === element))
-        throw Error('Header tab order must be project, language, theme');
+        throw Error('Header tab order must be project, feedback, language, theme');
     }
     const proxy = page.getByRole('switch', { name: '使用指定代理' });
     if (await proxy.getAttribute('aria-checked') !== 'true') {
@@ -167,7 +174,9 @@ async page => {
           const heart = document.querySelector('.project-button');
           const box = heart.getBoundingClientRect(), controls = document.querySelector('.appearance-controls');
           const surface = getComputedStyle(heart, '::before');
-          if (box.width !== box.height || box.width < 36 || box.right >= controls.getBoundingClientRect().left)
+          const bug = document.querySelector('.report-button').getBoundingClientRect();
+          if (box.width !== box.height || box.width < 36 || box.right >= bug.left || box.top !== bug.top ||
+              bug.width !== box.width || bug.height !== box.height || bug.right >= controls.getBoundingClientRect().left)
             throw Error('Project button lost its square shape or overlaps the appearance controls');
           if (!matchMedia('(forced-colors: active)').matches && surface.backgroundColor !== getComputedStyle(controls).backgroundColor)
             throw Error('Project button surface differs from the adjacent controls');

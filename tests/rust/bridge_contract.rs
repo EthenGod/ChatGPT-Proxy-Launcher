@@ -202,6 +202,7 @@ fn native_action_ids_match_the_cpp_contract() {
         ("SETUP_QUERY_UPDATE", Action::QueryUpdate),
         ("SETUP_LOCAL_UPDATE", Action::LocalUpdate),
         ("SETUP_VERIFICATION", Action::Verification),
+        ("SETUP_FEEDBACK", Action::Feedback),
     ];
     assert_eq!(ids.len(), actions.len());
     for (name, action) in actions {

@@ -20,6 +20,7 @@ pub enum Action {
     QueryUpdate = 14,
     LocalUpdate = 15,
     Verification = 16,
+    Feedback = 17,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

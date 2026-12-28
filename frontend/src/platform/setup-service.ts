@@ -147,6 +147,7 @@ export function createSetupService(): DesktopSetupService {
     },
     openProgramLink: (id, field, url, requireVerified, proof) =>
       call<void>('open_program_link', { id, field, url, requireVerified: !!requireVerified, ...(proof && { proof }) }),
+    feedback: operation => call('setup_feedback', { operation }),
     openLocation: location => call<void>('open_setup_location', { location }),
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }
