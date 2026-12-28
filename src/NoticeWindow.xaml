@@ -55,17 +55,20 @@
         <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
-        <Setter Property="LineHeight" Value="22"/>
+        <Setter Property="LineHeight" Value="21"/>
         <Setter Property="IsTextSelectionEnabled" Value="False"/>
         <Setter Property="SelectionHighlightColor" Value="{ThemeResource Highlight}"/>
       </Style>
       <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="FontSize" Value="17"/>
-        <Setter Property="LineHeight" Value="26"/>
+        <Setter Property="LineHeight" Value="25"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
       <Style x:Key="Name" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="Foreground" Value="{ThemeResource Accent}"/>
+        <Setter Property="LineHeight" Value="23"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
       <Style x:Key="Meta" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="FontWeight" Value="Normal"/>
@@ -73,20 +76,21 @@
         <Setter Property="LineHeight" Value="19"/>
         <Setter Property="Foreground" Value="{ThemeResource Secondary}"/>
       </Style>
-      <Style x:Key="HintText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
-        <Setter Property="FontSize" Value="13"/>
+      <Style x:Key="ActionText" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="TextLineBounds" Value="Tight"/>
         <Setter Property="TextAlignment" Value="Center"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
-        <Setter Property="HorizontalAlignment" Value="Center"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="IsTextSelectionEnabled" Value="False"/>
       </Style>
+      <Style x:Key="HintText" TargetType="TextBlock" BasedOn="{StaticResource ActionText}">
+        <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+      </Style>
       <Style x:Key="SceneTitle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
-        <Setter Property="TextLineBounds" Value="Tight"/>
         <Setter Property="FontSize" Value="17"/>
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
@@ -158,8 +162,23 @@
             <Setter Property="CornerRadius" Value="10"/>
           </Style>
         </Flyout.FlyoutPresenterStyle>
-        <Button Style="{StaticResource Action}"/>
+        <Button Style="{StaticResource Action}"><TextBlock Style="{StaticResource ActionText}"/></Button>
       </Flyout>
+      <Style x:Key="FeedbackAction" TargetType="Button" BasedOn="{StaticResource Action}">
+        <Setter Property="Height" Value="Auto"/>
+        <Setter Property="MinHeight" Value="40"/>
+        <Setter Property="Padding" Value="10,7"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      </Style>
+      <DataTemplate x:Key="BugGlyph">
+        <Path Width="18" Height="18" Stroke="{ThemeResource Secondary}" StrokeThickness="1.45" StrokeLineJoin="Round"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 5,8 C 5,5 13,5 13,8 L 13,11 C 13,17 5,17 5,11 Z
+                          M 6.5,6.6 C 6,2 12,2 11.5,6.6 M 7,3.8 L 5.5,2 M 11,3.8 L 12.5,2
+                          M 9,10 L 9,15.3 M 5,8 L 3,8 1.8,6 M 13,8 L 15,8 16.2,6
+                          M 5,10.8 L 1.5,10.8 M 13,10.8 L 16.5,10.8
+                          M 5.5,13.2 L 3.5,13.2 2.4,15.5 M 12.5,13.2 L 14.5,13.2 15.6,15.5"/>
+      </DataTemplate>
       <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource Action}">
         <Setter Property="MinWidth" Value="32"/>
         <Setter Property="Width" Value="32"/>
@@ -180,7 +199,7 @@
       </Style>
     </ResourceDictionary>
   </Grid.Resources>
-  <Grid Background="{ThemeResource CanvasBrush}">
+  <Grid x:Name="WindowPaper" Background="{ThemeResource CanvasBrush}">
     <Grid x:Name="SurfaceArea" Margin="16" RowSpacing="16" RenderTransformOrigin="0.5,0.5">
       <Grid.RenderTransform><CompositeTransform x:Name="WindowTransform"/></Grid.RenderTransform>
       <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -194,23 +213,15 @@
           </Grid>
         </Button>
         <Grid x:Name="DragArea" Grid.Column="1" Background="Transparent">
-          <TextBlock x:Name="Caption" TextLineBounds="Tight" Foreground="{ThemeResource Secondary}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center">
+          <TextBlock x:Name="Caption" Foreground="{ThemeResource Secondary}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center">
             <TextBlock.RenderTransform><TranslateTransform x:Name="CaptionOffset"/></TextBlock.RenderTransform>
           </TextBlock>
         </Grid>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
           <Button x:Name="ReportBug" Style="{StaticResource Icon}">
-            <Grid Width="18" Height="18">
-              <Path Stroke="{ThemeResource Secondary}" StrokeThickness="1.45" StrokeLineJoin="Round"
-                    StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                    Data="M 5,8 C 5,5 13,5 13,8 L 13,11 C 13,17 5,17 5,11 Z
-                          M 6.5,6.6 C 6,2 12,2 11.5,6.6 M 7,3.8 L 5.5,2 M 11,3.8 L 12.5,2
-                          M 9,10 L 9,15.3 M 5,8 L 3,8 1.8,6 M 13,8 L 15,8 16.2,6
-                          M 5,10.8 L 1.5,10.8 M 13,10.8 L 16.5,10.8
-                          M 5.5,13.2 L 3.5,13.2 2.4,15.5 M 12.5,13.2 L 14.5,13.2 15.6,15.5"/>
-            </Grid>
+            <Grid Width="18" Height="18"><ContentPresenter Content="Bug" ContentTemplate="{StaticResource BugGlyph}" AutomationProperties.AccessibilityView="Raw"/></Grid>
           </Button>
-          <Button x:Name="ThemeButton" Style="{StaticResource Icon}" Visibility="Collapsed"><FontIcon x:Name="ThemeIcon" FontSize="16" Glyph="&#xE706;"/></Button>
+          <Button x:Name="ThemeButton" Style="{StaticResource Icon}"><FontIcon x:Name="ThemeIcon" FontSize="16" Glyph="&#xE706;"/></Button>
           <Button x:Name="Minimize" Style="{StaticResource Icon}"><FontIcon Glyph="&#xE921;" FontSize="12"/></Button>
           <Button x:Name="Dismiss" Style="{StaticResource Icon}"><FontIcon Glyph="&#xE8BB;" FontSize="12"/></Button>
         </StackPanel>
@@ -219,10 +230,20 @@
         <Rectangle x:Name="Card" Fill="{ThemeResource PanelBrush}" Stroke="{ThemeResource Edge}" StrokeThickness="1"
                    RadiusX="20" RadiusY="20" Visibility="Collapsed" IsHitTestVisible="False"/>
         <Grid x:Name="Viewport">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Grid x:Name="FeedbackHeader" ColumnSpacing="12" Margin="20,20,20,12" Visibility="Collapsed">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid x:Name="FeedbackBadge" Width="34" Height="34">
+              <Border Background="{ThemeResource Accent}" Opacity="0.14" CornerRadius="11"/>
+              <Path Width="20" Height="20" Stroke="{ThemeResource Accent}" StrokeThickness="1.6" StrokeLineJoin="Round"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Data="M 5,2.5 L 15,2.5 Q 18,2.5 18,5.5 L 18,11.5 Q 18,14.5 15,14.5 L 10,14.5 5,18 5,14.5 Q 2,14.5 2,11.5 L 2,5.5 Q 2,2.5 5,2.5 Z M 6,7 L 14,7 M 6,10.5 L 11,10.5"/>
+            </Grid>
+            <TextBlock x:Name="FeedbackTitle" Grid.Column="1" Style="{StaticResource SceneTitle}" FontSize="20"/>
+          </Grid>
           <Grid x:Name="Headline" ColumnSpacing="12" Margin="20,20,20,16" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" VerticalAlignment="Top" Background="{ThemeResource WarningBG}" CornerRadius="12">
+            <Border Width="36" Height="36" VerticalAlignment="Center" Background="{ThemeResource WarningBG}" CornerRadius="12">
               <FontIcon Glyph="&#xE7BA;" FontSize="19" Foreground="{ThemeResource WarningInk}"/>
             </Border>
             <TextBlock x:Name="Title" Grid.Column="1" Style="{StaticResource SceneTitle}" FontSize="24"
@@ -232,15 +253,24 @@
                         HorizontalScrollBarVisibility="Disabled" IsTabStop="True" FocusVisualPrimaryBrush="{ThemeResource Accent}"
                         FocusVisualPrimaryThickness="2" FocusVisualSecondaryThickness="0" FocusVisualMargin="-2">
             <Grid x:Name="Pages" VerticalAlignment="Top">
-              <StackPanel x:Name="FeedbackPane" Spacing="12" Margin="20" Visibility="Collapsed">
-                <TextBlock x:Name="FeedbackTitle" Style="{StaticResource SceneTitle}"/>
-                <TextBlock x:Name="FeedbackIntro" Style="{StaticResource Body}"/>
-                <Button x:Name="FeedbackLogs" Style="{StaticResource Action}"/>
-                <TextBlock x:Name="FeedbackPreview" Style="{StaticResource Meta}" FontFamily="Consolas" FontSize="13"/>
-                <TextBlock x:Name="FeedbackStatus" Style="{StaticResource Body}" Visibility="Collapsed"/>
-                <Button x:Name="FeedbackCopy" Style="{StaticResource Action}" HorizontalAlignment="Stretch"
-                        Background="{ThemeResource Accent}" Foreground="{ThemeResource OnAccent}"/>
-                <Button x:Name="FeedbackOpen" Style="{StaticResource Action}" HorizontalAlignment="Stretch"/>
+              <StackPanel x:Name="FeedbackPane" Margin="20,0" Visibility="Collapsed">
+                <TextBlock x:Name="FeedbackIntro" Style="{StaticResource Meta}" FontSize="14" LineHeight="21"/>
+                <Border CornerRadius="12" Margin="0,12,0,0" Padding="14,12" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource Edge}" BorderThickness="1">
+                  <StackPanel Spacing="10">
+                    <TextBlock x:Name="FeedbackLabel" Style="{StaticResource Body}"/>
+                    <TextBlock x:Name="FeedbackPreview" Style="{StaticResource Meta}" Foreground="{ThemeResource Ink}"
+                               FontFamily="Consolas" FontSize="13" LineHeight="18"/>
+                  </StackPanel>
+                </Border>
+                <Button x:Name="FeedbackLogs" Margin="0,12,0,0" Style="{StaticResource FeedbackAction}" HorizontalAlignment="Left"
+                        Background="{ThemeResource CanvasBrush}" MinHeight="34" Padding="12,6">
+                  <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <FontIcon x:Name="LogsIcon" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource Accent}"/>
+                    <TextBlock x:Name="LogsLabel" Grid.Column="1" Style="{StaticResource ActionText}"/>
+                  </Grid>
+                </Button>
+                <TextBlock x:Name="FeedbackStatus" Margin="0,12,0,0" Style="{StaticResource Meta}" FontSize="13" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
               <StackPanel x:Name="Home" Spacing="10" VerticalAlignment="Top"/>
               <StackPanel x:Name="BodyPanel" Margin="20,0,20,0" VerticalAlignment="Top" Visibility="Collapsed">
@@ -249,6 +279,21 @@
               </StackPanel>
             </Grid>
           </ScrollViewer>
+          <Grid x:Name="FeedbackActions" Grid.Row="2" ColumnSpacing="10" Margin="20,14,20,20" Visibility="Collapsed">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="4*"/><ColumnDefinition Width="5*"/></Grid.ColumnDefinitions>
+            <Button x:Name="FeedbackOpen" Style="{StaticResource FeedbackAction}" VerticalAlignment="Stretch">
+              <TextBlock x:Name="OpenLabel" Style="{StaticResource ActionText}"/>
+            </Button>
+            <Button x:Name="FeedbackCopy" Grid.Column="1" Style="{StaticResource FeedbackAction}" VerticalAlignment="Stretch"
+                    Background="{ThemeResource Accent}" BorderThickness="0" Foreground="{ThemeResource OnAccent}">
+              <Grid HorizontalAlignment="Center" ColumnSpacing="8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE8C8;" FontSize="15" VerticalAlignment="Center" Foreground="{ThemeResource OnAccent}"/>
+                <TextBlock x:Name="SendLabel" Grid.Column="1" Style="{StaticResource ActionText}"
+                           Foreground="{ThemeResource OnAccent}"/>
+              </Grid>
+            </Button>
+          </Grid>
         </Grid>
         <Canvas x:Name="Track" HorizontalAlignment="Right" Width="12" Margin="0,0,-14,0" Background="Transparent" IsHitTestVisible="False">
           <Thumb x:Name="Handle" Width="12" Height="36" Opacity="0" IsTabStop="False">
@@ -288,6 +333,18 @@
           </Button>
         </Grid>
       </Grid>
+      <Canvas x:Name="ReportFlight" Grid.RowSpan="2" Canvas.ZIndex="5" IsHitTestVisible="False"
+              Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">
+        <Grid x:Name="ReportSurface">
+          <Grid.RenderTransform><TranslateTransform x:Name="SurfaceOffset"/></Grid.RenderTransform>
+          <Rectangle x:Name="ReportPanel" Fill="{ThemeResource PanelBrush}" Stroke="{ThemeResource Edge}" StrokeThickness="1"/>
+          <Border x:Name="ReportTint" Background="{ThemeResource Hover}" CornerRadius="10"/>
+        </Grid>
+        <Grid x:Name="FlyingBug" Canvas.ZIndex="1" Width="18" Height="18" RenderTransformOrigin="0.5,0.5">
+          <Grid.RenderTransform><CompositeTransform x:Name="BugTransform"/></Grid.RenderTransform>
+          <ContentPresenter Content="Bug" ContentTemplate="{StaticResource BugGlyph}" AutomationProperties.AccessibilityView="Raw"/>
+        </Grid>
+      </Canvas>
       <Canvas x:Name="HintLayer" Grid.RowSpan="2" Canvas.ZIndex="6" IsHitTestVisible="False">
         <Grid x:Name="HintHost" Visibility="Collapsed" Opacity="0">
           <Grid.RenderTransform><TranslateTransform x:Name="HintOffset"/></Grid.RenderTransform>

@@ -98,6 +98,7 @@ button svg { flex-shrink: 0; }
 }
 .feedback-status { color: var(--gray-11); user-select: text; }
 .feedback-options .setting-row { padding-inline: 0; }
+.feedback-options[aria-busy=true] .switch { visibility: hidden; }
 /* Scale only the inset surface. The border grows inward without moving the heart or its hit area. */
 .icon-button.project-button {
   --project-ink: color-mix(in srgb, var(--crimson-9) 90%, var(--crimson-6));

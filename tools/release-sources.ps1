@@ -346,6 +346,7 @@ $files = @(
     'tests/performance-tests.ps1'
     'tests/test-build.cmd'
     'tests/ui-accessibility-checks.js'
+    'tests/ui-feedback-checks.js'
     'tests/ui-interaction-checks.js'
     'tests/ui-program-clip-checks.js'
     'tests/ui-program-sample-checks.js'

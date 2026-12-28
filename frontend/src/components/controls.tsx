@@ -93,12 +93,13 @@ export function ChoiceMenu({ label, value, items, onChange, disabled, icon, vari
     </Menu.Positioner></Menu.Portal>
   </Menu.Root>
 }
-export function Modal({ open, title, description, children, actions, variant, onClose, focusReturn, initialFocus }: {
+export function Modal({ open, title, description, children, actions, variant, onClose, onClosed, focusReturn, initialFocus }: {
   open: boolean; title: string; description?: string; children?: ReactNode; actions: ReactNode; variant?: 'help' | 'saved';
-  onClose: () => void; focusReturn: RefObject<HTMLElement | null>; initialFocus?: RefObject<HTMLElement | null>
+  onClose: () => void; onClosed?: () => void; focusReturn: RefObject<HTMLElement | null>; initialFocus?: RefObject<HTMLElement | null>
 }) {
   const popup = useRef<HTMLDivElement | null>(null)
-  return <Dialog.Root open={open} onOpenChange={open => { if (!open) onClose() }}>
+  return <Dialog.Root open={open} onOpenChange={open => { if (!open) onClose() }}
+    onOpenChangeComplete={onClosed && (shown => { if (!shown && !open) onClosed() })}>
     <Dialog.Portal><Dialog.Backdrop className="dialog-backdrop" />
       <Dialog.Popup ref={popup} className="dialog" data-variant={variant} finalFocus={focusReturn} initialFocus={initialFocus ?? (() =>
         popup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"], .dialog-actions button:not([disabled])') ?? false)}>

@@ -27,8 +27,7 @@ type DialogState = 'feedback' | 'project' | 'downgrade' | 'route-add' | 'route-r
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
 type Operation = 'install' | 'retry' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
-const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
-  feedback: { title: 'feedback.title' },
+const dialogText: Record<Exclude<DialogState, 'help' | 'result' | 'feedback' | null>, DialogText> = {
   project: { title: 'setup.project.title', description: 'setup.project.star' },
   downgrade: { title: 'ui.update.back' },
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
@@ -551,7 +550,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   let text: DialogText | undefined
   if (dialog === 'help') text = { title: helpTitles[help], description: help }
   else if (dialog === 'result') text = { title: saved ? 'ui.save.followup' : 'setup.error.saving', description: saved ? undefined : result?.message }
-  else if (dialog) text = dialogText[dialog]
+  else if (dialog && dialog !== 'feedback') text = dialogText[dialog]
   const dialogTitle = text ? t(text.title) : ''
   const dialogVariant = dialog === 'help' || routeOpen ? 'help' : dialog === 'result' && saved ? 'saved' : undefined
   const noticeDetail = selectedNotice?.fullDetail || selectedNotice?.detail
@@ -698,10 +697,11 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         </span>}</div>
       <NoticeToasts manager={noticeManager} t={t} onOpen={item => { setSelectedNotice(item); openDialog('notice'); focusReturn.current = doneButton.current }} />
     </footer>
-    {dialog === 'feedback' ? <FeedbackDialog open={dialogOpen} focusReturn={focusReturn} service={service} t={t}
+    {/* Keep both roots mounted while closed so Base UI can animate the first open. */}
+    <FeedbackDialog open={dialogOpen && dialog === 'feedback'} focusReturn={focusReturn} service={service} t={t}
       onClose={() => setDialogOpen(false)} deployed={snapshot?.deployedVersion}
       errors={{ load: loadError?.issue, save: result, operation: notice?.error, validation: validationDetails, details: error }} />
-      : <Modal open={dialogOpen} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
+    <Modal open={dialogOpen && dialog !== 'feedback'} title={dialogTitle} variant={dialogVariant} focusReturn={focusReturn} initialFocus={discard || routeOpen || dialog === 'downgrade' ? cancelButton : undefined} onClose={() => { if (!activeOperation.current) setDialogOpen(false) }}
       description={text?.description && t(text.description)}
       actions={discard ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('ui.keepediting')}</Button><Button className="button danger-button" disabled={busy} onClick={() => void close()}>{t('ui.discard')}</Button></>
         : dialog === 'downgrade' ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
@@ -755,6 +755,6 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {noticeDetail && <p ref={observeTextReflow}>{typeof noticeDetail === 'string' ? noticeDetail : t(noticeDetail.message, noticeDetail.values)}</p>}
         {selectedNotice.error && errorDetails(selectedNotice.error)}
       </div>}
-    </Modal>}
+    </Modal>
   </div>
 }
