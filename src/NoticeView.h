@@ -29,6 +29,15 @@ struct View {
     std::wstring title, more;
     std::vector<Row> rows;
     uint32_t resultError=0;
+    // Only catalog identifiers and integers survive for the public preview.
+    struct Detail {
+        const ItemRule* rule=nullptr;
+        unsigned attempts=0, elapsed=0;
+        std::optional<uint32_t> win32, exit;
+    };
+    Stage stage{};
+    uint32_t error=0, total=0;
+    Detail details[3]{};
     std::wstring CopyText() const {
         const std::wstring_view label=l10n::Text("notice.code"), pattern=l10n::Text("notice.code.meaning");
         size_t capacity=title.size()+more.size()+2;
@@ -77,6 +86,9 @@ inline std::wstring SystemMeaning(DWORD code) {
 inline View Primary(Report& report) {
     View view;
     view.title = Title(report);
+    view.stage=report.stage;
+    view.error=report.error;
+    view.total=report.total;
     view.rows.reserve(std::max<size_t>(1,report.items.size())+(report.resultError!=0));
     if (report.items.empty()) {
         auto row = Describe(Problem(report));
@@ -97,6 +109,10 @@ inline View Primary(Report& report) {
     Row description;
     for (auto& item : report.items) {
         const auto& match=MatchFailure(item);
+        if (view.rows.size()<std::size(view.details)) {
+            view.details[view.rows.size()]={&match,item.attempts,item.elapsed,
+                NumericSuffix(item.code,L"create-process-"),NumericSuffix(item.code,L"exit-code-")};
+        }
         const auto topic=match.topic;
         if (previous!=topic) {
             description=Describe(topic);

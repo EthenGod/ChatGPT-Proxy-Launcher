@@ -161,6 +161,7 @@ inline std::optional<uint32_t> NumericSuffix(std::wstring_view value,std::wstrin
     if (!UnsignedField(value,number)) return {};
     return number;
 }
+inline constexpr ItemRule RegistryFailure{Origin::Manifest,L"*","registry"};
 inline const ItemRule& MatchFailure(const Failure& f) noexcept {
     for (const auto& rule : ItemErrors) {
         if (rule.origin==Origin::Status) {
@@ -169,8 +170,7 @@ inline const ItemRule& MatchFailure(const Failure& f) noexcept {
             if (NumericSuffix(f.code,rule.code.substr(0,rule.code.size()-1))) return rule;
         } else if (f.code==rule.code) return rule;
     }
-    static constexpr ItemRule registry{Origin::Manifest,L"*","registry"};
-    return f.name==L"registry" ? registry : ItemErrors[std::size(ItemErrors)-1];
+    return f.name==L"registry" ? RegistryFailure : ItemErrors[std::size(ItemErrors)-1];
 }
 inline const char* Problem(const Failure& failure) noexcept {
     return MatchFailure(failure).topic;

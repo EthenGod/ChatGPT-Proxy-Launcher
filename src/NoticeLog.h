@@ -40,11 +40,11 @@ inline bool Configure(bool enabled) noexcept {
     const DWORD value=enabled ? 1 : 0;
     return RegSetKeyValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
+inline constexpr const char* Stages[]={"find","start","activation","chain","result","options"};
 inline std::string Line(const Report& report,Delivery delivery={}) {
-    constexpr const char* stages[]={"find","start","activation","chain","result","options"};
     const auto stage=static_cast<unsigned>(report.stage);
     const auto event=static_cast<unsigned>(delivery.event);
-    if (event>=std::size(Events) || stage>=std::size(stages) || report.items.size()>Limit/MinRowSize ||
+    if (event>=std::size(Events) || stage>=std::size(Stages) || report.items.size()>Limit/MinRowSize ||
         report.items.size()>report.total) return {};
     SYSTEMTIME time{};
     GetSystemTime(&time);
@@ -53,7 +53,7 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
         "{\"v\":2,\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"stage\":\"%s\",\"error\":%u,"
         "\"event\":\"%s\",\"eventError\":%lu,\"resultError\":%u,\"total\":%u,\"omitted\":%u,\"items\":[",
         time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,
-        delivery.Diagnostic() ? "notice" : stages[stage],report.error,Events[event],delivery.error,
+        delivery.Diagnostic() ? "notice" : Stages[stage],report.error,Events[event],delivery.error,
         report.resultError,report.total,report.total-static_cast<unsigned>(report.items.size()));
     if (length<=0) return {};
     std::string line;
@@ -104,6 +104,9 @@ struct Slot {
             if (GetLastError()!=ERROR_SHARING_VIOLATION || retry>=4) return false;
             Sleep(1);
         }
+        return Inspect();
+    }
+    bool Inspect() {
         BY_HANDLE_FILE_INFORMATION info{};
         if (GetFileType(file.value)!=FILE_TYPE_DISK || !GetFileInformationByHandle(file.value,&info) ||
             info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY) ||

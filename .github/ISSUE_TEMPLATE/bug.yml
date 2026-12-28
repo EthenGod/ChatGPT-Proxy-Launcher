@@ -1,0 +1,64 @@
+name: 反馈问题 / Report a bug
+description: 启动、部署、代理、更新或附加程序出错 / Something went wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有问题。每份报告只描述一个问题。**内容公开**，请勿上传完整日志、配置、代理地址、令牌或未经遮挡的截图。
+        Search existing issues first. Keep each report to one problem. **Everything here is public.** Omit raw logs, settings, proxy addresses, tokens and identifying screenshots.
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出错位置 / Affected area
+      options:
+        - 配置与部署 / Setup and deployment
+        - 启动与快捷方式 / Launch and shortcuts
+        - 代理与连接 / Proxy and connectivity
+        - 附加程序与 ChatRoute / Companions and ChatRoute
+        - 更新 / Updates
+        - 通知与反馈 / Notifications and feedback
+        - 其他或不确定 / Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 使用环境 / Environment
+      description: Windows 版本、启动器版本和打开方式。下方已有的版本可以略过。 / Windows version, launcher version and how you opened it. Skip versions shown below.
+      placeholder: Windows 11 24H2, v1.x.x, PowerShell
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从哪里打开，做了什么，是否每次出现？ / Where did you start, what did you do and how often does it happen?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果 / Actual behavior
+      description: 说明卡在哪一步。可以写错误提示，先隐去个人信息。 / Where did it fail? Redact personal information from errors.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息 / Diagnostics
+      description: 可选。在配置器或错误详情中点「反馈问题」，检查预览后选择「复制并打开 GitHub」，在此粘贴。 / Optional. Paste the reviewed preview from Report a bug in setup or error details.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前确认 / Before posting
+      options:
+        - label: 我检查过正文和附件，已移除敏感信息。 / I checked the report and attachments for private data.
+          required: true

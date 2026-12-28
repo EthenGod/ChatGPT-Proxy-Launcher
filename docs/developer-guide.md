@@ -187,6 +187,7 @@ Send-CglReply -Context $context -Status ready
 | [tests/rust/](../tests/rust/) | Rust 桥接契约和内嵌资源测试 |
 | [tools/](../tools/) | 原生构建、翻译生成、核验和打包工具 |
 | [.github/](../.github/) | GitHub 仓库配置 |
+| [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) | 问题反馈和功能建议表单 |
 | [.github/workflows/](../.github/workflows/) | 正式发布后通知发行索引的可选工作流 |
 
 ### 常用修改入口

@@ -80,7 +80,7 @@ static BOOL TestJournalRead(HANDLE file,LPVOID bytes,DWORD count,LPDWORD read,LP
 #define WriteFile TestJournalWrite
 #define ReadFile TestJournalRead
 #define FormatMessageW TestSystemMessage
-#include "../src/NoticeLog.h"
+#include "../src/Feedback.h"
 #undef FormatMessageW
 #undef ReadFile
 #undef WriteFile
@@ -194,7 +194,7 @@ static int HashChecks() {
 }
 int wmain(int argc, wchar_t** argv) {
     REQUIRE(!project::Open(nullptr,project::Page::Report));
-    expectedPage=L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new";
+    expectedPage=L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new?template=bug.yml";
     REQUIRE(project::Open(nullptr,project::Page::Report));
     expectedPage=L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher";
     REQUIRE(project::Open(nullptr,project::Page::Home));
@@ -473,6 +473,14 @@ int wmain(int argc, wchar_t** argv) {
     };
     const wchar_t* event=L"v1|3|0|3|private;unknown;secret;1;77|Tool;failed;runtime-missing;2;13";
     REQUIRE(run(L"--record",event)==50 && !redirects);
+    REQUIRE(diagnostics::Recent().text.empty() && !redirects);
+    REQUIRE(diagnostics::RecentAt(fixtureDirectory).text.empty());
+    Report publicInput;
+    REQUIRE(Decode(event,publicInput));
+    const auto diagnostic=diagnostics::Current(Present(publicInput));
+    REQUIRE(diagnostic.find(L"runtime/runtime-missing attempts=2 ms=13")!=diagnostic.npos);
+    for (const auto* hidden : {L"private",L"unknown",L"secret",L"Tool",L"v1|"})
+        REQUIRE(diagnostic.find(hidden)==diagnostic.npos);
     REQUIRE(run(L"--log-on",event)==20 && !testLogEnabled);
     REQUIRE(run(L"--log-on")==0 && testLogEnabled);
     REQUIRE(run(L"--record",L"invalid")==20 && !redirects);
@@ -492,12 +500,27 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(logged.At(L"omitted").Integer(0,3)==1 && logged.At(L"items").array[0].At(L"code").String()==L"*");
     REQUIRE(logged.At(L"total").Integer(0,10)==3 && logged.At(L"items").array.size()==2);
     REQUIRE(logged.At(L"items").array[1].At(L"reason").String()==L"runtime");
+    const auto recent=diagnostics::Recent();
+    REQUIRE(recent.status==std::wstring_view(L"ok") && recent.text.find(L"invalid-payload")!=recent.text.npos);
+    REQUIRE(recent.text.find(L"registration-failed")==recent.text.npos && redirects==5);
+    REQUIRE(recent.text.find(L"private")==recent.text.npos && recent.text.find(L"runtime-missing")!=recent.text.npos);
+    for (const auto* field : {L"stage",L"event",L"utc",L"extra",L"code",L"reason",L"attempts",L"v",L"total"}) {
+        Json bad=logged;
+        if (std::wstring_view(field)==L"reason" || std::wstring_view(field)==L"code" || std::wstring_view(field)==L"attempts")
+            bad[L"items"].array[1][field]=Json(L"secret");
+        else bad[field]=Json(L"secret");
+        bool rejected=false;
+        try { diagnostics::Summary(automation::WriteJson(bad)); } catch (const automation::Invalid&) { rejected=true; }
+        REQUIRE(rejected);
+    }
     REQUIRE(run(L"--log-off")==0 && !testLogEnabled && run(L"--record",event)==50);
-    REQUIRE(run(L"--notify",event)==1 && redirects==4 && automation::ReadBytes(first,journal::Budget)==data);
+    REQUIRE(diagnostics::Recent().text.empty() && redirects==5);
+    REQUIRE(run(L"--notify",event)==1 && redirects==5 && automation::ReadBytes(first,journal::Budget)==data);
     REQUIRE(Decode(event,checked));
     {
         automation::Handle locked(CreateFileW(first.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr));
         REQUIRE(locked && !journal::Append(fixtureDirectory,checked));
+        REQUIRE(diagnostics::RecentAt(fixtureDirectory).text.empty());
     }
     REQUIRE(automation::ReadBytes(first,journal::Budget)==data);
     shortWrite=true;
@@ -532,6 +555,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     REQUIRE(journal::Append(fixtureDirectory,checked) && automation::ReadBytes(first,journal::Budget)==data+"{");
     REQUIRE(automation::ReadBytes(second,journal::Budget).back()=='\n');
+    const auto partial=diagnostics::RecentAt(fixtureDirectory);
+    REQUIRE(partial.status==std::wstring_view(L"partial") && !partial.text.empty());
+    REQUIRE(std::count(partial.text.begin(),partial.text.end(),L'Z')==3);
     REQUIRE(CreateHardLinkW((log+L"\\alias").c_str(),second.c_str(),nullptr));
     REQUIRE(!journal::Append(fixtureDirectory,checked));
     REQUIRE(DeleteFileW((log+L"\\alias").c_str()));

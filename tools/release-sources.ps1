@@ -15,6 +15,8 @@ $files = @(
     'README.ja.md'
     'README.md'
     '.github/workflows/notify-release-index.yml'
+    '.github/ISSUE_TEMPLATE/bug.yml'
+    '.github/ISSUE_TEMPLATE/feature.yml'
     'release.cmd'
     'release.ps1'
     'setup.ps1'
@@ -111,6 +113,7 @@ $files = @(
     # src
     'src/AppIcon.h'
     'src/ProjectLinks.h'
+    'src/Feedback.h'
     'src/AppVersion.h'
     'src/ReleaseVersion.h'
     'src/UpdateCheck.h'

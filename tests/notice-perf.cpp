@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "../src/NoticeLog.h"
+#include "../src/Feedback.h"
 #include "../src/AutomationIO.h"
 #include "../src/FileSha256.h"
 #include "MemoryFault.h"
@@ -86,6 +86,11 @@ int wmain(int argc, wchar_t** argv) {
             return Decode(payload,full) && Present(std::move(full)).rows.size()==view.rows.size();
         });
         Measure("copy",[&]{return view.CopyText()==copy;});
+        const auto preview=diagnostics::Current(view);
+        Measure("public preview",[&]{return diagnostics::Current(view)==preview;});
+        const auto record=journal::Line(report);
+        const auto summary=diagnostics::Summary(record);
+        Measure("public log row",[&]{return diagnostics::Summary(record)==summary;});
     }
     const auto denied=automation::ParseJson(R"({"id":"Workspace Sync","status":"failed","code":"create-process-5","attempts":1,"elapsedMs":18})");
     chain[L"entries"].array.assign(32,denied);
