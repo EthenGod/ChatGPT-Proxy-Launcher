@@ -71,6 +71,12 @@ export interface UpdateInfo {
 export interface LocalUpdateResult {
   version: string; pendingUpdate?: boolean; checkerFailed?: boolean
 }
+export type FeedbackOperation = 'status' | 'history' | 'enable' | 'disable'
+export interface FeedbackState {
+  recording: boolean
+  status: 'off' | 'empty' | 'unavailable' | 'partial' | 'ok'
+  history: string
+}
 interface SetupActions {
   checkUpdate?(manual: boolean, preview?: boolean): Promise<UpdateInfo>
   openRelease?(tag: string): Promise<void>
@@ -99,7 +105,8 @@ interface SetupActions {
   reviewSources?(candidates: SourceCandidate[], review: string): Promise<VerificationStatus>
   openProgramLink?(id: string, field: ProgramLink, url: string, requireVerified?: boolean, proof?: { candidate: string; sourceProof: string }): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
-  openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict' | 'project'): Promise<void>
+  feedback(operation: FeedbackOperation): Promise<FeedbackState>
+  openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict' | 'project' | 'report'): Promise<void>
 }
 export interface DesktopSetupService extends SetupActions {
   validate(options: SetupOptions, signal?: AbortSignal): Promise<Validation>

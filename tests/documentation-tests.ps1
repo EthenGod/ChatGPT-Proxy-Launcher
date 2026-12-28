@@ -118,6 +118,16 @@ foreach ($folder in $folders) {
     if (!$guide.Contains("[$folder](../$folder)")) { throw "Missing project map entry: $folder" }
 }
 Write-Host "PASS project map: $($folders.Count) source directories"
+$reportForm = '.github/ISSUE_TEMPLATE/bug.yml'
+$reportUrl = 'https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new?template=bug.yml'
+foreach ($file in @('src/ProjectLinks.h','frontend/src/features/setup/FeedbackDialog.tsx')) {
+    $content = [IO.File]::ReadAllText((Join-Path $ProjectRoot $file))
+    if (!$content.Contains($reportUrl)) { throw "Feedback form URL mismatch in $file" }
+}
+$form = [IO.File]::ReadAllText((Join-Path $ProjectRoot $reportForm))
+if ($sources -cnotcontains $reportForm -or !$form.Contains('id: diagnostics') -or !$form.Contains('Diagnostics')) {
+    throw 'Missing diagnostics field or source package entry for feedback form'
+}
 $powerShellBlocks = 0; $jsonBlocks = 0
 foreach ($name in $developerDocs) {
     $path = Join-Path $ProjectRoot $name

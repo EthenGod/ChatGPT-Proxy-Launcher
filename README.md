@@ -74,7 +74,9 @@
 
 新版配置器保存时会把 `ChatGPTLauncherNotice.exe` 放在启动器旁。首次发送通知时，它会为当前用户注册点击入口。成功启动时它不会运行。单独下载启动器仍能启动 ChatGPT，但没有图形报错。需要通知时，请用配置器保存一次。
 
-需要排查反复失败时，在通知程序所在目录打开 PowerShell，运行 `.\ChatGPTLauncherNotice.exe --log-on`。用 `.\ChatGPTLauncherNotice.exe --log-off` 停止记录。默认关闭。开启后会记录收到的失败摘要和通知处理结果，保存在 `%LOCALAPPDATA%\ChatGPTLauncher.Notice`，最多 256 KiB。不保存程序名、路径、启动参数或代理信息。停止记录后保留已有文件。
+**反馈问题**时，点配置器右上角爱心旁的虫形按钮，或点错误详情里的同一按钮。检查预览，选「复制并打开 GitHub」，在「诊断信息」栏粘贴。提交后内容公开。不要贴完整日志或含个人信息的截图。
+
+需要排查反复失败时，在配置器的反馈窗口打开「在本机记录今后的启动失败」。复现后再次打开反馈窗口，选择是否附带最近 3 条记录。也可以在通知程序所在目录打开 PowerShell，运行 `.\ChatGPTLauncherNotice.exe --log-on`。用 `.\ChatGPTLauncherNotice.exe --log-off` 停止记录。默认关闭。开启后会记录收到的失败摘要和通知处理结果，保存在 `%LOCALAPPDATA%\ChatGPTLauncher.Notice`，最多 256 KiB。不保存程序名、路径、启动参数或代理信息。停止记录后保留已有文件。
 
 收不到通知时，先打开通知中心。找不到时，请用原配置器[核对两个程序](docs/launcher-review.md#如何核对文件)。查原因和解决办法，见[错误码表](docs/notice-errors.md)。
 

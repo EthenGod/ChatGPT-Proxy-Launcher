@@ -33,6 +33,7 @@
 #include "NoticeScroll.h"
 #include "AppIcon.h"
 #include "ProjectLinks.h"
+#include "Feedback.h"
 
 namespace notice {
 namespace {
@@ -554,6 +555,9 @@ struct Display {
     ~Display() noexcept {
         copyHandler.revoke();
         reportHandler.revoke();
+        logsHandler.revoke();
+        sendHandler.revoke();
+        openHandler.revoke();
         motion.Stop(hwnd);
         KillTimer(hwnd,HintTimer);
         KillTimer(hwnd,FeedbackTimer);
@@ -573,7 +577,7 @@ struct Display {
         menu.ShowAt(label,options);
         Reveal(action);
     }
-    // Only program names and diagnostic code lines can be selected individually.
+    // Selection uses the same flyout for local details and public diagnostics.
     void EnableSelection(const c::TextBlock& label) const {
         label.IsTextSelectionEnabled(true);
         label.SelectionFlyout(nullptr);
@@ -777,7 +781,73 @@ struct Display {
     }
     std::shared_ptr<ScrollRail> rail;
     size_t selected=0, last=0;
-    p::ButtonBase::Click_revoker copyHandler, reportHandler;
+    p::ButtonBase::Click_revoker copyHandler, reportHandler, logsHandler, sendHandler, openHandler;
+    bool reporting=false, included=false;
+    double savedOffset=0;
+    c::StackPanel feedbackPane=Get<c::StackPanel>(L"FeedbackPane");
+    c::TextBlock previewText=Get<c::TextBlock>(L"FeedbackPreview"), statusText=Get<c::TextBlock>(L"FeedbackStatus");
+    c::Button logs=Get<c::Button>(L"FeedbackLogs"), send=Get<c::Button>(L"FeedbackCopy"), open=Get<c::Button>(L"FeedbackOpen");
+    void Status(const wchar_t* message=nullptr) {
+        statusText.Text(message ? message : L"");
+        Show(statusText,message!=nullptr);
+    }
+    void Preview(bool include,bool sample) {
+        included=false;
+        auto text=selected ? diagnostics::Current(views[last]) : diagnostics::Header(L"notice-sample");
+        Status();
+        bool recording=false;
+        if (sample) Status(l10n::Text("feedback.sample"));
+        else if (include) {
+            const auto history=diagnostics::Recent();
+            recording=std::wstring_view(history.status)!=L"off";
+            if (!history.text.empty()) {
+                text+=L"\n\n"; text+=l10n::Text("feedback.logs"); text+=L"\n"; text+=history.text;
+                included=true;
+            }
+            if (std::wstring_view(history.status)!=L"ok")
+                Status(l10n::Text("feedback."+automation::Utf8(history.status)));
+        } else {
+            recording=journal::Enabled();
+            if (!recording) Status(l10n::Text("feedback.off"));
+        }
+        Show(logs,recording);
+        logs.Content(winrt::box_value(l10n::Text(included ? "feedback.remove" : "feedback.include")));
+        previewText.Text(text);
+    }
+    void ReportPage(bool visible,bool sample=false) {
+        if (visible==reporting || motion.Exiting() || motion.Page()) return;
+        if (motion.phase!=Phase::Idle) Tick(true);
+        if (visible) {
+            savedOffset=scroll.VerticalOffset();
+            Preview(false,sample);
+        } else {
+            previewText.Text(L"");
+            Status();
+        }
+        if (selection.IsOpen()) selection.Hide();
+        ResetHints(); rail->Suspend();
+        reporting=visible;
+        Show(home,!visible && !selected); Show(body,!visible && selected);
+        Show(headline,!visible && selected); Show(dock,!visible && selected);
+        Show(card,visible || selected); Show(feedbackPane,visible);
+        Show(report,!visible); Show(back,visible || (selected && count>1));
+        viewport.Margin({0,0,0,visible || selected ? BodyInset : 0.0});
+        root.UpdateLayout();
+        scroll.ChangeView(nullptr,visible ? 0.0 : savedOffset,nullptr,true);
+        rail->suspended=false;
+        rail->Update(true);
+        (visible ? back : report).Focus(x::FocusState::Programmatic);
+    }
+    void OpenIssue(bool withCopy,bool sample) noexcept try {
+        if (!reporting || sample || motion.Exiting()) return;
+        if (withCopy && !Copy(hwnd,previewText.Text().c_str())) {
+            Status(l10n::Text("feedback.copyfailed"));
+        } else if (!project::Open(hwnd,project::Page::Report)) {
+            const auto fallback=std::wstring(l10n::Text("feedback.openfailed"))+L"\n"+project::Report;
+            Status(fallback.c_str());
+        } else if (withCopy) Status(l10n::Text("feedback.copied"));
+        else ReportPage(false);
+    } catch (...) {}
     Display(HWND window,const View* data,size_t length,Frame& owner,bool sample)
         : hwnd(window),views(data),count(length),frame(owner) {
         body.RightTapped([weak=winrt::make_weak(selection)](auto&&,const x::Input::RightTappedRoutedEventArgs& args){
@@ -819,20 +889,31 @@ struct Display {
                 PostMessageW(window,HintResize,0,0);
         });
         copyHandler=copy.Click(winrt::auto_revoke,[this](auto&&,auto&&) noexcept {
-            if (!selected || motion.Exiting()) return;
+            if (!selected || reporting || motion.Exiting()) return;
             try {
                 const bool success=Copy(hwnd,views[last].CopyText());
                 Get<c::FontIcon>(L"CopyIcon").Glyph(success ? L"\uE73E" : L"\uE711");
                 Feedback(CopyDetails,success ? "notice.copied" : "notice.copyfailed");
             } catch (...) {}
         });
-        reportHandler=report.Click(winrt::auto_revoke,[this](auto&&,auto&&) noexcept {
-            if (motion.Page() || motion.Exiting() || project::Open(hwnd,project::Page::Report)) return;
-            try {
-                Get<c::FontIcon>(L"CopyIcon").Glyph(L"\uE8C8");
-                Feedback(ReportBug,"notice.reportfailed");
-            } catch (...) {}
+        Get<c::TextBlock>(L"FeedbackTitle").Text(l10n::Text("feedback.title"));
+        Get<c::TextBlock>(L"FeedbackIntro").Text(l10n::Text("feedback.intro"));
+        send.Content(winrt::box_value(l10n::Text("feedback.copy")));
+        open.Content(winrt::box_value(l10n::Text("feedback.open")));
+        send.IsEnabled(!sample); open.IsEnabled(!sample);
+        EnableSelection(previewText); EnableSelection(statusText);
+        reportHandler=report.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) noexcept {
+            try { ReportPage(true,sample); } catch (...) {
+                try { Feedback(ReportBug,"notice.reportfailed"); } catch (...) {}
+            }
         });
+        logsHandler=logs.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) noexcept {
+            try { if (reporting) Preview(!included,sample); } catch (...) {
+                try { ReportPage(false); Feedback(ReportBug,"feedback.unavailable"); } catch (...) {}
+            }
+        });
+        sendHandler=send.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) { OpenIssue(true,sample); });
+        openHandler=open.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) { OpenIssue(false,sample); });
         rail=std::make_shared<ScrollRail>(window,scroll,Get<c::Canvas>(L"Track"),Get<p::Thumb>(L"Handle"));
         rail->Bind(headline,copy);
         root.SizeChanged([weak=winrt::make_weak(title)](auto&&,const x::SizeChangedEventArgs& args){
@@ -1183,7 +1264,8 @@ struct Display {
         if (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE) {
             if (selection.IsOpen()) { selection.Hide(); return true; }
             if (!(msg.lParam & (1L<<30))) {
-                if (count>1 && selected) Navigate(0); else PostMessageW(hwnd,WM_CLOSE,0,0);
+                if (reporting) ReportPage(false);
+                else if (count>1 && selected) Navigate(0); else PostMessageW(hwnd,WM_CLOSE,0,0);
             }
             return true;
         }
@@ -1199,7 +1281,8 @@ struct Display {
             if (!selected) for (const auto& option : home.Children()) ResetButton(option.as<c::Button>());
             for (const auto& control : {copy,back,report,theme,Get<c::Button>(L"Minimize"),Get<c::Button>(L"Dismiss")})
                 ResetButton(control);
-        } else if (msg.message==SelectPage && count>1) Navigate(msg.wParam);
+        } else if (msg.message==SelectPage && reporting) ReportPage(false);
+        else if (msg.message==SelectPage && count>1) Navigate(msg.wParam);
         else if (msg.message==ToggleTheme) {
             frame.light=!frame.light; ApplyTheme();
             if (hovered==Theme && anchor==Theme && !feedback) ShowHint(Theme);

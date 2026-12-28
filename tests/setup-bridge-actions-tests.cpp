@@ -1215,6 +1215,16 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(call(SETUP_OPEN_LOCATION, programFolder) == ERROR_INVALID_DATA);
         REQUIRE(automation::ReadBytes(setup::CompanionShortcutPath(folder, target)) == originalLink);
         REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0); // No real Settings process.
+        location[L"location"] = Json(L"report");
+        REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0 && !commit);
+        REQUIRE(call(SETUP_OPEN_LOCATION, automation::ParseJson(R"({"location":"report","body":"secret"})")) != 0);
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"status"})")) == 0);
+        REQUIRE(!reply.At(L"recording").Bool() && reply.At(L"history").String().empty());
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"enable"})")) == 0 && reply.At(L"recording").Bool());
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"history"})")) == 0 && reply.At(L"history").String().empty());
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"history","path":"test"})")) != 0);
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"upload"})")) != 0);
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"disable"})")) == 0 && !reply.At(L"recording").Bool());
         location[L"location"] = Json(L"project");
         REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0 && !commit); // No real browser.
         REQUIRE(call(SETUP_OPEN_LOCATION, automation::ParseJson(R"({"location":"project","url":"https://example.org/"})")) != 0);

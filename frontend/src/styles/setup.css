@@ -88,6 +88,16 @@ button svg { flex-shrink: 0; }
 .control-button { min-height: var(--control-height); padding: 6px 12px; line-height: 20px; border-color: var(--gray-7); background: var(--gray-3); }
 .control-button:hover:not(:disabled) { background: var(--gray-4); border-color: var(--gray-8); }
 .icon-button:hover:not(:disabled) { background: var(--gray-4); color: var(--gray-12); }
+.icon-button.report-button {
+  width: 40px; height: 40px; border-radius: var(--radius-surface);
+  border-color: var(--gray-6); background: var(--gray-2);
+}
+.feedback-preview {
+  padding: 12px; border-radius: var(--radius-control); background: var(--gray-3); color: var(--gray-12);
+  font: 13px/1.55 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+.feedback-status { color: var(--gray-11); user-select: text; }
+.feedback-options .setting-row { padding-inline: 0; }
 /* Scale only the inset surface. The border grows inward without moving the heart or its hit area. */
 .icon-button.project-button {
   --project-ink: color-mix(in srgb, var(--crimson-9) 90%, var(--crimson-6));
@@ -563,6 +573,10 @@ body:has(.dialog) .settings-scroll .scroll-track, body:has(.dialog) .status-scro
 :root[data-appearance-transition=language]::view-transition-new(.language-input) { object-fit: none; object-position: left center; }
 @keyframes appearance-out { to { opacity: 0; } }
 @keyframes appearance-in { from { opacity: 0; } }
+@media (max-width: 420px) {
+  .settings-header { grid-template-columns: minmax(0, 1fr); }
+  .header-actions { justify-self: end; }
+}
 @media (max-width: 540px) {
   .settings-header { gap: 8px; }
   .connection-fields { --row-delay: 0ms; --inline-delay: 100ms; }

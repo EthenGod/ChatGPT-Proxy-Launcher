@@ -232,6 +232,16 @@
                         HorizontalScrollBarVisibility="Disabled" IsTabStop="True" FocusVisualPrimaryBrush="{ThemeResource Accent}"
                         FocusVisualPrimaryThickness="2" FocusVisualSecondaryThickness="0" FocusVisualMargin="-2">
             <Grid x:Name="Pages" VerticalAlignment="Top">
+              <StackPanel x:Name="FeedbackPane" Spacing="12" Margin="20" Visibility="Collapsed">
+                <TextBlock x:Name="FeedbackTitle" Style="{StaticResource SceneTitle}"/>
+                <TextBlock x:Name="FeedbackIntro" Style="{StaticResource Body}"/>
+                <Button x:Name="FeedbackLogs" Style="{StaticResource Action}"/>
+                <TextBlock x:Name="FeedbackPreview" Style="{StaticResource Meta}" FontFamily="Consolas" FontSize="13"/>
+                <TextBlock x:Name="FeedbackStatus" Style="{StaticResource Body}" Visibility="Collapsed"/>
+                <Button x:Name="FeedbackCopy" Style="{StaticResource Action}" HorizontalAlignment="Stretch"
+                        Background="{ThemeResource Accent}" Foreground="{ThemeResource OnAccent}"/>
+                <Button x:Name="FeedbackOpen" Style="{StaticResource Action}" HorizontalAlignment="Stretch"/>
+              </StackPanel>
               <StackPanel x:Name="Home" Spacing="10" VerticalAlignment="Top"/>
               <StackPanel x:Name="BodyPanel" Margin="20,0,20,0" VerticalAlignment="Top" Visibility="Collapsed">
                 <StackPanel x:Name="Entries" Spacing="24"/>

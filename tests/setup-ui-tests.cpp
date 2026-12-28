@@ -58,6 +58,7 @@ static BOOL WINAPI TestSetForegroundWindow(HWND) { return TRUE; }
 static DWORD storedCodexEnv = 1;
 static LSTATUS envReadResult = ERROR_FILE_NOT_FOUND, envWriteResult = ERROR_SUCCESS;
 static LSTATUS WINAPI TestThemeRead(HKEY key, LPCWSTR path, LPCWSTR name, DWORD, LPDWORD, PVOID data, LPDWORD size) {
+    if (name && !wcscmp(name, L"NoticeFailureLog")) return ERROR_FILE_NOT_FOUND;
     if (name && !wcscmp(name, L"ConfigureCodexEnv")) {
         themePathValid = themePathValid && key == HKEY_CURRENT_USER && path && !wcscmp(path, L"Software\\Community\\ChatGPTLauncherSetup");
         if (envReadResult != ERROR_SUCCESS) return envReadResult;
@@ -442,7 +443,7 @@ static bool PartialSurfaceMatches(App& app, HWND target) {
 static bool LabelsFit(App& app) {
     for (const auto& item : app.controls) {
         if (!IsWindowVisible(item.window) || IsField(item.id) || item.id == Footer ||
-            item.id == ThemeToggle || item.id == ProjectButton || IsHelp(item.id)) continue;
+            item.id == ThemeToggle || item.id == ProjectButton || item.id == ReportButton || IsHelp(item.id)) continue;
         RECT bounds{}; GetClientRect(item.window, &bounds);
         HDC dc = GetDC(item.window);
         HGDIOBJ old = SelectObject(dc, app.fonts[item.font]);
@@ -534,7 +535,7 @@ static int LanguageTests(App& app, PCWSTR folder) {
         REQUIRE(app.Text(CodexEnv) == l10n::Text("setup.option.codex") && app.Text(CloudCodex) == l10n::Text("setup.option.cloudcodex"));
         REQUIRE(app.Text(SetupVersion) == l10n::Format("setup.compatibility.version", {{"version", L"" APP_RELEASE_VERSION}}));
         wchar_t tipText[4096]{}; TOOLINFOW tip{TTTOOLINFOW_V2_SIZE}; tip.hwnd = app.body;
-        for (int id : {CodexEnvHelp, CloudCodexHelp, ProjectButton}) {
+        for (int id : {CodexEnvHelp, CloudCodexHelp, ProjectButton, ReportButton}) {
             tip.uId = reinterpret_cast<UINT_PTR>(app.Get(id)); tip.lpszText = tipText;
             SendMessageW(app.tooltip, TTM_GETTEXTW, _countof(tipText), reinterpret_cast<LPARAM>(&tip));
             REQUIRE(!wcscmp(tipText, HelpText(id)));
@@ -553,7 +554,8 @@ static int LanguageTests(App& app, PCWSTR folder) {
         REQUIRE(reminderCalls == dialogs + 2 && app.editRevision == revision);
         const auto heart = app.Get(ProjectButton);
         REQUIRE(app.Text(ProjectButton) == l10n::Text("setup.project.hint"));
-        REQUIRE(GetNextDlgTabItem(app.window, heart, FALSE) == app.Get(LanguageButton));
+        REQUIRE(GetNextDlgTabItem(app.window, heart, FALSE) == app.Get(ReportButton));
+        REQUIRE(GetNextDlgTabItem(app.window, app.Get(ReportButton), FALSE) == app.Get(LanguageButton));
         REQUIRE(GetNextDlgTabItem(app.window, app.Get(LanguageButton), FALSE) == app.Get(ThemeToggle));
         const auto opened = folderCalls;
         openFolderSucceeds = true;
@@ -568,6 +570,9 @@ static int LanguageTests(App& app, PCWSTR folder) {
         openFolderSucceeds = true;
         REQUIRE(folderCalls == opened + 2 && reminderCalls == dialogs + 4 && lastDialog.find(project::Home) != std::wstring::npos);
         REQUIRE(lastDialog.find(l10n::Text("setup.project.failed")) != std::wstring::npos && app.editRevision == revision);
+        app.Command(ReportButton, BN_CLICKED); // TestMessageBox never approves sharing.
+        REQUIRE(reminderCalls == dialogs + 5 && lastDialog.find(L"compatibility | diagnostics/1") != std::wstring::npos);
+        REQUIRE(lastDialog.find(l10n::Text("feedback.confirm")) != std::wstring::npos && folderCalls == opened + 2);
         SetFocus(cloudHelp);
         LOGFONTW fieldFont{}; REQUIRE(GetObjectW(reinterpret_cast<HFONT>(SendMessageW(app.Get(Directory), WM_GETFONT, 0, 0)), sizeof(fieldFont), &fieldFont));
         REQUIRE(!wcscmp(fieldFont.lfFaceName, L"Segoe UI"));
@@ -595,10 +600,11 @@ static int LanguageTests(App& app, PCWSTR folder) {
                 }
                 RECT title{}, language{}, version{};
                 GetWindowRect(app.Get(Title), &title); GetWindowRect(app.Get(LanguageButton), &language); GetWindowRect(app.Get(SetupVersion), &version);
-                RECT theme{}, support{};
+                RECT theme{}, support{}, report{};
+                GetWindowRect(app.Get(ReportButton), &report);
                 GetWindowRect(app.Get(ThemeToggle), &theme); GetWindowRect(heart, &support);
                 REQUIRE(title.right < support.left && (version.bottom <= support.top || version.top >= support.bottom || version.right < support.left));
-                REQUIRE(support.right < language.left && language.right < theme.left && theme.top == support.top);
+                REQUIRE(support.right < report.left && report.right < language.left && language.right < theme.left && theme.top == support.top);
                 REQUIRE(support.right - support.left == app.S(HeaderButtonHeight) && support.bottom == theme.bottom);
                 if (dpi == 96 && mode != 2) {
                     const std::wstring name = L"setup-" + std::wstring(l10n::Current().tag) + (advanced ? L"-advanced" : L"-main") + (mode ? L"-dark.png" : L"-light.png");
@@ -1405,6 +1411,8 @@ static int RunTests(PCWSTR folder) {
         REQUIRE(LanguageTests(localized, folder) == 0);
         localized.isolatedPreview = true; localized.Refresh(false);
         const auto beforeProject = folderCalls;
+        localized.Command(ReportButton, BN_CLICKED);
+        REQUIRE(!IsWindowEnabled(localized.Get(ReportButton)) && folderCalls == beforeProject);
         localized.Command(ProjectButton, BN_CLICKED);
         REQUIRE(!IsWindowEnabled(localized.Get(ProjectButton)) && folderCalls == beforeProject && !localized.projectPulse);
         const auto beforeTheme = themeWrites;

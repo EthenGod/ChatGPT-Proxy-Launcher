@@ -152,7 +152,7 @@ if ($Generate) {
     # The isolated port detector also formats its source name on the native side.
     $nativeKeys = @($keys | Where-Object { $_ -notlike 'notice.*' -and $_ -notlike 'download.*' -and ($_ -notlike 'ui.*' -or $_ -ceq 'ui.detect.fixture') })
     Write-NativeCatalog (Join-Path $work 'UpdateLocalizationData.h') @('ui.update.available','ui.update.important')
-    Write-NativeCatalog (Join-Path $work 'NoticeLocalizationData.h') @($keys | Where-Object { $_ -like 'notice.*' -or $_ -like 'common.*' })
+    Write-NativeCatalog (Join-Path $work 'NoticeLocalizationData.h') @($keys | Where-Object { $_ -like 'notice.*' -or $_ -like 'common.*' -or $_ -like 'feedback.*' })
     Write-NativeCatalog (Join-Path $work 'LocalizationData.h') $nativeKeys
     Write-NativeCatalog (Join-Path $work 'LauncherLocalizationData.h') @($keys | Where-Object { $_ -like 'common.*' })
     if ($expectedSetup -cne $setupText) { [IO.File]::WriteAllText($setupPath, $expectedSetup.Replace("`n", "`r`n"), (New-Object Text.UTF8Encoding($false))) }
