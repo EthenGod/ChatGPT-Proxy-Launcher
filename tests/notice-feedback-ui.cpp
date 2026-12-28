@@ -26,6 +26,22 @@ static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID,DWORD,HANDLE,PWSTR*) { ++histo
 #undef RegGetValueW
 
 namespace notice {
+static bool Centered(const x::FrameworkElement& item,const x::FrameworkElement& row) {
+    const auto top=item.TransformToVisual(row).TransformPoint({0,0}).Y;
+    return item.ActualHeight()>0 && std::abs(top+(item.ActualHeight()-row.ActualHeight())/2)<=1.0;
+}
+static bool CheckLabels(const Display& page) {
+    const auto heading=page.Get<c::TextBlock>(L"FeedbackTitle");
+    const auto logsLabel=page.Get<c::TextBlock>(L"LogsLabel");
+    for (const auto& label : {heading,page.openLabel,page.sendLabel,logsLabel,page.hintText}) {
+        // A geometrically centered cap-height box can still clip descenders and
+        // make two wrapped lines collide. Require a full line for every label.
+        if (label.LineHeight()<label.FontSize()*1.25) return false;
+    }
+    return Centered(heading,page.reportHeader) && Centered(page.sendLabel,page.send) &&
+        Centered(page.openLabel,page.open) && Centered(logsLabel,page.logs) &&
+        Centered(page.Get<c::TextBlock>(L"Caption"),page.Get<c::Grid>(L"DragArea"));
+}
 static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSource& host) {
     Report input;
     if (!Decode(L"v1|3|0|1|Sensitive Name;failed;runtime-missing;2;15",input)) return false;
@@ -54,7 +70,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
         }
         page.Tick(true);
         RECT current{};
-        if (!GetWindowRect(window,&current) || current.bottom-current.top<natural.bottom-natural.top ||
+        if (!GetWindowRect(window,&current) || !EqualRect(&current,&page.motion.after) ||
             page.pageOffset.X()!=0 || page.viewport.Opacity()!=1 || !page.stage.IsHitTestVisible()) return false;
         const std::wstring text=page.previewText.Text().c_str();
         if (!page.reporting || page.send.IsEnabled() || page.open.IsEnabled() ||
@@ -105,7 +121,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
         page.Handle(resized);
         if (page.fitReport || page.sendLabel.Text()!=l10n::Text(width==360 ? "notice.copyshort" : "feedback.copy") ||
             page.openLabel.Text()!=l10n::Text(width==360 ? "notice.openshort" : "feedback.open") ||
-            page.scroll.ActualHeight()<=0 || page.reportActions.ActualWidth()<=0) return false;
+            page.scroll.ActualHeight()<=0 || page.reportActions.ActualWidth()<=0 || !CheckLabels(page)) return false;
     }
     // A second window turns logging off between rendering and copying.
     page.included=true;
@@ -119,6 +135,34 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     page.Preview(true,false);
     if (page.logs.Visibility()!=x::Visibility::Collapsed || page.statusText.Text()!=l10n::Text("feedback.unknown") ||
         historyReads) return false;
+    page.root.UpdateLayout();
+    const auto box=page.feedbackPane.Children().GetAt(1).as<c::Border>();
+    const double gap=page.statusText.TransformToVisual(box).TransformPoint({0,0}).Y-box.ActualHeight();
+    if (std::abs(gap-12)>1) return false;
+    page.ReportPage(false);
+    page.Tick(true);
+    page.title.Text(L"First line\nSecond line");
+    page.root.UpdateLayout();
+    if (page.title.ActualHeight()<2*page.title.FontSize() ||
+        !Centered(page.headline.Children().GetAt(0).as<c::Border>(),page.headline) ||
+        !Centered(page.title,page.headline)) return false;
+    // Even with a short summary, a tall window should not leave a large gap.
+    SetWindowPos(window,nullptr,0,0,Scale(window,580),Scale(window,740),SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
+    RECT tall{},compact{};
+    if (!GetWindowRect(window,&tall)) return false;
+    page.ReportPage(true,true);
+    page.Tick(true);
+    if (!GetWindowRect(window,&compact) || compact.bottom-compact.top>=tall.bottom-tall.top) return false;
+    page.ReportPage(false);
+    page.Tick(true);
+    // Reopening feedback must respect a manually set height.
+    RECT before{},after{};
+    if (!GetWindowRect(window,&before) || !EqualRect(&before,&tall)) return false;
+    frame.userSized=true;
+    page.ReportPage(true,true);
+    page.Tick(true);
+    if (!GetWindowRect(window,&after) || !EqualRect(&before,&after)) return false;
+    frame.userSized=false;
     page.ReportPage(false);
     page.Tick(true);
     host.Content(nullptr);

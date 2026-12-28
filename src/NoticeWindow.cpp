@@ -74,7 +74,7 @@ int Scale(HWND window,int units) noexcept { return MulDiv(units,GetDpiForWindow(
 
 struct Frame {
     HWND island{};
-    bool light{}, active{}, minimized{}, internalMinimize{}, moving{};
+    bool light{}, active{}, minimized{}, internalMinimize{}, moving{}, userSized{};
     // Draw the resize gutter with a compositor stroke, with no binary window region.
     int lastEdge=0;
     bool layered=true;
@@ -186,6 +186,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_ENTERSIZEMOVE: if (frame) frame->moving=true; break;
+    case WM_SIZING: if (frame) frame->userSized=true; break;
     case WM_EXITSIZEMOVE:
         if (frame) { frame->moving=false; PostMessageW(hwnd,EndResize,0,0); }
         break;
@@ -572,7 +573,7 @@ struct Display {
     static void ShowCopy(const c::Flyout& menu,const c::TextBlock& label,const p::FlyoutShowOptions& options) {
         if (!menu || menu.IsOpen() || !label || !label.IsTextSelectionEnabled()) return;
         auto action=menu.Content().as<c::Button>();
-        action.Content(winrt::box_value(l10n::Text("notice.copytext")));
+        action.Content().as<c::TextBlock>().Text(l10n::Text("notice.copytext"));
         action.RequestedTheme(label.ActualTheme());
         auto value=label.SelectedText();
         action.Tag(winrt::box_value(value.empty() ? label.Text() : value));
@@ -629,6 +630,7 @@ struct Display {
     Hint hovered=None, anchor=None;
     const char* feedback=nullptr;
     static constexpr double BodyInset=16;
+    static constexpr int WindowInsets=20*2+32+16; // Outer margins, caption and gap.
     c::Button HintButton(Hint id) const {
         switch (id) {
         case Back: return back;
@@ -836,9 +838,17 @@ struct Display {
             Show(reportHeader,next); Show(feedbackPane,next); Show(reportActions,next);
             viewport.Margin({0,0,0,!next && selected ? BodyInset : 0.0});
             root.UpdateLayout();
+            if (next && fitReport) {
+                // The newly arranged preview includes only visible rows. Reuse
+                // this layout, without measuring a second, hidden copy.
+                const double fixed=stage.ActualHeight()-scroll.ActualHeight();
+                const int desired=static_cast<int>(std::ceil(fixed+feedbackPane.ActualHeight()))+WindowInsets+6;
+                motion.after=FitHeight(motion.before,std::clamp(desired,360,640));
+            }
             scroll.ChangeView(nullptr,next ? 0.0 : savedOffset,nullptr,true);
             reportShown=next;
         }
+        if (fitReport && !EqualRect(&motion.before,&motion.after)) Place(Ramp(position,split,1));
         const double alpha=next ? Ramp(position,split,0.96) : 1-Ramp(position,0,split);
         const double shift=next ? 14*(1-Ease((position-split)/(1-split))) : -9*Ramp(position,0,split);
         pageOffset.X(shift);
@@ -878,13 +888,8 @@ struct Display {
         if (visible && !motion.ReportTransition()) {
             savedOffset=scroll.VerticalOffset();
             Preview(false,sample);
-            // Single-error windows can be as short as 280 DIP. Only enlarge those
-            // that lack room for the preview, and respect subsequent user resizing.
-            fitReport=GetWindowRect(hwnd,&motion.before) && motion.before.bottom-motion.before.top<Scale(hwnd,480);
-            if (fitReport) {
-                motion.after=FitHeight(motion.before,480);
-                fitReport=motion.after.bottom-motion.after.top>motion.before.bottom-motion.before.top;
-            }
+            fitReport=!frame.userSized && GetWindowRect(hwnd,&motion.before);
+            if (fitReport) motion.after=motion.before;
         }
         if (selection.IsOpen()) selection.Hide();
         ResetHints(); rail->Suspend();
@@ -912,6 +917,15 @@ struct Display {
         } else if (withCopy) Status(l10n::Text("feedback.copied"));
         else ReportPage(false);
     } catch (...) {}
+    // Tight line bounds use the cap height even for wrapped text. Use full line
+    // boxes with room for descenders. The same metrics drive the moving title.
+    struct LineHeights { double hint, action, row, feedback, narrow, normal; };
+    static LineHeights Typography() noexcept {
+        const std::wstring_view tag=l10n::Current().tag;
+        const auto language=tag.substr(0,tag.find(L'-'));
+        return language==L"zh" || language==L"ja"
+            ? LineHeights{19,21,24,30,28,36} : LineHeights{21,22,26,34,30,40};
+    }
     Display(HWND window,const View* data,size_t length,Frame& owner,bool sample)
         : hwnd(window),views(data),count(length),frame(owner) {
         body.RightTapped([weak=winrt::make_weak(selection)](auto&&,const x::Input::RightTappedRoutedEventArgs& args){
@@ -927,9 +941,17 @@ struct Display {
             auto value=winrt::unbox_value_or<winrt::hstring>(action.Tag(),L"");
             if (!value.empty() && Copy(window,value.c_str())) {
                 if (auto menu=weak.get()) menu.Hide();
-            } else action.Content(winrt::box_value(l10n::Text("notice.copyfailed")));
+            } else action.Content().as<c::TextBlock>().Text(l10n::Text("notice.copyfailed"));
         });
-        Get<c::TextBlock>(L"Caption").Text(sample ? l10n::Text("notice.sample") : L"ChatGPT Launcher");
+        const auto heights=Typography();
+        auto caption=Get<c::TextBlock>(L"Caption");
+        caption.Text(sample ? l10n::Text("notice.sample") : L"ChatGPT Launcher");
+        caption.LineHeight(heights.action);
+        hintText.LineHeight(heights.hint); pastText.LineHeight(heights.hint);
+        selection.Content().as<c::Button>().Content().as<c::TextBlock>().LineHeight(heights.action);
+        sendLabel.LineHeight(heights.action); openLabel.LineHeight(heights.action);
+        Get<c::TextBlock>(L"LogsLabel").LineHeight(heights.action);
+        Get<c::TextBlock>(L"FeedbackTitle").LineHeight(heights.feedback);
         Get<c::Grid>(L"DragArea").PointerPressed([window](const auto& sender,const x::Input::PointerRoutedEventArgs& args){
             if (args.GetCurrentPoint(sender.template as<x::UIElement>()).Properties().IsLeftButtonPressed()) {
                 args.Handled(true);
@@ -989,8 +1011,14 @@ struct Display {
         openHandler=open.Click(winrt::auto_revoke,[this,sample](auto&&,auto&&) { OpenIssue(false,sample); });
         rail=std::make_shared<ScrollRail>(window,scroll,Get<c::Canvas>(L"Track"),Get<p::Thumb>(L"Handle"));
         rail->Bind(headline,copy);
-        root.SizeChanged([weak=winrt::make_weak(title)](auto&&,const x::SizeChangedEventArgs& args){
-            if (auto label=weak.get()) label.FontSize(args.NewSize().Width<470 ? 19 : 24);
+        title.LineHeight(heights.normal);
+        root.SizeChanged([weak=winrt::make_weak(title),heights](auto&&,const x::SizeChangedEventArgs& args){
+            const bool narrow=args.NewSize().Width<470;
+            if (narrow==(args.PreviousSize().Width<470) && args.PreviousSize().Width>0) return;
+            if (auto label=weak.get()) {
+                label.FontSize(narrow ? 19 : 24);
+                label.LineHeight(narrow ? heights.narrow : heights.normal);
+            }
         });
     }
     anim::Storyboard themeFade{nullptr};
@@ -1065,7 +1093,6 @@ struct Display {
             header.ColumnDefinitions().Append(program);
             auto name=Label(row.name,L"Name");
             EnableSelection(name);
-            name.VerticalAlignment(x::VerticalAlignment::Center);
             c::Grid::SetColumn(name,1);
             header.Children().Append(Label(row.problem,L"Heading"));
             header.Children().Append(name);
@@ -1105,6 +1132,7 @@ struct Display {
     void AddChoices() {
         // A detached Button can retain IsPointerOver indefinitely. Rebuild only the
         // demo entries on return, never reuse their pointer/pressed states.
+        const auto lineHeight=Typography().row;
         constexpr PCWSTR symbols[]={L"\uE8A9",L"\uE721",L"\uE72E",L"\uE8A7",L"\uE9D2",L"\uE74E"};
         for (size_t i=0;i<count;++i) {
             c::Button option; option.Style(Style(L"Scene"));
@@ -1117,7 +1145,8 @@ struct Display {
             c::TextBlock label; label.Style(Style(L"SceneTitle")); label.Text(views[i].title);
             leading.VerticalAlignment(x::VerticalAlignment::Center);
             arrow.VerticalAlignment(x::VerticalAlignment::Center);
-            label.Margin({34,0,24,2}); label.IsHitTestVisible(false);
+            label.LineHeight(lineHeight);
+            label.Margin({34,0,24,0}); label.IsHitTestVisible(false);
             row.Children().Append(leading); row.Children().Append(label); row.Children().Append(arrow);
             option.Content(row);
             option.Click([window=hwnd,i](auto&&,auto&&){PostMessageW(window,SelectPage,i+1,0);});
@@ -1129,9 +1158,8 @@ struct Display {
         const float width=static_cast<float>(MulDiv(current.right-current.left,96,dpi)-40);
         const auto& panel=selected ? body : home;
         panel.Measure({width,100000.0f});
-        // Two 20 DIP insets, a 32 DIP title bar and a 16 DIP gap.
         const double headerHeight=selected ? headline.DesiredSize().Height+BodyInset : 0;
-        const auto desired=static_cast<int>(std::ceil(panel.DesiredSize().Height+headerHeight))+88;
+        const auto desired=static_cast<int>(std::ceil(panel.DesiredSize().Height+headerHeight))+WindowInsets;
         return FitHeight(current,std::clamp(desired,280,740));
     }
     RECT FitHeight(RECT current,int heightDip) const {
@@ -1240,7 +1268,6 @@ struct Display {
         const auto phase=motion.phase;
         if (motion.ReportTransition()) {
             const auto position=Mix(motion.origin,reporting ? 1.0 : 0.0,p);
-            if (fitReport) Place(Ramp(position,0,1));
             DrawReport(position);
             if (p>=1) { motion.Stop(hwnd); FinishReport(); }
             return;
@@ -1357,6 +1384,7 @@ struct Display {
         Show(morph,true);
         movingTitle.Text(title.Text());
         movingTitle.FontSize(title.FontSize());
+        movingTitle.LineHeight(title.LineHeight());
         movingTitle.Width((std::max)(1.0,stage.ActualWidth()-88));
         root.UpdateLayout();
         motion.Start(hwnd,next ? Phase::Enter : Phase::Leave,next ? 310 : 260);

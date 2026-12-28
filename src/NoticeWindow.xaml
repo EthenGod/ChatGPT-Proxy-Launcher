@@ -55,17 +55,20 @@
         <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
-        <Setter Property="LineHeight" Value="22"/>
+        <Setter Property="LineHeight" Value="21"/>
         <Setter Property="IsTextSelectionEnabled" Value="False"/>
         <Setter Property="SelectionHighlightColor" Value="{ThemeResource Highlight}"/>
       </Style>
       <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="FontSize" Value="17"/>
-        <Setter Property="LineHeight" Value="26"/>
+        <Setter Property="LineHeight" Value="25"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
       <Style x:Key="Name" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="Foreground" Value="{ThemeResource Accent}"/>
+        <Setter Property="LineHeight" Value="23"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
       <Style x:Key="Meta" TargetType="TextBlock" BasedOn="{StaticResource Body}">
         <Setter Property="FontWeight" Value="Normal"/>
@@ -73,20 +76,21 @@
         <Setter Property="LineHeight" Value="19"/>
         <Setter Property="Foreground" Value="{ThemeResource Secondary}"/>
       </Style>
-      <Style x:Key="HintText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
-        <Setter Property="FontSize" Value="13"/>
+      <Style x:Key="ActionText" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="TextLineBounds" Value="Tight"/>
         <Setter Property="TextAlignment" Value="Center"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
-        <Setter Property="HorizontalAlignment" Value="Center"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="IsTextSelectionEnabled" Value="False"/>
       </Style>
+      <Style x:Key="HintText" TargetType="TextBlock" BasedOn="{StaticResource ActionText}">
+        <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+      </Style>
       <Style x:Key="SceneTitle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{ThemeResource Ink}"/>
-        <Setter Property="TextLineBounds" Value="Tight"/>
         <Setter Property="FontSize" Value="17"/>
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
@@ -158,7 +162,7 @@
             <Setter Property="CornerRadius" Value="10"/>
           </Style>
         </Flyout.FlyoutPresenterStyle>
-        <Button Style="{StaticResource Action}"/>
+        <Button Style="{StaticResource Action}"><TextBlock Style="{StaticResource ActionText}"/></Button>
       </Flyout>
       <Style x:Key="FeedbackAction" TargetType="Button" BasedOn="{StaticResource Action}">
         <Setter Property="Height" Value="Auto"/>
@@ -201,7 +205,7 @@
           </Grid>
         </Button>
         <Grid x:Name="DragArea" Grid.Column="1" Background="Transparent">
-          <TextBlock x:Name="Caption" TextLineBounds="Tight" Foreground="{ThemeResource Secondary}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center">
+          <TextBlock x:Name="Caption" Foreground="{ThemeResource Secondary}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center">
             <TextBlock.RenderTransform><TranslateTransform x:Name="CaptionOffset"/></TextBlock.RenderTransform>
           </TextBlock>
         </Grid>
@@ -228,7 +232,7 @@
         <Grid x:Name="Viewport">
           <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <Grid x:Name="FeedbackHeader" ColumnSpacing="12" Margin="20,18,20,12" Visibility="Collapsed">
+          <Grid x:Name="FeedbackHeader" ColumnSpacing="12" Margin="20,20,20,12" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <Grid Width="34" Height="34">
               <Border Background="{ThemeResource Accent}" Opacity="0.14" CornerRadius="11"/>
@@ -240,7 +244,7 @@
           </Grid>
           <Grid x:Name="Headline" ColumnSpacing="12" Margin="20,20,20,16" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Width="36" Height="36" VerticalAlignment="Top" Background="{ThemeResource WarningBG}" CornerRadius="12">
+            <Border Width="36" Height="36" VerticalAlignment="Center" Background="{ThemeResource WarningBG}" CornerRadius="12">
               <FontIcon Glyph="&#xE7BA;" FontSize="19" Foreground="{ThemeResource WarningInk}"/>
             </Border>
             <TextBlock x:Name="Title" Grid.Column="1" Style="{StaticResource SceneTitle}" FontSize="24"
@@ -250,24 +254,24 @@
                         HorizontalScrollBarVisibility="Disabled" IsTabStop="True" FocusVisualPrimaryBrush="{ThemeResource Accent}"
                         FocusVisualPrimaryThickness="2" FocusVisualSecondaryThickness="0" FocusVisualMargin="-2">
             <Grid x:Name="Pages" VerticalAlignment="Top">
-              <StackPanel x:Name="FeedbackPane" Spacing="12" Margin="20,0" Visibility="Collapsed">
+              <StackPanel x:Name="FeedbackPane" Margin="20,0" Visibility="Collapsed">
                 <TextBlock x:Name="FeedbackIntro" Style="{StaticResource Meta}" FontSize="14" LineHeight="21"/>
-                <Border CornerRadius="12" Padding="14,12" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource Edge}" BorderThickness="1">
+                <Border CornerRadius="12" Margin="0,12,0,0" Padding="14,12" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource Edge}" BorderThickness="1">
                   <StackPanel Spacing="10">
                     <TextBlock x:Name="FeedbackLabel" Style="{StaticResource Body}"/>
                     <TextBlock x:Name="FeedbackPreview" Style="{StaticResource Meta}" Foreground="{ThemeResource Ink}"
-                               FontFamily="Consolas" FontSize="13" LineHeight="20"/>
+                               FontFamily="Consolas" FontSize="13" LineHeight="18"/>
                   </StackPanel>
                 </Border>
-                <Button x:Name="FeedbackLogs" Style="{StaticResource FeedbackAction}" HorizontalAlignment="Left"
+                <Button x:Name="FeedbackLogs" Margin="0,12,0,0" Style="{StaticResource FeedbackAction}" HorizontalAlignment="Left"
                         Background="{ThemeResource CanvasBrush}" MinHeight="34" Padding="12,6">
                   <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <FontIcon x:Name="LogsIcon" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource Accent}"/>
-                    <TextBlock x:Name="LogsLabel" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="LogsLabel" Grid.Column="1" Style="{StaticResource ActionText}"/>
                   </Grid>
                 </Button>
-                <TextBlock x:Name="FeedbackStatus" Style="{StaticResource Meta}" FontSize="13" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="FeedbackStatus" Margin="0,12,0,0" Style="{StaticResource Meta}" FontSize="13" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
               <StackPanel x:Name="Home" Spacing="10" VerticalAlignment="Top"/>
               <StackPanel x:Name="BodyPanel" Margin="20,0,20,0" VerticalAlignment="Top" Visibility="Collapsed">
@@ -279,14 +283,14 @@
           <Grid x:Name="FeedbackActions" Grid.Row="2" ColumnSpacing="10" Margin="20,14,20,20" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="4*"/><ColumnDefinition Width="5*"/></Grid.ColumnDefinitions>
             <Button x:Name="FeedbackOpen" Style="{StaticResource FeedbackAction}" VerticalAlignment="Stretch">
-              <TextBlock x:Name="OpenLabel" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              <TextBlock x:Name="OpenLabel" Style="{StaticResource ActionText}"/>
             </Button>
             <Button x:Name="FeedbackCopy" Grid.Column="1" Style="{StaticResource FeedbackAction}" VerticalAlignment="Stretch"
                     Background="{ThemeResource Accent}" BorderThickness="0" Foreground="{ThemeResource OnAccent}">
               <Grid HorizontalAlignment="Center" ColumnSpacing="8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <FontIcon Glyph="&#xE8C8;" FontSize="15" VerticalAlignment="Center" Foreground="{ThemeResource OnAccent}"/>
-                <TextBlock x:Name="SendLabel" Grid.Column="1" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"
+                <TextBlock x:Name="SendLabel" Grid.Column="1" Style="{StaticResource ActionText}"
                            Foreground="{ThemeResource OnAccent}"/>
               </Grid>
             </Button>
