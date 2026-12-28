@@ -10,6 +10,7 @@
 #include "StartupIntegration.h"
 #include "ProxyDetection.h"
 #include "AppVersion.h"
+#include "ProjectLinks.h"
 #include "UpdateRuntime.h"
 #pragma comment(lib,"crypt32.lib")
 #include "CodexClose.h"
@@ -36,6 +37,7 @@ constexpr UINT PortDetectedMessage = WM_APP + 3;
 constexpr UINT_PTR MotionTimer = 1;
 constexpr UINT_PTR WorkerTimer = 2;
 constexpr UINT_PTR UpdateTimer = 3;
+constexpr UINT_PTR ProjectTimer = 4;
 constexpr int HeaderButtonHeight = 36, HeaderButtonRadius = 10;
 constexpr int LanguageMenuPadding = 6, LanguageRowHeight = 36, LanguageMenuRadius = 12;
 constexpr int ProxyOptionSpacing = 48;
@@ -44,8 +46,9 @@ enum ControlId {
     ProxyTitle, Proxy, CodexEnv, CodexEnvHelp, ProtocolLabel, ProtocolHelp, Protocol, ProtocolHttps, ProtocolSocks, HostLabel, HostHelp, Host, PortLabel, PortHelp, Port,
     PreviewTitle, Preview, Advanced, DirectoryLabel, Directory, Browse, Reset,
     DirectoryHint, BypassLabel, Bypass, ExtraLabel, Extra, CompanionLabel, AddProgram, OpenCompanions, Footer, ApplyButton, CloseButton, CloudCodex, CloudCodexHelp,
-    FallbackLabel, FallbackHelp, FallbackChoice, UpdateButton
+    FallbackLabel, FallbackHelp, FallbackChoice, UpdateButton, ProjectButton
 };
+constexpr int TooltipControls[] = {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp, ProjectButton};
 struct Palette {
     COLORREF background, surface, text, secondary, border, accent;
     COLORREF field, hover, selected, selectedText, divider, primary, primaryHover, primaryText;
@@ -83,12 +86,13 @@ bool IsSegment(int id) { return id == Protocol || id == ProtocolHttps || id == P
 bool IsField(int id) { return id == Host || id == Port || id == Directory || id == Bypass || id == Extra || id == Preview; }
 bool IsHelp(int id) { return id == FallbackHelp || id == CodexEnvHelp || id == CloudCodexHelp || id == ProtocolHelp || id == HostHelp || id == PortHelp; }
 bool IsButton(int id) {
-    return id == UpdateButton || IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions;
+    return id == UpdateButton || IsSwitch(id) || IsSegment(id) || IsHelp(id) || id == FallbackChoice || id == Advanced || id == Browse || id == Reset || id == CloseButton || id == ApplyButton || id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == AddProgram || id == OpenCompanions;
 }
 bool IsActionButton(int id) { return IsButton(id) && !IsSwitch(id) && !IsSegment(id); }
 bool IsOwnerDrawButton(int id) { return IsActionButton(id) || IsSegment(id); }
 constexpr wchar_t AppearanceKey[] = L"Software\\Community\\ChatGPTLauncherSetup";
 PCWSTR HelpText(int id) {
+    if (id == ProjectButton) return l10n::Text("setup.project.hint");
     if (id == FallbackHelp) return l10n::Text("help.fallback");
     if (id == CodexEnvHelp) return l10n::Text("help.codex");
     if (id == CloudCodexHelp) return l10n::Text("help.cloudcodex");
@@ -147,6 +151,8 @@ struct App {
     int selectedProtocol = Protocol;
     launch::Fallback fallback = launch::DefaultFallback;
     bool motionEnabled = false;
+    bool windowActive = false, projectPulse = false;
+    void UpdateProjectPulse();
     Motion cloudDisabled{};
     int scrollGrab = 0, wheelRemainder = 0;
     unsigned layoutPasses = 0;
@@ -338,6 +344,7 @@ void App::CreateControls() {
     add(SetupVersion, L"STATIC", l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}).c_str(), label, 3);
     add(LanguageButton, L"BUTTON", l10n::Current().name, WS_TABSTOP | BS_OWNERDRAW);
     add(ThemeToggle, L"BUTTON", l10n::Text("setup.theme.light"), WS_TABSTOP | BS_OWNERDRAW);
+    add(ProjectButton, L"BUTTON", HelpText(ProjectButton), WS_TABSTOP | BS_OWNERDRAW);
     add(UpdateButton, L"BUTTON", l10n::Text("ui.update.check"), WS_TABSTOP | BS_OWNERDRAW, 3);
     add(State, L"STATIC", l10n::Text("setup.state.initial"), label, 3);
     add(StartTitle, L"STATIC", l10n::Text("setup.section.startup"), label, 1);
@@ -398,7 +405,7 @@ void App::CreateControls() {
     tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr, instance, nullptr);
     // No reserved v6 fields are used; this size also works without a visual-styles manifest.
-    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp}) {
+    for (int id : TooltipControls) {
         TOOLINFOW tip{ TTTOOLINFOW_V2_SIZE };
         tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         tip.hwnd = body; tip.uId = reinterpret_cast<UINT_PTR>(Get(id));
@@ -415,7 +422,7 @@ void App::UpdateTooltip() {
     SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, S(460));
     SendMessageW(tooltip, TTM_SETTIPBKCOLOR, colors.surface, 0);
     SendMessageW(tooltip, TTM_SETTIPTEXTCOLOR, colors.text, 0);
-    for (int id : {CodexEnvHelp, CloudCodexHelp, ProtocolHelp, HostHelp, PortHelp, FallbackHelp}) {
+    for (int id : TooltipControls) {
         TOOLINFOW tip{TTTOOLINFOW_V2_SIZE}; tip.hwnd = body;
         tip.uId = reinterpret_cast<UINT_PTR>(Get(id)); tip.lpszText = const_cast<PWSTR>(HelpText(id));
         SendMessageW(tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tip));
@@ -661,6 +668,7 @@ void App::TranslateControls() {
     Set(Advanced, l10n::Text(advanced ? "common.back" : "setup.action.advanced"));
     Set(SetupVersion, l10n::Format(compatibility ? "setup.compatibility.version" : "setup.version", {{"version", L"" APP_RELEASE_VERSION}}));
     Set(LanguageButton, l10n::Current().name);
+    Set(ProjectButton, HelpText(ProjectButton));
     UpdateButtonText();
     SetWindowTextW(window, l10n::Text(compatibility ? "setup.compatibility.window" : "setup.window")); SetWindowTextW(body, l10n::Text("setup.body"));
     SendMessageW(Get(Port), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(l10n::Text("setup.placeholder.port")));
@@ -690,7 +698,7 @@ void App::Layout() {
     const int width = MulDiv(area.right, 96, static_cast<int>(dpi));
     const int inner = width - 96;
     const int languageWidth = std::clamp(CaptionWidth(LanguageButton, 0) + 40, 112, 180);
-    const int languageLeft = width - 80 - languageWidth;
+    const int languageLeft = width - 128 - languageWidth;
     const int titleWidth = CaptionWidth(Title, 2), versionWidth = CaptionWidth(SetupVersion, 3);
     const int versionOffset = 44 + titleWidth + versionWidth > languageLeft - 16 ? 24 : 0;
     const int updateWidth = UpdateWidth(width);
@@ -709,7 +717,8 @@ void App::Layout() {
     place(Title, 32, 24, titleWidth + 2, 34);
     place(SetupVersion, versionOffset ? 32 : 44 + titleWidth, versionOffset ? 64 : 39, versionWidth, 20);
     place(LanguageButton, languageLeft, 24, languageWidth, HeaderButtonHeight);
-    place(ThemeToggle, width - 68, 24, HeaderButtonHeight, HeaderButtonHeight);
+    place(ThemeToggle, width - 116, 24, HeaderButtonHeight, HeaderButtonHeight);
+    place(ProjectButton, width - 68, 24, HeaderButtonHeight, HeaderButtonHeight);
     place(State, 32, 66 + versionOffset, width - 76 - updateWidth, stateHeight);
     place(UpdateButton, width - 32 - updateWidth, 64 + versionOffset, updateWidth, 30);
     place(StartTitle, 32, 108, width - 64, 20, !advanced);
@@ -786,6 +795,7 @@ void App::Layout() {
     footer(CloseButton, root.right - S(44 + applyWidth + closeWidth), buttonTop, S(closeWidth), S(40));
     footer(ApplyButton, root.right - S(32 + applyWidth), buttonTop, S(applyWidth), S(40));
     if (footerBatch) EndDeferWindowPos(footerBatch);
+    UpdateProjectPulse();
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 void App::ScrollTo(int position) {
@@ -796,6 +806,7 @@ void App::ScrollTo(int position) {
     CloseLanguageMenu(false);
     if (tooltip) SendMessageW(tooltip, TTM_POP, 0, 0);
     scroll = position;
+    UpdateProjectPulse();
     // Translate every body child, including those currently outside the clipping area.
     // No layout, font changes or control-by-control immediate painting during a wheel event.
     HDWP batch = BeginDeferWindowPos(static_cast<int>(controls.size()));
@@ -833,6 +844,8 @@ setup::Options App::Options() const {
 }
 void App::Refresh(bool edited) {
     if (loading) return;
+    EnableWindow(Get(ProjectButton), !busy && !isolatedPreview);
+    UpdateProjectPulse();
     if (edited) { dirty = true; ++editRevision; }
     const setup::Options options = Options();
     // Temporarily unavailable; preserve the saved value but keep the switch locked after saving.
@@ -1098,6 +1111,15 @@ void App::Command(int id, int notification) {
     if (isolatedPreview && id != Advanced && id != CloseButton && !IsHelp(id)) return;
     if (id == UpdateButton && notification == BN_CLICKED) { UpdateMenu(); return; }
     if (id == LanguageButton && notification == BN_CLICKED) { LanguageMenu(); return; }
+    if (id == ProjectButton && notification == BN_CLICKED) {
+        std::wstring message = l10n::Text("setup.project.star");
+        if (!project::Open(window, project::Page::Home)) {
+            message += L"\n\n"; message += l10n::Text("setup.project.failed");
+            message += L"\n"; message += project::Home;
+        }
+        MessageBoxW(window, message.c_str(), l10n::Text("setup.project.title"), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     if (IsHelp(id) && notification == BN_CLICKED) {
         const auto title = id == FallbackHelp ? "setup.help.fallback" : id == CodexEnvHelp ? "setup.dialog.codex" : id == CloudCodexHelp ? "setup.dialog.cloudcodex" : "setup.dialog.proxy";
         MessageBoxW(window, HelpText(id), l10n::Text(title), MB_OK | MB_ICONINFORMATION); return;
@@ -1334,6 +1356,13 @@ void App::SelectProtocol(int id) {
         InvalidateRect(control, nullptr, FALSE);
     }
 }
+void App::UpdateProjectPulse() {
+    const bool show = windowActive && motionEnabled && !busy && !isolatedPreview &&
+        !IsIconic(window) && scroll < S(24 + HeaderButtonHeight);
+    if (show == projectPulse) return;
+    if (show) projectPulse = SetTimer(window, ProjectTimer, 50, nullptr) != 0;
+    else { KillTimer(window, ProjectTimer); projectPulse = false; }
+}
 void App::UpdateMotion(HWND control) {
     if (!IsButton(GetDlgCtrlID(control))) return;
     const ULONGLONG now = GetTickCount64();
@@ -1378,7 +1407,7 @@ void App::DrawControl(HWND control, HDC dc) {
     for (const auto& item : controls) if (item.window == control) {
         hover = item.hover.Value(now); toggle = item.toggle.Value(now); break;
     }
-    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == AddProgram || id == OpenCompanions || id == FallbackChoice || id == FallbackHelp ? background : IsSegment(id) ? field : surface);
+    FillRect(dc, &rect, id == ThemeToggle || id == LanguageButton || id == ProjectButton || id == AddProgram || id == OpenCompanions || id == FallbackChoice || id == FallbackHelp ? background : IsSegment(id) ? field : surface);
     SetBkMode(dc, TRANSPARENT);
     COLORREF textColor = enabled ? colors.text : colors.secondary;
     RECT text = rect;
@@ -1399,17 +1428,34 @@ void App::DrawControl(HWND control, HDC dc) {
         HGDIOBJ old = SelectObject(dc, fonts[3]);
         DrawTextW(dc, L"?", 1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, old); return;
-    } else if (id == ThemeToggle) {
+    } else if (id == ThemeToggle || id == ProjectButton) {
+        const bool heart = id == ProjectButton;
+        if (heart && enabled && !contrast) textColor = dark ? RGB(255,149,146) : RGB(206,44,49);
         const COLORREF fill = enabled ? Blend(colors.surface, colors.hover, pressed ? 1.0f : hover) : colors.surface;
-        Rounded(dc, rect, S(HeaderButtonRadius), fill, focusVisible ? colors.accent : colors.divider,
-            (focusVisible ? 2.0f : 1.0f) * static_cast<float>(dpi) / 96.0f);
+        const COLORREF edge = heart && enabled && !contrast ? Blend(colors.divider, textColor, .5f) : colors.divider;
+        const float phase = heart && projectPulse ? static_cast<float>(now % 3600) / 1800.0f - 1.0f : 1.0f;
+        const float pulse = 1.0f - phase * phase;
+        Rounded(dc, rect, S(HeaderButtonRadius), fill, focusVisible ? colors.accent : edge,
+            (focusVisible ? 2.0f : 1.0f + 1.5f * pulse * pulse) * static_cast<float>(dpi) / 96.0f);
         Gdiplus::Graphics graphics(dc);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         const float scale = static_cast<float>(dpi) / 96.0f;
         const float x = rect.right / 2.0f, y = rect.bottom / 2.0f + (pressed ? scale : 0.0f);
         Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(textColor), GetGValue(textColor), GetBValue(textColor)), 1.6f * scale);
         pen.SetStartCap(Gdiplus::LineCapRound); pen.SetEndCap(Gdiplus::LineCapRound);
-        if (dark) {
+        if (heart) {
+            graphics.TranslateTransform(x, y);
+            graphics.ScaleTransform(scale, scale);
+            pen.SetWidth(1.6f);
+            pen.SetLineJoin(Gdiplus::LineJoinRound);
+            Gdiplus::GraphicsPath path;
+            path.AddBezier(0, 7, -2, 5, -8, 1, -8, -3);
+            path.AddBezier(-8, -3, -8, -7, -3, -9, 0, -5);
+            path.AddBezier(0, -5, 3, -9, 8, -7, 8, -3);
+            path.AddBezier(8, -3, 8, 1, 2, 5, 0, 7);
+            path.CloseFigure();
+            graphics.DrawPath(&pen, &path);
+        } else if (dark) {
             // Sun: switching from dark to light. Vector strokes stay crisp at every DPI.
             graphics.DrawEllipse(&pen, x - 3.5f * scale, y - 3.5f * scale, 7.0f * scale, 7.0f * scale);
             const float directions[][2] = {{1,0},{0,1},{-1,0},{0,-1},
@@ -1706,6 +1752,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if (app->languagePopup) { app->CloseLanguageMenu(false); return MA_ACTIVATEANDEAT; }
         break;
     case WM_SIZE: app->Layout(); return 0;
+    case WM_ACTIVATE:
+        app->windowActive = LOWORD(wparam) != WA_INACTIVE;
+        app->UpdateProjectPulse();
+        break;
     case WM_DPICHANGED: {
         app->dpi = HIWORD(wparam); app->Theme();
         const RECT* suggested = reinterpret_cast<RECT*>(lparam);
@@ -1716,6 +1766,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     case WM_SETTINGCHANGE: case WM_THEMECHANGED: app->Theme(); app->Layout(); return 0;
     case WM_TIMER:
         if (wparam == MotionTimer) { app->TickMotion(); return 0; }
+        if (wparam == ProjectTimer) {
+            if (app->projectPulse) InvalidateRect(app->Get(ProjectButton), nullptr, FALSE);
+            return 0;
+        }
         if (wparam == WorkerTimer) { app->PollWorkers(); return 0; }
         if (wparam == UpdateTimer) { app->FinishUpdates(); return 0; }
         break;

@@ -24,7 +24,7 @@ async page => {
     throw Error('Keyboard cannot reach ' + await target.getAttribute('class'));
   };
   const settle = () => page.waitForFunction(() => !document.documentElement.dataset.appearanceTransition
-    && document.getAnimations().every(animation => animation.playState !== 'running'));
+    && document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
   const geometry = async () => {
     const value = await page.evaluate(() => ({ width: innerWidth, height: innerHeight,
       overflow: document.documentElement.scrollWidth > innerWidth,
@@ -50,6 +50,14 @@ async page => {
   };
   const valid = () => page.waitForFunction(() => !document.querySelector('.footer-actions .primary-button')?.disabled);
   try {
+    const project = page.getByRole('button', { name: '在 GitHub 上查看项目' });
+    await project.hover();
+    await page.locator('.tooltip-popup', { hasText: '在 GitHub 上查看项目' }).waitFor();
+    await project.focus(); await key('Enter');
+    await page.getByRole('dialog', { name: '支持这个项目' }).getByText(/Star/).waitFor();
+    await modalKeyboard();
+    await closeModal(project);
+    await page.mouse.move(2, 2);
     const proxy = page.getByRole('switch', { name: '使用指定代理' });
     if (await proxy.getAttribute('aria-checked') !== 'true') {
       await tabTo(proxy); await key('Space');
@@ -150,12 +158,18 @@ async page => {
         const styles = await page.evaluate(() => {
           const selected = getComputedStyle(document.querySelector('.segment[data-checked]'));
           const card = getComputedStyle(document.querySelector('.settings-card'));
+          const heart = document.querySelector('.project-button');
+          const box = heart.getBoundingClientRect();
+          if (box.width !== box.height || box.width < 36 || box.left < document.querySelector('.appearance-controls').getBoundingClientRect().right)
+            throw Error('Project button lost its square shape or overlaps the appearance controls');
           return { background: selected.backgroundColor, color: selected.color, border: card.borderTopColor,
+            heartAnimation: getComputedStyle(heart, '::before').animationName,
             cardColor: card.color, transition: selected.transitionDuration, scheme: getComputedStyle(document.documentElement).colorScheme,
             reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, forced: matchMedia('(forced-colors: active)').matches,
             animations: document.getAnimations().filter(animation => animation.playState === 'running').length };
         });
         if (name === 'reduced' && (!styles.reduced || styles.transition !== '0s' || styles.animations)) throw Error('Reduced motion still animates');
+        if (styles.heartAnimation !== (styles.reduced || styles.forced ? 'none' : 'project-breathe')) throw Error('Incorrect project motion preference');
         if (name.startsWith('forced') && (!styles.forced || styles.background === styles.color || styles.border !== styles.cardColor)) throw Error('Forced colors lost contrast: ' + JSON.stringify(styles));
         const tree = await cdp.send('Accessibility.getFullAXTree');
         if (tree.nodes.some(node => !node.ignored && ['button', 'switch', 'radio', 'textbox'].includes(node.role?.value) && !node.name?.value)) throw Error('Unnamed accessible control');

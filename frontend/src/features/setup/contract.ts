@@ -99,7 +99,7 @@ interface SetupActions {
   reviewSources?(candidates: SourceCandidate[], review: string): Promise<VerificationStatus>
   openProgramLink?(id: string, field: ProgramLink, url: string, requireVerified?: boolean, proof?: { candidate: string; sourceProof: string }): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
-  openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict'): Promise<void>
+  openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict' | 'project'): Promise<void>
 }
 export interface DesktopSetupService extends SetupActions {
   validate(options: SetupOptions, signal?: AbortSignal): Promise<Validation>

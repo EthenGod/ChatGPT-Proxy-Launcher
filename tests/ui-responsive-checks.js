@@ -17,7 +17,7 @@ async page => {
   const cdp = await page.context().newCDPSession(page);
   const size = (width, height) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const settled = () => page.waitForFunction(() => !document.documentElement.hasAttribute('data-window-resizing')
-    && !document.documentElement.dataset.appearanceTransition && document.getAnimations().every(a => a.playState !== 'running'));
+    && !document.documentElement.dataset.appearanceTransition && document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
   const waitForLanguage = tag => page.waitForFunction(lang => document.documentElement.lang === lang && !document.documentElement.dataset.appearanceTransition, tag);
   const choose = async (tag, name) => {
     if (await page.locator('html').getAttribute('lang') === tag) return;

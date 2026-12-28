@@ -74,6 +74,7 @@ button svg { flex-shrink: 0; }
 .heading-block { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .heading-block h1 { font-size: 24px; font-weight: 600; line-height: 1.3; letter-spacing: -.025em; word-break: keep-all; }
 .version-badge { padding: 2px 6px; border-radius: var(--radius-small); background: var(--gray-3); color: var(--gray-11); font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.header-actions { display: flex; align-items: center; gap: 8px; }
 .appearance-controls { display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--gray-6); border-radius: var(--radius-surface); background: var(--gray-2); }
 .appearance-controls .icon-button { width: 32px; height: 32px; }
 .appearance-controls[data-detect-pending] .icon-button:disabled { opacity: 1; }
@@ -87,6 +88,27 @@ button svg { flex-shrink: 0; }
 .control-button { min-height: var(--control-height); padding: 6px 12px; line-height: 20px; border-color: var(--gray-7); background: var(--gray-3); }
 .control-button:hover:not(:disabled) { background: var(--gray-4); border-color: var(--gray-8); }
 .icon-button:hover:not(:disabled) { background: var(--gray-4); color: var(--gray-12); }
+/* Scale only the inset surface. The border grows inward without moving the heart or its hit area. */
+.icon-button.project-button {
+  position: relative; isolation: isolate; width: 40px; height: 40px; border: 0; border-radius: var(--radius-surface);
+  color: var(--red-11); background: color-mix(in srgb, var(--red-9) 42%, var(--gray-6));
+}
+.project-button::before {
+  content: ''; position: absolute; inset: 1px; z-index: -1; border-radius: calc(var(--radius-surface) - 1px);
+  background: var(--gray-2); transition: background-color var(--motion-fast) ease-out;
+}
+.project-button svg { fill: transparent; transition: fill var(--motion-fast) ease-out; }
+.project-button:is(:hover, :focus-visible):not(:disabled) { color: var(--red-11); background: var(--red-8); }
+.project-button:is(:hover, :focus-visible):not(:disabled)::before { background: var(--red-3); }
+.project-button:is(:hover, :focus-visible):not(:disabled) svg { fill: var(--red-5); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .project-button::before { animation: project-breathe 3.6s ease-in-out infinite; }
+  .project-button:disabled::before, [inert] .project-button::before { animation-play-state: paused; }
+}
+@keyframes project-breathe { 50% { transform: scale(.92); } }
+.project-address { font-size: 12px; color: var(--gray-11); }
+.project-address p { margin: 0 0 4px; }
+.project-address code { user-select: text; overflow-wrap: anywhere; }
 .control-button:active:not(:disabled), .icon-button:active:not(:disabled), .button:active:not(:disabled) { transform: scale(.98); }
 .help-button { width: 24px; height: 24px; border-radius: var(--radius-help); }
 .text-button { color: var(--blue-11); min-height: 24px; padding: 2px 4px; font-size: 12px; border-radius: var(--radius-small); }
@@ -561,6 +583,8 @@ body:has(.dialog) .settings-scroll .scroll-track, body:has(.dialog) .status-scro
 @media (prefers-contrast: more) { .settings-card, .argument-scroll, .dialog, .menu-popup, .tooltip-popup, .notice-toast, .error-guide { border-color: var(--gray-9); } }
 @media (forced-colors: active) {
   :root { --focus: Highlight; }
+  .icon-button.project-button { border: 1px solid ButtonText; }
+  .project-button::before { display: none; }
   .save-button::before { background: HighlightText; forced-color-adjust: none; }
   .skeleton-bar { background: GrayText; opacity: 1; animation: none; forced-color-adjust: none; }
   .detect-glyph .detect-check { color: ButtonText; }

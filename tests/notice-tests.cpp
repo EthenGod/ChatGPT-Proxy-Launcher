@@ -7,7 +7,16 @@
 #include <thread>
 #include <atomic>
 #include <shlobj.h>
+#include <shellapi.h>
 #include "MemoryFault.h"
+static PCWSTR expectedPage=nullptr;
+static BOOL TestProjectLink(SHELLEXECUTEINFOW* info) {
+    return expectedPage && !wcscmp(info->lpFile,expectedPage) && !wcscmp(info->lpVerb,L"open") &&
+        !info->lpParameters && !info->lpDirectory && info->fMask==SEE_MASK_FLAG_NO_UI;
+}
+#define ShellExecuteExW TestProjectLink
+#include "../src/ProjectLinks.h"
+#undef ShellExecuteExW
 static DWORD testLogEnabled=0;
 static unsigned writes=0, redirects=0;
 static std::wstring fixtureDirectory;
@@ -184,6 +193,11 @@ static int HashChecks() {
     return 0;
 }
 int wmain(int argc, wchar_t** argv) {
+    REQUIRE(!project::Open(nullptr,project::Page::Report));
+    expectedPage=L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher/issues/new";
+    REQUIRE(project::Open(nullptr,project::Page::Report));
+    expectedPage=L"https://github.com/EthenGod/ChatGPT-Proxy-Launcher";
+    REQUIRE(project::Open(nullptr,project::Page::Home));
     REQUIRE(!HashChecks());
     using namespace notice;
     using automation::Json;

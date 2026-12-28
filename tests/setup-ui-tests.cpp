@@ -441,7 +441,8 @@ static bool PartialSurfaceMatches(App& app, HWND target) {
 }
 static bool LabelsFit(App& app) {
     for (const auto& item : app.controls) {
-        if (!IsWindowVisible(item.window) || IsField(item.id) || item.id == Footer || item.id == ThemeToggle || IsHelp(item.id)) continue;
+        if (!IsWindowVisible(item.window) || IsField(item.id) || item.id == Footer ||
+            item.id == ThemeToggle || item.id == ProjectButton || IsHelp(item.id)) continue;
         RECT bounds{}; GetClientRect(item.window, &bounds);
         HDC dc = GetDC(item.window);
         HGDIOBJ old = SelectObject(dc, app.fonts[item.font]);
@@ -533,7 +534,7 @@ static int LanguageTests(App& app, PCWSTR folder) {
         REQUIRE(app.Text(CodexEnv) == l10n::Text("setup.option.codex") && app.Text(CloudCodex) == l10n::Text("setup.option.cloudcodex"));
         REQUIRE(app.Text(SetupVersion) == l10n::Format("setup.compatibility.version", {{"version", L"" APP_RELEASE_VERSION}}));
         wchar_t tipText[4096]{}; TOOLINFOW tip{TTTOOLINFOW_V2_SIZE}; tip.hwnd = app.body;
-        for (int id : {CodexEnvHelp, CloudCodexHelp}) {
+        for (int id : {CodexEnvHelp, CloudCodexHelp, ProjectButton}) {
             tip.uId = reinterpret_cast<UINT_PTR>(app.Get(id)); tip.lpszText = tipText;
             SendMessageW(app.tooltip, TTM_GETTEXTW, _countof(tipText), reinterpret_cast<LPARAM>(&tip));
             REQUIRE(!wcscmp(tipText, HelpText(id)));
@@ -550,6 +551,23 @@ static int LanguageTests(App& app, PCWSTR folder) {
         SendMessageW(cloudHelp, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(app.S(12), app.S(12)));
         SendMessageW(cloudHelp, WM_LBUTTONUP, 0, MAKELPARAM(app.S(12), app.S(12)));
         REQUIRE(reminderCalls == dialogs + 2 && app.editRevision == revision);
+        const auto heart = app.Get(ProjectButton);
+        REQUIRE(app.Text(ProjectButton) == l10n::Text("setup.project.hint"));
+        REQUIRE(GetNextDlgTabItem(app.window, app.Get(ThemeToggle), FALSE) == heart);
+        const auto opened = folderCalls;
+        openFolderSucceeds = true;
+        SetFocus(heart);
+        SendMessageW(heart, WM_KEYDOWN, VK_SPACE, 0);
+        SendMessageW(heart, WM_KEYUP, VK_SPACE, 0);
+        REQUIRE(folderCalls == opened + 1 && lastFolder == project::Home);
+        REQUIRE(reminderCalls == dialogs + 3 && lastDialog == l10n::Text("setup.project.star"));
+        openFolderSucceeds = false;
+        MSG projectKey{}; projectKey.hwnd = heart; projectKey.message = WM_KEYDOWN; projectKey.wParam = VK_RETURN;
+        REQUIRE(IsDialogMessageW(app.window, &projectKey));
+        openFolderSucceeds = true;
+        REQUIRE(folderCalls == opened + 2 && reminderCalls == dialogs + 4 && lastDialog.find(project::Home) != std::wstring::npos);
+        REQUIRE(lastDialog.find(l10n::Text("setup.project.failed")) != std::wstring::npos && app.editRevision == revision);
+        SetFocus(cloudHelp);
         LOGFONTW fieldFont{}; REQUIRE(GetObjectW(reinterpret_cast<HFONT>(SendMessageW(app.Get(Directory), WM_GETFONT, 0, 0)), sizeof(fieldFont), &fieldFont));
         REQUIRE(!wcscmp(fieldFont.lfFaceName, L"Segoe UI"));
         for (UINT dpi : {96u, 120u, 144u, 168u, 192u}) for (int mode : {0, 1, 2}) {
@@ -577,6 +595,10 @@ static int LanguageTests(App& app, PCWSTR folder) {
                 RECT title{}, language{}, version{};
                 GetWindowRect(app.Get(Title), &title); GetWindowRect(app.Get(LanguageButton), &language); GetWindowRect(app.Get(SetupVersion), &version);
                 REQUIRE(title.right < language.left && (version.bottom <= language.top || version.top >= language.bottom || version.right < language.left));
+                RECT theme{}, support{};
+                GetWindowRect(app.Get(ThemeToggle), &theme); GetWindowRect(heart, &support);
+                REQUIRE(language.right < theme.left && theme.right < support.left && theme.top == support.top);
+                REQUIRE(support.right - support.left == app.S(HeaderButtonHeight) && support.bottom == theme.bottom);
                 if (dpi == 96 && mode != 2) {
                     const std::wstring name = L"setup-" + std::wstring(l10n::Current().tag) + (advanced ? L"-advanced" : L"-main") + (mode ? L"-dark.png" : L"-light.png");
                     REQUIRE(Capture(app, setup::Join(folder, name).c_str()));
@@ -799,7 +821,7 @@ static int RunTests(PCWSTR folder) {
     REQUIRE(GetNextDlgTabItem(app.body, app.Get(CloudCodexHelp), FALSE) == app.Get(CloudCodex));
     REQUIRE(app.Text(CodexEnv) == L"应用于 Codex 环境变量" && app.Text(CloudCodex) == L"修复云端 Codex 对话无法连接");
     REQUIRE(wcsstr(HelpText(CloudCodexHelp), L"绕过") && wcsstr(HelpText(CloudCodexHelp), L"Punycode"));
-    REQUIRE(SendMessageW(app.tooltip, TTM_GETTOOLCOUNT, 0, 0) == 6);
+    REQUIRE(SendMessageW(app.tooltip, TTM_GETTOOLCOUNT, 0, 0) == static_cast<LRESULT>(_countof(TooltipControls)));
     wchar_t helpText[2048]{};
     TOOLINFOW help{TTTOOLINFOW_V2_SIZE}; help.hwnd = app.body;
     help.uId = reinterpret_cast<UINT_PTR>(app.Get(CodexEnvHelp)); help.lpszText = helpText;
@@ -1381,6 +1403,9 @@ static int RunTests(PCWSTR folder) {
         ShowWindow(localized.window, SW_SHOWNOACTIVATE);
         REQUIRE(LanguageTests(localized, folder) == 0);
         localized.isolatedPreview = true; localized.Refresh(false);
+        const auto beforeProject = folderCalls;
+        localized.Command(ProjectButton, BN_CLICKED);
+        REQUIRE(!IsWindowEnabled(localized.Get(ProjectButton)) && folderCalls == beforeProject && !localized.projectPulse);
         const auto beforeTheme = themeWrites;
         const auto beforeLanguage = languageMenuCalls;
         localized.Command(ThemeToggle, BN_CLICKED); localized.Command(LanguageButton, BN_CLICKED);

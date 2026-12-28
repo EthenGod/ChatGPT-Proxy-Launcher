@@ -199,6 +199,17 @@
           </TextBlock>
         </Grid>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+          <Button x:Name="ReportBug" Style="{StaticResource Icon}">
+            <Grid Width="18" Height="18">
+              <Path Stroke="{ThemeResource Secondary}" StrokeThickness="1.45" StrokeLineJoin="Round"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                    Data="M 5,8 C 5,5 13,5 13,8 L 13,11 C 13,17 5,17 5,11 Z
+                          M 6.5,6.6 C 6,2 12,2 11.5,6.6 M 7,3.8 L 5.5,2 M 11,3.8 L 12.5,2
+                          M 9,10 L 9,15.3 M 5,8 L 3,8 1.8,6 M 13,8 L 15,8 16.2,6
+                          M 5,10.8 L 1.5,10.8 M 13,10.8 L 16.5,10.8
+                          M 5.5,13.2 L 3.5,13.2 2.4,15.5 M 12.5,13.2 L 14.5,13.2 15.6,15.5"/>
+            </Grid>
+          </Button>
           <Button x:Name="ThemeButton" Style="{StaticResource Icon}" Visibility="Collapsed"><FontIcon x:Name="ThemeIcon" FontSize="16" Glyph="&#xE706;"/></Button>
           <Button x:Name="Minimize" Style="{StaticResource Icon}"><FontIcon Glyph="&#xE921;" FontSize="12"/></Button>
           <Button x:Name="Dismiss" Style="{StaticResource Icon}"><FontIcon Glyph="&#xE8BB;" FontSize="12"/></Button>
