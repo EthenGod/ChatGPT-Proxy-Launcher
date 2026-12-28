@@ -619,8 +619,9 @@ struct Display {
         action.Content().as<c::TextBlock>().Text(l10n::Text("notice.copytext"));
         action.RequestedTheme(label.ActualTheme());
         auto value=label.SelectedText();
-        action.Tag(winrt::box_value(value.empty() ? label.Text() : value));
+        if (value.empty()) value=label.Text();
         menu.ShowAt(label,options);
+        action.Tag(winrt::box_value(value));
         Reveal(action);
     }
     // Selection uses the same flyout for local details and public diagnostics.
@@ -853,10 +854,9 @@ struct Display {
         Show(statusText,message!=nullptr);
     }
     void Preview(bool include,bool sample) {
-        included=false;
         auto text=selected ? diagnostics::Current(views[last]) : diagnostics::Header(L"notice-sample");
         Status();
-        bool recording=false;
+        bool recording=false, attach=false;
         if (sample) Status(l10n::Text("feedback.sample"));
         else if (include) {
             const auto history=diagnostics::Recent();
@@ -864,7 +864,7 @@ struct Display {
             recording=status!=L"off" && status!=L"unknown";
             if (!history.text.empty()) {
                 text+=L"\n\n"; text+=l10n::Text("feedback.logs"); text+=L"\n"; text+=history.text;
-                included=true;
+                attach=true;
             }
             if (status!=L"ok")
                 Status(l10n::Text("feedback."+automation::Utf8(history.status)));
@@ -874,11 +874,13 @@ struct Display {
             if (!recording) Status(l10n::Text(setting ? "feedback.off" : "feedback.unknown"));
         }
         Show(logs,recording);
-        const auto label=l10n::Text(included ? "feedback.remove" : "feedback.include");
+        const auto label=l10n::Text(attach ? "feedback.remove" : "feedback.include");
         Get<c::TextBlock>(L"LogsLabel").Text(label);
-        Get<c::FontIcon>(L"LogsIcon").Glyph(included ? L"\uE738" : L"\uE710");
+        Get<c::FontIcon>(L"LogsIcon").Glyph(attach ? L"\uE738" : L"\uE710");
         AutomationProperties::SetName(logs,label);
+        // If preparing the replacement fails, keep the copy guard on the old preview.
         previewText.Text(text);
+        included=attach;
     }
     // Measure in one coordinate system, including the title bar. The badge is
     // only measurable while the feedback header is in the visual tree.
@@ -1080,7 +1082,7 @@ struct Display {
     }
     Display(HWND window,const View* data,size_t length,Frame& owner,bool sample)
         : hwnd(window),views(data),count(length),frame(owner) {
-        body.RightTapped([weak=winrt::make_weak(selection)](auto&&,const x::Input::RightTappedRoutedEventArgs& args){
+        scroll.RightTapped([weak=winrt::make_weak(selection)](auto&&,const x::Input::RightTappedRoutedEventArgs& args){
             auto label=args.OriginalSource().try_as<c::TextBlock>();
             if (!label || !label.IsTextSelectionEnabled()) return;
             args.Handled(true);
@@ -1088,7 +1090,13 @@ struct Display {
             options.Position(args.GetPosition(label));
             ShowCopy(weak.get(),label,options);
         });
-        selection.Content().as<c::Button>().Click([window,weak=winrt::make_weak(selection)](const auto& sender,auto&&){
+        // Dismissing without copying must also release the selected text.
+        selection.Closed([](const auto& sender,auto&&) {
+            const c::Flyout menu=sender.template as<c::Flyout>();
+            if (!menu.IsOpen()) menu.Content().as<c::Button>().Tag(nullptr);
+        });
+        const auto selectionAction=selection.Content().as<c::Button>();
+        selectionAction.Click([window,weak=winrt::make_weak(selection)](const auto& sender,auto&&){
             auto action=sender.template as<c::Button>();
             auto value=winrt::unbox_value_or<winrt::hstring>(action.Tag(),L"");
             if (!value.empty() && Copy(window,value.c_str())) {
@@ -1100,7 +1108,7 @@ struct Display {
         caption.Text(sample ? l10n::Text("notice.sample") : L"ChatGPT Launcher");
         caption.LineHeight(heights.action);
         hintText.LineHeight(heights.hint); pastText.LineHeight(heights.hint);
-        selection.Content().as<c::Button>().Content().as<c::TextBlock>().LineHeight(heights.action);
+        selectionAction.Content().as<c::TextBlock>().LineHeight(heights.action);
         sendLabel.LineHeight(heights.action); openLabel.LineHeight(heights.action);
         Get<c::TextBlock>(L"LogsLabel").LineHeight(heights.action);
         Get<c::TextBlock>(L"FeedbackTitle").LineHeight(heights.feedback);

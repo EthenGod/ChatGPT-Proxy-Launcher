@@ -37,13 +37,14 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     if (!open) return
     // Freeze the preview until dismissal. Background validation must not change what gets copied.
     setSummary(currentSummary(current))
-    setHistory(''); setMessage(undefined); setRecording('loading')
+    setRecording('loading')
     void read('status')
     // Cancel pending reads now. Keep the approved preview intact until the portal exits.
     return () => { sequence.current++ }
   }, [open, service])
 
   async function read(operation: FeedbackOperation) {
+    if (!open) return
     const token = ++sequence.current
     setHistory(''); setMessage(undefined); setPending(true)
     try {
@@ -112,6 +113,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
           onClick={() => void read('status')}>{t('ui.retry')}</Button></div>
         : <Toggle label={t('feedback.record')} checked={recording === true} disabled={pending} onChange={value => void read(value ? 'enable' : 'disable')} />}
       {recording && <Toggle label={t('feedback.include')} checked={!!history} disabled={pending} onChange={value => {
+        if (!open) return
         if (value) void read('history')
         else { setHistory(''); setMessage(undefined) }
       }} />}

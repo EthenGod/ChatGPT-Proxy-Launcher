@@ -27,8 +27,7 @@ type DialogState = 'feedback' | 'project' | 'downgrade' | 'route-add' | 'route-r
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
 type Operation = 'install' | 'retry' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
-const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
-  feedback: { title: 'feedback.title' },
+const dialogText: Record<Exclude<DialogState, 'help' | 'result' | 'feedback' | null>, DialogText> = {
   project: { title: 'setup.project.title', description: 'setup.project.star' },
   downgrade: { title: 'ui.update.back' },
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
@@ -551,7 +550,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   let text: DialogText | undefined
   if (dialog === 'help') text = { title: helpTitles[help], description: help }
   else if (dialog === 'result') text = { title: saved ? 'ui.save.followup' : 'setup.error.saving', description: saved ? undefined : result?.message }
-  else if (dialog) text = dialogText[dialog]
+  else if (dialog && dialog !== 'feedback') text = dialogText[dialog]
   const dialogTitle = text ? t(text.title) : ''
   const dialogVariant = dialog === 'help' || routeOpen ? 'help' : dialog === 'result' && saved ? 'saved' : undefined
   const noticeDetail = selectedNotice?.fullDetail || selectedNotice?.detail

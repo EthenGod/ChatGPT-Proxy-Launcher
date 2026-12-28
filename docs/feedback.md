@@ -37,7 +37,7 @@
 
 ## 隔离检查
 
-`tests/test-build.cmd` 检查目录读写、字段筛选、损坏记录、兼容界面和配置器操作。另运行 `tests/build-notice-sample.cmd -TestFeedback`，在隐藏窗口中检查三种语言的文字居中、多行标题、窄窗按钮、脱敏和返回。动画测试检查起点、落点、折返速度和连续打断。还要检查长预览的滚动位置、最小化恢复和中途拖动窗口。像素检查只读取模拟图标。还要检查预览后关闭记录的情况。配置器的键盘顺序和窗口布局由 `tests/ui-accessibility-checks.js` 检查。在[示例窗口](ui-refactor.md)用 Playwright CLI 运行 `tests/ui-feedback-checks.js`，检查首次打开、再次打开和减少动画。可见帧中的预览必须保留到弹窗退出。
+`tests/test-build.cmd` 检查目录读写、字段筛选、损坏记录、兼容界面和配置器操作。另运行 `tests/build-notice-sample.cmd -TestFeedback`，在隐藏窗口中检查三种语言的文字居中、多行标题、窄窗按钮、脱敏和返回。动画测试覆盖起点、落点、折返速度、连续打断、长预览的滚动位置、最小化恢复和中途拖动窗口。像素检查只读取模拟图标。关闭复制菜单后要释放选中的文字。已附带历史记录时，复制前关掉记录或在复查完成前关闭弹窗，都不能继续复制或打开网页。配置器的键盘顺序和窗口布局由 `tests/ui-accessibility-checks.js` 检查。在[示例窗口](ui-refactor.md)用 Playwright CLI 运行 `tests/ui-feedback-checks.js`，检查首次打开、再次打开和减少动画。可见帧中的预览必须保留到弹窗退出。
 
 ## Issue 维护
 

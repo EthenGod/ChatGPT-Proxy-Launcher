@@ -137,6 +137,30 @@ describe('settings prototype behavior', () => {
     expect(copy).not.toHaveBeenCalled()
     expect(open).not.toHaveBeenCalled()
   })
+  it('cancels a pending copy permission check when the report closes', async () => {
+    const t = translator('zh-CN')
+    const service = Object.assign(new MockSetupService('normal', 0), { native: true })
+    const { user } = mount(service)
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await loaded()
+    const bug = screen.getByRole('button', { name: t('feedback.title') })
+    await user.click(bug)
+    await user.click(await screen.findByRole('switch', { name: t('feedback.include') }))
+    await waitFor(() => expect(screen.getByLabelText(t('feedback.preview'))).toHaveTextContent('toast-accepted'))
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    const read = vi.spyOn(service, 'feedback').mockImplementationOnce(async () => {
+      await delayed
+      return { recording: true, status: 'empty', history: '' }
+    })
+    await user.click(screen.getByRole('button', { name: t('feedback.copy') }))
+    expect(read).toHaveBeenCalledWith('status')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(bug).toHaveFocus())
+    await act(async () => { release(); await delayed })
+    expect(copy).not.toHaveBeenCalled()
+    expect(service.calls.open).toBe(0)
+  })
   it('drops a late history response after dismissal and does not send stale records on reopen', async () => {
     const t = translator('zh-CN')
     const service = Object.assign(new MockSetupService('normal', 0), { native: true })

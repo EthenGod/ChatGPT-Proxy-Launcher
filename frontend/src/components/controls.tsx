@@ -99,7 +99,7 @@ export function Modal({ open, title, description, children, actions, variant, on
 }) {
   const popup = useRef<HTMLDivElement | null>(null)
   return <Dialog.Root open={open} onOpenChange={open => { if (!open) onClose() }}
-    onOpenChangeComplete={shown => { if (!shown && !open) onClosed?.() }}>
+    onOpenChangeComplete={onClosed && (shown => { if (!shown && !open) onClosed() })}>
     <Dialog.Portal><Dialog.Backdrop className="dialog-backdrop" />
       <Dialog.Popup ref={popup} className="dialog" data-variant={variant} finalFocus={focusReturn} initialFocus={initialFocus ?? (() =>
         popup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"], .dialog-actions button:not([disabled])') ?? false)}>

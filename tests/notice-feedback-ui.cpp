@@ -231,6 +231,12 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     page.ReportPage(true,false);
     page.Tick(true);
     if (!page.reporting || page.included || page.logs.Visibility()!=x::Visibility::Visible || historyReads) return false;
+    // Dismiss the preview's context menu without invoking the clipboard.
+    const auto action=page.selection.Content().as<c::Button>();
+    Display::ShowCopy(page.selection,page.previewText,p::FlyoutShowOptions{});
+    if (winrt::unbox_value_or<winrt::hstring>(action.Tag(),L"")!=page.previewText.Text()) return false;
+    page.selection.Hide();
+    if (!PumpUntil([&]{ return !action.Tag(); }) || clipboardCalls) return false;
     for (int width : {360,580}) {
         SetWindowPos(window,nullptr,0,0,Scale(window,width),Scale(window,420),SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
         frame.Fit(window);
