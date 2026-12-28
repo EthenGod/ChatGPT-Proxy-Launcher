@@ -33,6 +33,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
   const [pending, setPending] = useState(false)
   const sequence = useRef(0)
   const cancel = useRef<HTMLButtonElement>(null)
+  const previewBox = useRef<HTMLPreElement>(null)
   useLayoutEffect(() => {
     if (!open) return
     // Freeze the preview until dismissal. Background validation must not change what gets copied.
@@ -67,7 +68,8 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     }
   }
   const preview = history ? summary + '\n\n' + t('feedback.logs') + '\n' + history : summary
-  async function send(copy: boolean) {
+  async function send(action: 'open' | 'report' | { selection: string }) {
+    const copy = action !== 'open'
     if (!open || pending || (copy && !summary)) return
     if (!service.native) { setMessage('feedback.sample'); return }
     const token = ++sequence.current
@@ -86,8 +88,9 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
             return
           }
         }
-        try { await navigator.clipboard.writeText(preview) }
+        try { await navigator.clipboard.writeText(typeof action === 'object' ? action.selection : preview) }
         catch { if (token === sequence.current) setMessage('feedback.copyfailed'); return }
+        if (typeof action === 'object') return
       }
       if (token !== sequence.current) return
       await service.openLocation('report')
@@ -101,11 +104,27 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
       if (token === sequence.current) setPending(false)
     }
   }
+  // Keyboard and context-menu copy can target the document instead of the
+  // preview. Guard only selections touching attached history, including exit.
+  useLayoutEffect(() => {
+    if (!history) return
+    function copySelection(event: ClipboardEvent) {
+      const box = previewBox.current
+      const selection = window.getSelection()
+      if (!box || !selection?.rangeCount || selection.isCollapsed || !selection.getRangeAt(0).intersectsNode(box)) return
+      event.preventDefault()
+      if (!box.contains(selection.anchorNode) || !box.contains(selection.focusNode)) return
+      const text = selection.toString()
+      if (text && preview.includes(text)) void send({ selection: text })
+    }
+    document.addEventListener('copy', copySelection)
+    return () => document.removeEventListener('copy', copySelection)
+  }, [history, open, pending, preview, service])
   return <Modal open={open} title={t('feedback.title')} description={t('feedback.intro')} focusReturn={focusReturn}
     initialFocus={cancel} onClose={onClose} onClosed={() => { setSummary(''); setHistory(''); setMessage(undefined) }} actions={<>
       <Button ref={cancel} className="button secondary-button" onClick={onClose}>{t('common.close')}</Button>
-      <Button className="button secondary-button" disabled={pending} onClick={() => void send(false)}>{t('feedback.open')}</Button>
-      <Button className="button primary-button" disabled={pending || !summary} onClick={() => void send(true)}>{t('feedback.copy')}</Button>
+      <Button className="button secondary-button" disabled={pending} onClick={() => void send('open')}>{t('feedback.open')}</Button>
+      <Button className="button primary-button" disabled={pending || !summary} onClick={() => void send('report')}>{t('feedback.copy')}</Button>
     </>}>
     <div className="feedback-options" aria-busy={recording === 'loading'}>
       {recording === undefined
@@ -118,7 +137,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
         else { setHistory(''); setMessage(undefined) }
       }} />}
     </div>
-    <pre className="feedback-preview" aria-label={t('feedback.preview')} tabIndex={0}>{preview}</pre>
+    <pre ref={previewBox} className="feedback-preview" aria-label={t('feedback.preview')} tabIndex={0}>{preview}</pre>
     {message && <p className="feedback-status" role="status">{t(message)}{message === 'feedback.openfailed' && <><br />{form}</>}</p>}
   </Modal>
 }

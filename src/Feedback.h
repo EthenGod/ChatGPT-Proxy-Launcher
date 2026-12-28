@@ -3,37 +3,55 @@
 #include "AppVersion.h"
 #include "AutomationJson.h"
 #include "NoticeLog.h"
+#include <algorithm>
 
 // Public diagnostics are rebuilt from catalog identifiers and numbers. The
 // private details, error strings, raw journal and local paths never cross over.
 namespace diagnostics {
-inline std::wstring Header(const wchar_t* surface) {
-    return std::wstring(L"ChatGPT Launcher " APP_RELEASE_VERSION " | Windows x64\n")+surface+L" | diagnostics/1";
+inline std::wstring Header(const wchar_t* surface,size_t capacity=96) {
+    std::wstring text;
+    text.reserve(capacity);
+    text=L"ChatGPT Launcher " APP_RELEASE_VERSION " | Windows x64\n";
+    text+=surface;
+    text+=L" | diagnostics/1";
+    return text;
 }
-inline std::wstring Number(const wchar_t* key, uint32_t value) {
-    return std::wstring(key)+std::to_wstring(value);
+inline void AppendNumber(std::wstring& text,const wchar_t* key,uint32_t value) {
+    text+=key;
+    text+=std::to_wstring(value);
 }
-inline std::wstring Item(const notice::View::Detail& info) {
-    auto text=std::wstring(L"\n  ")+automation::FromUtf8(info.rule->topic)+L"/";
+// The journal identifiers are fixed ASCII literals. Compare the entire field,
+// including its length, without allocating an encoding conversion per rule.
+inline bool Matches(std::wstring_view field,std::string_view id) {
+    return std::equal(field.begin(),field.end(),id.begin(),id.end());
+}
+inline void AppendItem(std::wstring& text,const notice::View::Detail& info) {
+    text+=L"\n  ";
+    for (const char* p=info.rule->topic; *p; ++p) text+=static_cast<wchar_t>(*p);
+    text+=L'/';
     text.append(info.rule->code);
-    if (info.win32) text+=Number(L" win32=",*info.win32);
-    if (info.exit) text+=Number(L" exit=",*info.exit);
-    return text+Number(L" attempts=",info.attempts)+Number(L" ms=",info.elapsed);
+    if (info.win32) AppendNumber(text,L" win32=",*info.win32);
+    if (info.exit) AppendNumber(text,L" exit=",*info.exit);
+    AppendNumber(text,L" attempts=",info.attempts);
+    AppendNumber(text,L" ms=",info.elapsed);
 }
 inline std::wstring Current(const notice::View& view) {
     const auto stage=static_cast<unsigned>(view.stage);
-    auto text=Header(L"notice");
+    auto text=Header(L"notice",view.details[0].rule ? 320 : 144);
     if (stage>=std::size(notice::journal::Stages)) return text;
-    text+=L"\n"+automation::FromUtf8(notice::journal::Stages[stage])+Number(L" error=",view.error)+
-        Number(L" resultError=",view.resultError)+Number(L" total=",view.total);
-    for (const auto& detail : view.details) if (detail.rule) text+=Item(detail);
+    text+=L'\n';
+    text+=automation::FromUtf8(notice::journal::Stages[stage]);
+    AppendNumber(text,L" error=",view.error);
+    AppendNumber(text,L" resultError=",view.resultError);
+    AppendNumber(text,L" total=",view.total);
+    for (const auto& detail : view.details) if (detail.rule) AppendItem(text,detail);
     return text;
 }
 inline uint32_t Field(const automation::Json& json,const wchar_t* key) {
     return static_cast<uint32_t>(json.At(key).Integer(0,MAXDWORD));
 }
 template<size_t N> inline size_t Label(const std::wstring& input,const char* const (&labels)[N]) {
-    for (size_t i=0;i<N;++i) if (input==automation::FromUtf8(labels[i])) return i;
+    for (size_t i=0;i<N;++i) if (Matches(input,labels[i])) return i;
     throw automation::Invalid("feedback-label");
 }
 // The writer uses the numeric build, never an arbitrary release suffix.
@@ -71,7 +89,8 @@ inline std::wstring Summary(std::string_view line) {
     FILETIME checked{};
     if (!SystemTimeToFileTime(&time,&checked)) throw automation::Invalid("feedback-time");
     const auto& stage=json.At(L"stage").String(16);
-    const auto event=Label(json.At(L"event").String(32),Events);
+    const auto& eventName=json.At(L"event").String(32);
+    const auto event=Label(eventName,Events);
     if (Delivery{static_cast<Event>(event)}.Diagnostic()) {
         if (stage!=L"notice") throw automation::Invalid("feedback-stage");
     } else Label(stage,Stages);
@@ -79,27 +98,38 @@ inline std::wstring Summary(std::string_view line) {
     const auto& items=json.At(L"items");
     if (items.type!=automation::Json::Type::Array || omitted>total || items.array.size()!=total-omitted ||
         items.array.size()>notice::Limit/notice::MinRowSize) throw automation::Invalid("feedback-count");
-    auto text=utc.substr(0,16)+L"Z ";
-    if (versioned) text+=L"v"+json.At(L"build").String()+L" ";
-    text+=stage+Number(L" error=",Field(json,L"error"))+L" "+
-        automation::FromUtf8(Events[event])+Number(L" eventError=",Field(json,L"eventError"))+
-        Number(L" resultError=",Field(json,L"resultError"))+Number(L" total=",total);
+    std::wstring text;
+    text.reserve(items.array.empty() ? 160 : 304);
+    text.append(utc,0,16);
+    text+=L"Z ";
+    if (versioned) {
+        text+=L'v';
+        text+=json.At(L"build").String();
+        text+=L' ';
+    }
+    text+=stage;
+    AppendNumber(text,L" error=",Field(json,L"error"));
+    text+=L' ';
+    text+=eventName;
+    AppendNumber(text,L" eventError=",Field(json,L"eventError"));
+    AppendNumber(text,L" resultError=",Field(json,L"resultError"));
+    AppendNumber(text,L" total=",total);
     unsigned shown=0;
     for (const auto& item : items.array) {
         item.Fields({L"reason",L"code",L"attempts",L"elapsedMs",L"win32",L"exitCode"});
         const auto& code=item.At(L"code").String(80);
-        const auto reason=automation::Utf8(item.At(L"reason").String(48));
+        const auto& reason=item.At(L"reason").String(48);
         notice::View::Detail detail;
-        if (code==notice::RegistryFailure.code && reason==notice::RegistryFailure.topic) detail.rule=&notice::RegistryFailure;
+        if (code==notice::RegistryFailure.code && Matches(reason,notice::RegistryFailure.topic)) detail.rule=&notice::RegistryFailure;
         for (const auto& rule : notice::ItemErrors) {
-            if (code==rule.code && reason==rule.topic) { detail.rule=&rule; break; }
+            if (code==rule.code && Matches(reason,rule.topic)) { detail.rule=&rule; break; }
         }
         if (!detail.rule || (item.Has(L"win32") && item.Has(L"exitCode"))) throw automation::Invalid("feedback-item");
         detail.attempts=Field(item,L"attempts");
         detail.elapsed=Field(item,L"elapsedMs");
         if (item.Has(L"win32")) detail.win32=Field(item,L"win32");
         if (item.Has(L"exitCode")) detail.exit=Field(item,L"exitCode");
-        if (++shown<=2) text+=Item(detail);
+        if (++shown<=2) AppendItem(text,detail);
     }
     return text;
 }
@@ -109,26 +139,26 @@ struct History {
     const wchar_t* status=L"empty";
 };
 inline constexpr unsigned ScanLimit=8;
-// Most records fit in the final 4 KiB. If a record straddles that boundary,
-// keep the prefix only when the entire scan window is not already in memory.
-inline bool Snapshot(const notice::journal::Slot& slot,std::string& data) {
+// Grow backwards only as far as the missing lines. One extra delimiter
+// establishes that the oldest candidate was not cut off at the read boundary.
+inline bool Snapshot(const notice::journal::Slot& slot,std::string& data,unsigned& remaining) {
     constexpr DWORD header=static_cast<DWORD>(notice::journal::HeaderSize);
     if (slot.size<=header) return true;
     const DWORD size=slot.size-header;
-    const DWORD tail=(std::min)(size,4096UL);
-    const auto read=[&](DWORD offset,DWORD count) {
+    DWORD tail=0;
+    unsigned lines=0;
+    while (tail<size && lines<=remaining) {
+        const DWORD count=(std::min)(size-tail,tail ? tail : 4096UL);
+        data.insert(0,count,'\0');
+        tail+=count;
         DWORD got=0;
-        return slot.Seek(offset) && ReadFile(slot.file.value,data.data(),count,&got,nullptr) && got==count;
-    };
-    data.resize(tail);
-    if (!read(slot.size-tail,tail)) return false;
-    if (tail==size) return true;
-    if (std::count(data.begin(),data.end(),'\n')>ScanLimit) {
-        data.erase(0,data.find('\n')+1);
-        return true;
+        if (!slot.Seek(slot.size-tail) || !ReadFile(slot.file.value,data.data(),count,&got,nullptr) || got!=count)
+            return false;
+        lines+=static_cast<unsigned>(std::count(data.begin(),data.begin()+count,'\n'));
     }
-    data.insert(0,size-tail,'\0');
-    return read(header,size-tail);
+    if (tail<size) data.erase(0,data.find('\n')+1);
+    remaining-=(std::min)(remaining,lines);
+    return true;
 }
 inline History RecentAt(const std::wstring& local) {
     using namespace notice::journal;
@@ -157,10 +187,11 @@ inline History RecentAt(const std::wstring& local) {
     unsigned accepted=0, examined=0;
     const int newer=slots[0].generation>=slots[1].generation ? 0 : 1;
     std::string snapshots[2];
+    unsigned remaining=ScanLimit;
     for (int i : {newer,1-newer}) {
         auto& data=snapshots[i];
-        if (!Snapshot(slots[i],data)) { data.clear(); skipped=true; }
-        if (std::count(data.begin(),data.end(),'\n')>=ScanLimit) break;
+        if (!Snapshot(slots[i],data,remaining)) { data.clear(); skipped=true; }
+        if (!remaining) break;
     }
     // Release both read handles before JSON parsing to avoid delaying a writer.
     for (auto& slot : slots) slot.file.Reset();

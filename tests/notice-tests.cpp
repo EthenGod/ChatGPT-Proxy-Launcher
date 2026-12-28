@@ -535,6 +535,11 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(invalidLine(legacy));
     legacy.object.erase(L"build");
     REQUIRE(diagnostics::Summary(automation::WriteJson(legacy)).find(L"runtime-missing")!=std::wstring::npos);
+    for (auto* value : {L"runtim",L"runtimeX",L"runtim\uFF45"}) {
+        Json bad=logged;
+        bad[L"items"].array[1][L"reason"]=Json(value);
+        REQUIRE(invalidLine(bad));
+    }
     legacy[L"v"]=Json::Number(3);
     REQUIRE(invalidLine(legacy));
     for (const auto* version : {L"00.1.0",L"1.2.",L"1.2.3.4",L"0.65536.1",L"1.2.3-private"}) {
@@ -667,8 +672,27 @@ int wmain(int argc, wchar_t** argv) {
             DWORD n=0;
             REQUIRE(file && WriteFile(file.value,line.data(),static_cast<DWORD>(line.size()),&n,nullptr) && n==line.size());
         }
+        journalReadBytes=0;
         const auto wide=diagnostics::Recent();
         REQUIRE(std::wstring_view(wide.status)==L"ok" && wide.text.find(L"start error=12345")!=wide.text.npos);
+        REQUIRE(std::count(wide.text.begin(),wide.text.end(),L'Z')==3);
+        REQUIRE(journalReadBytes==journal::HeaderSize+8192);
+        printf("PASS notice history across boundary: read %lu bytes\n",journalReadBytes);
+        // A valid maximum-sized row, then a malformed row spanning several
+        // chunks. Do not expose the latter or skip the intact older records.
+        {
+            automation::Handle file(CreateFileW(path.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr));
+            start.error=54321;
+            auto line=journal::Line(start);
+            line.insert(line.size()-2,journal::MaxRecord-line.size(),' ');
+            line+=std::string(journal::MaxRecord+1,'x')+"\n";
+            DWORD n=0;
+            REQUIRE(file && WriteFile(file.value,line.data(),static_cast<DWORD>(line.size()),&n,nullptr) && n==line.size());
+        }
+        const auto large=diagnostics::Recent();
+        REQUIRE(std::wstring_view(large.status)==L"partial" && std::count(large.text.begin(),large.text.end(),L'Z')==3);
+        REQUIRE(large.text.find(L"start error=54321")<large.text.find(L"start error=12345"));
+        REQUIRE(large.text.find(L"start error=12345")!=large.text.npos && large.text.find(L"xxx")==large.text.npos);
         REQUIRE(run(L"--log-off")==0);
     }
     expectedArgument = payload;
