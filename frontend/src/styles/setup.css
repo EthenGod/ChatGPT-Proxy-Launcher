@@ -97,13 +97,13 @@ button svg { flex-shrink: 0; }
 :root.dark .project-button { --project-ink: color-mix(in srgb, var(--crimson-12) 65%, var(--crimson-11)); }
 .project-button::before {
   content: ''; position: absolute; inset: 1px; z-index: -1; border-radius: calc(var(--radius-surface) - 1px);
-  background: var(--crimson-2); transition: background-color var(--motion-fast) ease-out;
+  background: var(--gray-2); transition: background-color var(--motion-fast) ease-out;
 }
 .project-button svg { fill: var(--crimson-4); transition: fill var(--motion-fast) ease-out; }
 .project-button:is(:hover, :focus-visible):not(:disabled) {
   color: var(--project-ink); background: color-mix(in srgb, var(--project-ink) 62%, var(--crimson-2));
 }
-.project-button:is(:hover, :focus-visible):not(:disabled)::before { background: var(--crimson-3); }
+.project-button:is(:hover, :focus-visible):not(:disabled)::before { background: var(--gray-4); }
 .project-button:is(:hover, :focus-visible):not(:disabled) svg { fill: var(--crimson-6); }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .project-button::before { animation: project-breathe 3.6s ease-in-out infinite; }
