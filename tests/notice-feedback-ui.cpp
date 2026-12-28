@@ -7,6 +7,8 @@
 #include <shlobj.h>
 static LSTATUS settingStatus=ERROR_FILE_NOT_FOUND;
 static unsigned clipboardCalls=0, opens=0, historyReads=0;
+static bool controlDown=false;
+static SHORT WINAPI TestKeyState(int key) { return key==VK_CONTROL && controlDown ? -32768 : 0; }
 static LSTATUS WINAPI TestRead(HKEY,LPCWSTR,LPCWSTR name,DWORD,LPDWORD,PVOID data,LPDWORD size) {
     if (!name || wcscmp(name,L"NoticeFailureLog") || !size || *size!=sizeof(DWORD)) return ERROR_ACCESS_DENIED;
     if (settingStatus==ERROR_SUCCESS) *static_cast<DWORD*>(data)=0;
@@ -19,7 +21,9 @@ static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID,DWORD,HANDLE,PWSTR*) { ++histo
 #define OpenClipboard TestClipboard
 #define ShellExecuteExW TestShell
 #define SHGetKnownFolderPath TestFolder
+#define GetKeyState TestKeyState
 #include "../src/NoticeWindow.cpp"
+#undef GetKeyState
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #undef SHGetKnownFolderPath
@@ -255,12 +259,29 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     // A second window turns logging off between rendering and copying.
     page.included=true;
     page.previewText.Text(L"fixture-history");
+    Display::ShowCopy(page.selection,page.previewText,p::FlyoutShowOptions{});
+    if (!page.selection.IsOpen() || !action.Tag()) return false;
     settingStatus=ERROR_SUCCESS;
+    page.CopySelection();
+    if (!PumpUntil([&]{ return !action.Tag(); }) || page.included || clipboardCalls || opens || historyReads ||
+        page.previewText.Text()==L"fixture-history" || page.statusText.Text()!=l10n::Text("feedback.changed")) return false;
+    page.included=true;
+    page.previewText.Text(L"fixture-history");
     page.OpenIssue(true,false);
     if (page.included || page.logs.Visibility()!=x::Visibility::Collapsed ||
         page.previewText.Text()==L"fixture-history" || page.statusText.Text()!=l10n::Text("feedback.changed") ||
         clipboardCalls || opens || historyReads) return false;
     settingStatus=ERROR_ACCESS_DENIED;
+    for (auto key : {int('C'),VK_INSERT}) {
+        page.included=true;
+        page.previewText.Text(L"fixture-history");
+        MSG copyKey{}; copyKey.message=WM_KEYDOWN; copyKey.wParam=key;
+        controlDown=true;
+        const bool blocked=page.Handle(copyKey);
+        controlDown=false;
+        if (!blocked || page.included || page.previewText.Text()==L"fixture-history" ||
+            clipboardCalls || opens || historyReads) return false;
+    }
     page.Preview(true,false);
     if (page.logs.Visibility()!=x::Visibility::Collapsed || page.statusText.Text()!=l10n::Text("feedback.unknown") ||
         historyReads) return false;

@@ -597,6 +597,7 @@ struct Display {
     c::Flyout selection=root.Resources().Lookup(winrt::box_value(L"Selection")).as<c::Flyout>();
     // Stop every callback that can access this instance before detaching XAML.
     ~Display() noexcept {
+        selectionHandler.revoke();
         copyHandler.revoke();
         reportHandler.revoke();
         logsHandler.revoke();
@@ -830,7 +831,7 @@ struct Display {
     }
     std::shared_ptr<ScrollRail> rail;
     size_t selected=0, last=0;
-    p::ButtonBase::Click_revoker copyHandler, reportHandler, logsHandler, sendHandler, openHandler;
+    p::ButtonBase::Click_revoker selectionHandler, copyHandler, reportHandler, logsHandler, sendHandler, openHandler;
     bool reporting=false, reportShown=false, included=false, fitReport=false;
     double savedOffset=0, reportOffset=0, reportPosition=0;
     ReportTiming reportTiming;
@@ -1056,13 +1057,28 @@ struct Display {
         }
         Tick();
     }
+    // The keyboard, selection menu and report button must respect the same
+    // opt-out, including when the preference changed while the menu was open.
+    bool AllowCopy() noexcept try {
+        if (!included || journal::Enabled()) return true;
+        if (selection.IsOpen()) {
+            selection.Content().as<c::Button>().Tag(nullptr);
+            selection.Hide();
+        }
+        Preview(false,false);
+        Status(l10n::Text("feedback.changed"));
+        return false;
+    } catch (...) { return false; }
+    void CopySelection() noexcept try {
+        if (!selection.IsOpen() || motion.Exiting() || motion.ReportTransition() || !AllowCopy()) return;
+        auto action=selection.Content().as<c::Button>();
+        auto value=winrt::unbox_value_or<winrt::hstring>(action.Tag(),L"");
+        if (!value.empty() && Copy(hwnd,value.c_str())) selection.Hide();
+        else action.Content().as<c::TextBlock>().Text(l10n::Text("notice.copyfailed"));
+    } catch (...) {}
     void OpenIssue(bool withCopy,bool sample) noexcept try {
         if (!reporting || sample || motion.Exiting() || motion.ReportTransition()) return;
-        if (withCopy && included && !journal::Enabled()) {
-            Preview(false,sample);
-            Status(l10n::Text("feedback.changed"));
-            return;
-        }
+        if (withCopy && !AllowCopy()) return;
         if (withCopy && !Copy(hwnd,previewText.Text().c_str())) {
             Status(l10n::Text("feedback.copyfailed"));
         } else if (!project::Open(hwnd,project::Page::Report)) {
@@ -1096,13 +1112,7 @@ struct Display {
             if (!menu.IsOpen()) menu.Content().as<c::Button>().Tag(nullptr);
         });
         const auto selectionAction=selection.Content().as<c::Button>();
-        selectionAction.Click([window,weak=winrt::make_weak(selection)](const auto& sender,auto&&){
-            auto action=sender.template as<c::Button>();
-            auto value=winrt::unbox_value_or<winrt::hstring>(action.Tag(),L"");
-            if (!value.empty() && Copy(window,value.c_str())) {
-                if (auto menu=weak.get()) menu.Hide();
-            } else action.Content().as<c::TextBlock>().Text(l10n::Text("notice.copyfailed"));
-        });
+        selectionHandler=selectionAction.Click(winrt::auto_revoke,[this](auto&&,auto&&) { CopySelection(); });
         const auto heights=Typography();
         auto caption=Get<c::TextBlock>(L"Caption");
         caption.Text(sample ? l10n::Text("notice.sample") : L"ChatGPT Launcher");
@@ -1607,6 +1617,8 @@ struct Display {
         if (msg.message==WM_KEYDOWN && (motion.Page() || motion.ReportTransition())) {
             if (msg.wParam==VK_TAB) Tick(true); else return true;
         }
+        if (included && msg.message==WM_KEYDOWN && (msg.wParam=='C' || msg.wParam==VK_INSERT) &&
+            (GetKeyState(VK_CONTROL)&0x8000) && !AllowCopy()) return true;
         if (msg.message==WM_KEYDOWN && !selection.IsOpen() && rail->Key(msg.wParam)) return true;
         if (msg.hwnd!=hwnd) return false;
         if (msg.message==InputReset) {

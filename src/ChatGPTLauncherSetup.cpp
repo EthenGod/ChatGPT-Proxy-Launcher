@@ -1120,7 +1120,7 @@ void App::UpdateMenu() try {
 void ReportProblem(HWND window, DWORD error) try {
     const auto title = l10n::Text("feedback.title");
     auto preview = diagnostics::Header(L"compatibility");
-    if (error) preview += diagnostics::Number(L"\nsetup error=", error);
+    if (error) diagnostics::AppendNumber(preview, L"\nsetup error=", error);
     bool included = false;
     const auto setting = notice::journal::ReadEnabled();
     if (!setting) preview += std::wstring(L"\n") + l10n::Text("feedback.unknown");
