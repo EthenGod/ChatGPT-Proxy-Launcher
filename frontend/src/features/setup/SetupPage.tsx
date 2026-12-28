@@ -4,7 +4,7 @@ import { Collapsible } from '@base-ui/react/collapsible'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleHelp, FlaskConical,
-  ChevronRight, FolderOpen, Globe2, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
+  ChevronRight, FolderOpen, Globe2, Heart, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
 import { Button, ChoiceMenu, Hint, Modal, SwitchControl, TextField, Toggle } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import { ErrorDetails } from '../../components/ErrorDetails'
@@ -22,11 +22,12 @@ import type { ListedProgram, SaveResult, SetupService, WindowHost } from './cont
 import { canUpdateInstalled, SetupUpdates } from './SetupUpdates'
 import { CompanionPrograms, ProgramDetails } from './CompanionPrograms'
 
-type DialogState = 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
+type DialogState = 'project' | 'downgrade' | 'route-add' | 'route-remove' | 'discard' | 'help' | 'directory' | 'program' | 'program-details' | 'result' | 'preview' | 'error' | 'notice' | null
 type DetectionPhase = 'idle' | 'pending' | 'scanning' | 'found'
 type Operation = 'install' | 'retry' | 'route' | 'save' | 'directory' | 'program' | 'toggle' | 'close'
 interface DialogText { title: MessageKey; description?: MessageKey }
 const dialogText: Record<Exclude<DialogState, 'help' | 'result' | null>, DialogText> = {
+  project: { title: 'setup.project.title', description: 'setup.project.star' },
   downgrade: { title: 'ui.update.back' },
   'route-add': { title: 'ui.chatroute.add', description: 'ui.chatroute.notice' },
   'route-remove': { title: 'ui.chatroute.remove', description: 'ui.chatroute.unregister' },
@@ -115,6 +116,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const [closed, setClosed] = useState(false)
   const alive = useRef(true)
   const openingLocation = useRef(false)
+  const [projectFailed, setProjectFailed] = useState(false)
   const focusAfterSave = useRef(false)
   const detectRevision = useRef(0)
   const loadRevision = useRef(0)
@@ -509,9 +511,16 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   async function openLocation(location: Parameters<SetupService['openLocation']>[0]) {
     if (activeOperation.current || openingLocation.current) return
     openingLocation.current = true
-    try { await service.openLocation(location); if (alive.current && !service.native) notify('ui.location.preview') }
-    catch (cause) { if (alive.current) reportFailure('setup.error.openfolder', cause) }
-    finally { openingLocation.current = false }
+    const project = location === 'project'
+    if (project) { setProjectFailed(false); openDialog('project') }
+    try {
+      await service.openLocation(location)
+      if (alive.current && !service.native && !project) notify('ui.location.preview')
+    } catch (cause) {
+      if (!alive.current) return
+      if (project) setProjectFailed(true)
+      else reportFailure('setup.error.openfolder', cause)
+    } finally { openingLocation.current = false }
   }
   const errorDetails = (issue: ErrorInfo) => <ErrorDetails error={issue} t={t} disabled={busy} onOpenConflict={openLocation} />
   const helpButton = (key: keyof typeof helpTitles, hint?: MessageKey) => {
@@ -554,12 +563,18 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       <header className="settings-header"><div ref={observeWrappedRow} className="heading-block"><h1 ref={observeTextReflow}>{t('common.launcher')}</h1>
         {snapshot ? <span className="version-badge">{t('setup.version', { version: snapshot.setupVersion })}</span>
           : firstRead && <span data-skeleton-wait={!showLoading || undefined} className="skeleton-bar skeleton-version" aria-hidden="true" />}</div>
-        <div className="appearance-controls" data-detect-pending={detectionPhase === 'pending' || undefined}><ChoiceMenu label={t('ui.language')} value={language} onChange={changeLanguage} changeAfterClose disabled={appearanceLocked}
-          items={[{ value: 'auto', label: t('setup.language.system') }, ...languageItems]} icon={<Globe2 size={16} />} variant="icon" />
-          <Hint label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}><Button className="icon-button" onClick={() => {
-            const next = !requestedDark.current; requestedDark.current = next
-            transitionAppearance('theme', () => setDark(next)); void preferences(next, requestedLanguage.current)
-          }} disabled={appearanceLocked} aria-label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}>{dark ? <Sun size={16} /> : <Moon size={16} />}</Button></Hint>
+        <div className="header-actions">
+          <Hint label={t('setup.project.hint')}><Button className="icon-button project-button" aria-label={t('setup.project.hint')}
+            aria-haspopup="dialog" disabled={busy || loading} onClick={() => void openLocation('project')}>
+            <Heart size={18} aria-hidden="true" />
+          </Button></Hint>
+          <div className="appearance-controls" data-detect-pending={detectionPhase === 'pending' || undefined}><ChoiceMenu label={t('ui.language')} value={language} onChange={changeLanguage} changeAfterClose disabled={appearanceLocked}
+            items={[{ value: 'auto', label: t('setup.language.system') }, ...languageItems]} icon={<Globe2 size={16} />} variant="icon" />
+            <Hint label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}><Button className="icon-button" onClick={() => {
+              const next = !requestedDark.current; requestedDark.current = next
+              transitionAppearance('theme', () => setDark(next)); void preferences(next, requestedLanguage.current)
+            }} disabled={appearanceLocked} aria-label={t(dark ? 'setup.theme.light' : 'setup.theme.dark')}>{dark ? <Sun size={16} /> : <Moon size={16} />}</Button></Hint>
+          </div>
         </div>
       </header>
       {firstRead ? <SetupSkeleton visible={showLoading} />
@@ -690,6 +705,10 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         : pickerOpen ? <><Button className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
           <Button className="button primary-button" disabled={busy || !selection} onClick={() => { if (dialog === 'program') void addProgram(); else { update('directory', selection); setDialogOpen(false) } }}>{adding && <LoaderCircle size={16} className="spinner" />}{t(adding ? 'ui.adding' : 'ui.select')}</Button></>
           : <Button className="button primary-button" onClick={() => setDialogOpen(false)}>{t('ui.understood')}</Button>}>
+      {dialog === 'project' && (projectFailed || !service.native) && <div className="project-address" role="status">
+        <p>{t(projectFailed ? 'setup.project.failed' : 'ui.location.preview')}</p>
+        <code>https://github.com/EthenGod/ChatGPT-Proxy-Launcher</code>
+      </div>}
       {dialog === 'downgrade' && snapshot && <p>{t('ui.update.confirm', { from: snapshot.deployedVersion, to: snapshot.setupVersion })}</p>}
       {dialog === 'route-add' && <div className="chatroute-options">
         <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy}

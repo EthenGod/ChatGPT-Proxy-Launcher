@@ -9,7 +9,7 @@ async page => {
   const settle = async () => {
     await page.waitForFunction(() => !document.documentElement.dataset.appearanceTransition
       && !document.querySelector('.menu-popup, .dialog')
-      && document.getAnimations().every(animation => animation.playState !== 'running'));
+      && document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
   };
   const language = async (label, tag) => {
     if (await page.evaluate(() => document.documentElement.lang) === tag) return;

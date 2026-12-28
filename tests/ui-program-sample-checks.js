@@ -27,7 +27,7 @@ async page => {
   const group = page.locator('.programs-group'), rows = group.locator('.program-row');
   const advanced = page.locator('.advanced-trigger');
   const settle = () => page.waitForFunction(() => !document.documentElement.dataset.appearanceTransition
-    && !document.querySelector('.menu-popup') && document.getAnimations().every(a => a.playState !== 'running'));
+    && !document.querySelector('.menu-popup') && document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
   const choose = async label => {
     await page.locator('.prototype-bar fieldset button').click();
     await page.getByRole('menuitemradio', { name: label, exact: true }).click();

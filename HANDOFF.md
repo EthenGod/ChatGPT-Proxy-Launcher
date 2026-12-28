@@ -2,6 +2,9 @@
 
 ## 配置器 UI 重构
 
+- 爱心边框的 `project-breathe` 会循环播放。界面测试等待过渡结束时只排除这个动画。检查减少动画和高对比度时仍要确认它已关闭。悬停提示用 `.tooltip-popup` 定位。兼容界面的提示登记和切换语言都使用 `TooltipControls`。
+- 在 WebView2 里检查过渡时，从同一段 `Page.startScreencast` 取首尾静止帧和中间帧。`Page.captureScreenshot` 的像素亮度可能不同。SVG 布局框包含留白，比较图标是否变形时用静止帧里的实际着色范围。
+
 - Tailwind 会把注释里的词也当作候选类。样式扫描限定在 `frontend/src/` 下的 TSX。新增其他模板时要同步检查 [theme.css](frontend/src/styles/theme.css) 的来源。对比产物要确认 `sr-only` 和语言切换时的裁剪规则仍在。
 
 - 附加程序列表开始刷新时就禁用开关。快速刷新只改交互状态。等 180 毫秒再变暗，避免给屏幕外的开关同时创建过渡。核对 `ui-response-checks.js` 的连续刷新和间隔刷新。显示排序、详情和核验回调共用当前语言的展示数据。回到窗口时，WebView2 会在开关禁用后清空焦点。先记住原开关，刷新结束时只在焦点回到正文时恢复。切换窗口主题只通过 `set_setup_appearance` 传深浅色，同步标题栏、窗口和网页背景。

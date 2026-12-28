@@ -21,7 +21,7 @@ async page => {
     for (const above of [false, true]) {
       await area.evaluate((el, end) => { el.scrollTop = end ? el.scrollHeight : 0; }, above);
       await page.waitForFunction(() => !document.querySelector('.program-scroll > .scroll-track[data-scrolling]') &&
-        document.getAnimations().every(animation => animation.playState !== 'running'));
+        document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
       const selector = above ? '.program-list li:first-child .program-badge [data-motion-text]' : '.program-list li:last-child .program-state [data-motion-text]';
       const style = await page.addStyleTag({ content: selector + ' {color:#fa00f0!important;background:#fa00f0!important;} ' +
         '.program-list li:nth-child(2) .program-badge [data-motion-text] {color:cyan!important;background:cyan!important;}' });

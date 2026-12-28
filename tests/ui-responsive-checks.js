@@ -17,7 +17,7 @@ async page => {
   const cdp = await page.context().newCDPSession(page);
   const size = (width, height) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const settled = () => page.waitForFunction(() => !document.documentElement.hasAttribute('data-window-resizing')
-    && !document.documentElement.dataset.appearanceTransition && document.getAnimations().every(a => a.playState !== 'running'));
+    && !document.documentElement.dataset.appearanceTransition && document.getAnimations().every(a => a.playState !== 'running' || a.animationName === 'project-breathe'));
   const waitForLanguage = tag => page.waitForFunction(lang => document.documentElement.lang === lang && !document.documentElement.dataset.appearanceTransition, tag);
   const choose = async (tag, name) => {
     if (await page.locator('html').getAttribute('lang') === tag) return;
@@ -61,23 +61,24 @@ async page => {
     images.push(event.data);
     void cdp.send('Page.screencastFrameAck', { sessionId: event.sessionId });
   });
-  const screenshot = async () => (await cdp.send('Page.captureScreenshot', { format: 'png' })).data;
   async function captureLanguageChange(tag, name) {
-    await menu.click();
     images = [];
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     try {
+      await menu.click();
       await page.getByRole('menuitemradio', { name, exact: true }).click();
       await waitForLanguage(tag);
+      await settled();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     } finally { await cdp.send('Page.stopScreencast'); }
     return images;
   }
   const captureLabel = async (tag, name) => {
     await page.locator('.settings-scroll > .scroll-viewport').evaluate(el => { el.scrollTop = 0; });
     await page.mouse.move(1, 1); await settled();
-    const old = await caption.boundingBox(), first = await screenshot();
+    const old = await caption.boundingBox();
     const frames = await captureLanguageChange(tag, name);
-    const end = await caption.boundingBox(), last = await screenshot();
+    const end = await caption.boundingBox();
     const levels = await page.evaluate(async ({ old, end, frames }) => {
       const x = Math.floor(Math.min(old.x, end.x)) - 1, y = Math.floor(Math.min(old.y, end.y)) - 1;
       const right = Math.ceil(Math.max(old.x + old.width, end.x + end.width)) + 1;
@@ -100,10 +101,10 @@ async page => {
         values.push(peak);
       }
       return values;
-    }, { old, end, frames: [first, ...frames, last] });
+    }, { old, end, frames });
     const start = levels[0], finish = levels.at(-1), peak = Math.max(...levels), low = Math.min(...levels);
     if (Math.min(start, finish) < 20 || levels.length < 5 || low >= .8 * Math.min(start, finish) || peak > Math.max(start, finish) + 6) {
-      throw Error('Unexpected label fade: ' + JSON.stringify({ tag, start, finish, low, peak }));
+      throw Error('Unexpected label fade: ' + JSON.stringify({ tag, start, finish, low, peak, levels }));
     }
     return { tag, start, finish, peak };
   };
@@ -136,8 +137,12 @@ async page => {
       }
       return sizes;
     }, { frames, start, end });
-    const moved = sizes.some(s => s.y > Math.min(start.y, end.y) && s.y < Math.max(start.y, end.y));
-    if ((wraps && !moved) || sizes.length < 5 || sizes.some(s => Math.abs(s.width - start.width) > 1 || Math.abs(s.height - start.height) > 1)) {
+    // Compare ink within the same recording. The SVG viewport includes transparent padding.
+    const first = sizes[0], last = sizes.at(-1);
+    const moved = sizes.some(s => s.y > Math.min(first.y, last.y) && s.y < Math.max(first.y, last.y));
+    if (sizes.length < 5 || Math.abs(first.width - start.width) > 2 || Math.abs(first.height - start.height) > 2
+        || Math.abs(first.y - start.y) > 2 || Math.abs(last.y - end.y) > 2 || (wraps && !moved)
+        || sizes.some(s => Math.abs(s.width - first.width) > 1 || Math.abs(s.height - first.height) > 1)) {
       throw Error('Distorted or missing status icon: ' + JSON.stringify({ tag, start, end, sizes }));
     }
     return { tag, frames: sizes.length };

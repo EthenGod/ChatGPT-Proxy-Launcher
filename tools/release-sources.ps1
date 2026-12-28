@@ -110,6 +110,7 @@ $files = @(
     'docs/ui-refactor.md'
     # src
     'src/AppIcon.h'
+    'src/ProjectLinks.h'
     'src/AppVersion.h'
     'src/ReleaseVersion.h'
     'src/UpdateCheck.h'

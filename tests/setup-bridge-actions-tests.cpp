@@ -1215,6 +1215,11 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(call(SETUP_OPEN_LOCATION, programFolder) == ERROR_INVALID_DATA);
         REQUIRE(automation::ReadBytes(setup::CompanionShortcutPath(folder, target)) == originalLink);
         REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0); // No real Settings process.
+        location[L"location"] = Json(L"project");
+        REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0 && !commit); // No real browser.
+        REQUIRE(call(SETUP_OPEN_LOCATION, automation::ParseJson(R"({"location":"project","url":"https://example.org/"})")) != 0);
+        location[L"location"] = Json(L"https://example.org/");
+        REQUIRE(call(SETUP_OPEN_LOCATION, location) != 0);
         location[L"location"] = Json(L"cmd.exe"); REQUIRE(call(SETUP_OPEN_LOCATION, location) != 0);
         location[L"location"] = Json(L"conflict");
         REQUIRE(call(SETUP_OPEN_LOCATION, location) == ERROR_NOT_FOUND);

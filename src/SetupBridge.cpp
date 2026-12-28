@@ -6,6 +6,7 @@
 #include "SetupNative.h"
 #include "Localization.h"
 #include "AppVersion.h"
+#include "ProjectLinks.h"
 #include "SetupUiServices.h"
 #include "SetupProgramIcons.h"
 #include "GitHubTransport.h"
@@ -1104,10 +1105,12 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
             request.Fields({L"location"});
             const auto& location = request.At(L"location").String(32);
             const bool programConflict = location == L"program-conflict";
-            if (location != L"startup" && location != L"deployment" && location != L"windows" && location != L"conflict" && !programConflict)
-                throw automation::Invalid("unknown-location");
-            if (location == L"windows") {
+            if (location == L"project") {
+                if (!isolated && !project::Open(reinterpret_cast<HWND>(owner), project::Page::Home)) return ERROR_OPEN_FAILED;
+            } else if (location == L"windows") {
                 if (!isolated) Require(setup::OpenStartupSettings(reinterpret_cast<HWND>(owner)));
+            } else if (location != L"startup" && location != L"deployment" && location != L"conflict" && !programConflict) {
+                throw automation::Invalid("unknown-location");
             } else if (!isolated || location == L"conflict" || programConflict) {
                 automation::UserLock operation;
                 const DWORD locked = operation.AcquireForSetup(paths, isolated);

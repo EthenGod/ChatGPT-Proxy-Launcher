@@ -32,6 +32,7 @@
 #include "NoticeView.h"
 #include "NoticeScroll.h"
 #include "AppIcon.h"
+#include "ProjectLinks.h"
 
 namespace notice {
 namespace {
@@ -48,7 +49,7 @@ constexpr UINT InputReset = WM_APP+67, RestoreInput = WM_APP+68;
 constexpr UINT HintHover=WM_APP+73, HintResize=WM_APP+74;
 constexpr UINT MotionTick = WM_APP+69, BeginExit = WM_APP+70, Restored = WM_APP+71, EndResize = WM_APP+72;
 constexpr UINT_PTR MotionTimer = 73;
-constexpr UINT_PTR CopyTimer=71, ScrollTimer=72, HintTimer=74;
+constexpr UINT_PTR FeedbackTimer=71, ScrollTimer=72, HintTimer=74;
 constexpr wchar_t ClassName[] = L"Community.ChatGPTLauncher.NoticeWindow";
 
 bool Copy(HWND owner, const std::wstring& text) noexcept {
@@ -552,9 +553,10 @@ struct Display {
     // Stop every callback that can access this instance before detaching XAML.
     ~Display() noexcept {
         copyHandler.revoke();
+        reportHandler.revoke();
         motion.Stop(hwnd);
         KillTimer(hwnd,HintTimer);
-        KillTimer(hwnd,CopyTimer);
+        KillTimer(hwnd,FeedbackTimer);
         KillTimer(hwnd,ScrollTimer);
         if (rail) rail->StopFrames();
         rail.reset();
@@ -590,6 +592,7 @@ struct Display {
     c::ScrollViewer scroll=Get<c::ScrollViewer>(L"Scroll");
     c::TextBlock title=Get<c::TextBlock>(L"Title"), more=Get<c::TextBlock>(L"More");
     c::Button copy=Get<c::Button>(L"Copy"), back=Get<c::Button>(L"Back"), theme=Get<c::Button>(L"ThemeButton");
+    c::Button report=Get<c::Button>(L"ReportBug");
     c::StackPanel home=Get<c::StackPanel>(L"Home");
     c::Grid viewport=Get<c::Grid>(L"Viewport"), headline=Get<c::Grid>(L"Headline");
     x::Media::TranslateTransform captionOffset=Get<x::Media::TranslateTransform>(L"CaptionOffset");
@@ -609,7 +612,7 @@ struct Display {
     static void Show(const x::UIElement& target,bool visible) {
         target.Visibility(visible ? x::Visibility::Visible : x::Visibility::Collapsed);
     }
-    enum Hint : WPARAM { None, Back, Theme, Minimize, Dismiss, CopyDetails };
+    enum Hint : WPARAM { None, Back, ReportBug, Theme, Minimize, Dismiss, CopyDetails };
     c::Canvas hintLayer=Get<c::Canvas>(L"HintLayer");
     c::Grid hint=Get<c::Grid>(L"HintHost");
     c::Border surface=Get<c::Border>(L"HintSurface");
@@ -623,6 +626,7 @@ struct Display {
     c::Button HintButton(Hint id) const {
         switch (id) {
         case Back: return back;
+        case ReportBug: return report;
         case Theme: return theme;
         case Minimize: return Get<c::Button>(L"Minimize");
         case Dismiss: return Get<c::Button>(L"Dismiss");
@@ -760,21 +764,20 @@ struct Display {
         }
     }
     void ResetHints() {
-        KillTimer(hwnd,HintTimer); KillTimer(hwnd,CopyTimer);
+        KillTimer(hwnd,HintTimer); KillTimer(hwnd,FeedbackTimer);
         hovered=anchor=None; feedback=nullptr;
         Get<c::FontIcon>(L"CopyIcon").Glyph(L"\uE8C8");
         HideHint(false);
     }
-    void CopyFeedback(bool success) {
+    void Feedback(Hint id,const char* message) {
         KillTimer(hwnd,HintTimer);
-        feedback=success ? "notice.copied" : "notice.copyfailed";
-        Get<c::FontIcon>(L"CopyIcon").Glyph(success ? L"\uE73E" : L"\uE711");
-        ShowHint(CopyDetails,feedback);
-        if (!SetTimer(hwnd,CopyTimer,1600,nullptr)) ResetHints();
+        feedback=message;
+        ShowHint(id,feedback);
+        if (!SetTimer(hwnd,FeedbackTimer,id==ReportBug ? 3200 : 1600,nullptr)) ResetHints();
     }
     std::shared_ptr<ScrollRail> rail;
     size_t selected=0, last=0;
-    p::ButtonBase::Click_revoker copyHandler;
+    p::ButtonBase::Click_revoker copyHandler, reportHandler;
     Display(HWND window,const View* data,size_t length,Frame& owner,bool sample)
         : hwnd(window),views(data),count(length),frame(owner) {
         body.RightTapped([weak=winrt::make_weak(selection)](auto&&,const x::Input::RightTappedRoutedEventArgs& args){
@@ -808,8 +811,9 @@ struct Display {
         theme.Click([window](auto&&,auto&&){PostMessageW(window,ToggleTheme,0,0);});
         AutomationProperties::SetName(back,l10n::Text("notice.back"));
         AutomationProperties::SetName(copy,l10n::Text("notice.copy"));
+        AutomationProperties::SetName(report,l10n::Text("notice.report"));
         back.Click([window](auto&&,auto&&){PostMessageW(window,SelectPage,0,0);});
-        for (auto id : {Back,Theme,Minimize,Dismiss,CopyDetails}) BindHint(id);
+        for (auto id : {Back,ReportBug,Theme,Minimize,Dismiss,CopyDetails}) BindHint(id);
         hintLayer.SizeChanged([window,weak=winrt::make_weak(hint)](auto&&,auto&&){
             if (auto host=weak.get(); host && host.Visibility()==x::Visibility::Visible)
                 PostMessageW(window,HintResize,0,0);
@@ -818,7 +822,15 @@ struct Display {
             if (!selected || motion.Exiting()) return;
             try {
                 const bool success=Copy(hwnd,views[last].CopyText());
-                CopyFeedback(success);
+                Get<c::FontIcon>(L"CopyIcon").Glyph(success ? L"\uE73E" : L"\uE711");
+                Feedback(CopyDetails,success ? "notice.copied" : "notice.copyfailed");
+            } catch (...) {}
+        });
+        reportHandler=report.Click(winrt::auto_revoke,[this](auto&&,auto&&) noexcept {
+            if (motion.Page() || motion.Exiting() || project::Open(hwnd,project::Page::Report)) return;
+            try {
+                Get<c::FontIcon>(L"CopyIcon").Glyph(L"\uE8C8");
+                Feedback(ReportBug,"notice.reportfailed");
             } catch (...) {}
         });
         rail=std::make_shared<ScrollRail>(window,scroll,Get<c::Canvas>(L"Track"),Get<p::Thumb>(L"Handle"));
@@ -1162,7 +1174,7 @@ struct Display {
             }
             if (msg.message==HintResize) {
                 if (anchor && hint.Visibility()==x::Visibility::Visible && hint.Opacity()>0) {
-                    if (feedback) ShowHint(CopyDetails,feedback,false);
+                    if (feedback) ShowHint(anchor,feedback,false);
                     else if (hovered) ShowHint(hovered,nullptr,false);
                 }
                 return true;
@@ -1185,7 +1197,7 @@ struct Display {
             rail->Reset();
             ResetHints();
             if (!selected) for (const auto& option : home.Children()) ResetButton(option.as<c::Button>());
-            for (const auto& control : {copy,back,theme,Get<c::Button>(L"Minimize"),Get<c::Button>(L"Dismiss")})
+            for (const auto& control : {copy,back,report,theme,Get<c::Button>(L"Minimize"),Get<c::Button>(L"Dismiss")})
                 ResetButton(control);
         } else if (msg.message==SelectPage && count>1) Navigate(msg.wParam);
         else if (msg.message==ToggleTheme) {
@@ -1198,8 +1210,8 @@ struct Display {
             if (!feedback && !motion.Page() && !motion.Exiting()) {
                 if (hovered) ShowHint(hovered); else HideHint();
             }
-        } else if (msg.message==WM_TIMER && msg.wParam==CopyTimer) {
-            KillTimer(hwnd,CopyTimer); feedback=nullptr;
+        } else if (msg.message==WM_TIMER && msg.wParam==FeedbackTimer) {
+            KillTimer(hwnd,FeedbackTimer); feedback=nullptr;
             Get<c::FontIcon>(L"CopyIcon").Glyph(L"\uE8C8");
             if (hovered) ShowHint(hovered); else HideHint();
         } else return false;
