@@ -199,7 +199,7 @@
       </Style>
     </ResourceDictionary>
   </Grid.Resources>
-  <Grid Background="{ThemeResource CanvasBrush}">
+  <Grid x:Name="WindowPaper" Background="{ThemeResource CanvasBrush}">
     <Grid x:Name="SurfaceArea" Margin="16" RowSpacing="16" RenderTransformOrigin="0.5,0.5">
       <Grid.RenderTransform><CompositeTransform x:Name="WindowTransform"/></Grid.RenderTransform>
       <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>

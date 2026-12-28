@@ -60,6 +60,70 @@ static bool Painted(const c::Grid& glyph) {
     for (unsigned i=3;i<bytes.Length();i+=4) ink+=data[i]>32;
     return ink>16;
 }
+static bool CheckTiming() {
+    // Interrupt in both directions. Sample the same position and velocity at
+    // the join, bound the braking distance, and finish exactly at the endpoint.
+    for (bool forward : {false,true}) {
+        for (int i=1;i<100;++i) {
+            ReportTiming path;
+            const double origin=forward ? 0.0 : 1.0, end=1-origin;
+            const double ms=path.Begin(origin,forward,false);
+            const double at=path.Sample(origin,end,i/100.0,ms), incoming=path.speed;
+            const double duration=path.Begin(at,!forward,true);
+            if (!(duration>0 && duration<=ReportTiming::EnterMs+25)) return false;
+            double previous=at;
+            for (int j=0;j<=100;++j) {
+                const double p=path.Sample(at,origin,j/100.0,duration);
+                if (!j && (p!=at || (path.bend>0 && std::abs(path.speed-incoming)>1e-9))) return false;
+                if (!std::isfinite(p) || p<0 || p>1 || std::abs(p-previous)>duration/100/ReportTiming::LeaveMs+1e-9 ||
+                    (forward ? p-at : at-p)>0.025) return false;
+                previous=p;
+            }
+            if (previous!=origin) return false;
+        }
+    }
+    return true;
+}
+static bool CheckInterrupts(Display& page) {
+    if (!MotionEnabled()) return true;
+    MSG escape{}; escape.message=WM_KEYDOWN; escape.wParam=VK_ESCAPE;
+    // Cancel before the second frame. No abandoned overlay or blocked buttons.
+    page.ReportPage(true,true);
+    if (!page.Handle(escape) || page.motion.phase!=Phase::Idle || !page.stage.IsHitTestVisible()) return false;
+    page.ReportPage(true,true);
+    page.DrawReport(0.34);
+    const auto left=page.surfaceOffset.X(), top=page.bugTransform.TranslateY();
+    const auto text=page.previewText.Text();
+    for (int n=0;n<12;++n) {
+        if (!page.Handle(escape) || page.reporting || page.motion.duration>=ReportTiming::LeaveMs) return false;
+        page.ReportPage(true,true);
+        if (!page.motion.ReportTransition() || !page.reporting || page.reportShown ||
+            page.surfaceOffset.X()!=left || page.bugTransform.TranslateY()!=top || page.previewText.Text()!=text) return false;
+    }
+    // Minimize freezes this frame. Simulate restore without showing the host.
+    page.DrawWindow(1,false);
+    page.Exit(true);
+    if (!page.settleReportOnRestore || page.reportShown || page.surfaceOffset.X()!=left) return false;
+    page.Open(true); page.Tick(true);
+    if (page.settleReportOnRestore || !page.reportShown || page.previewText.Text()!=text) return false;
+    // Reverse after the scroll viewer has already switched back to details.
+    page.previewText.Text(std::wstring(80,L'\n'));
+    page.root.UpdateLayout();
+    page.scroll.ChangeView(nullptr,80.0,nullptr,true);
+    if (!PumpUntil([&]{ page.root.UpdateLayout(); return page.scroll.VerticalOffset()>60; })) return false;
+    const double y=page.scroll.VerticalOffset();
+    page.ReportPage(false);
+    page.DrawReport(0.29);
+    if (page.reportShown || page.previewText.Text().empty()) return false;
+    page.ReportPage(true,true);
+    page.Tick(true);
+    if (!PumpUntil([&]{ page.root.UpdateLayout(); return std::abs(page.scroll.VerticalOffset()-y)<1; })) return false;
+    page.ReportPage(false);
+    MSG tab{}; tab.message=WM_KEYDOWN; tab.wParam=VK_TAB;
+    page.Handle(tab);
+    return !page.reporting && !page.reportShown && !page.rail->suspended &&
+        page.motion.phase==Phase::Idle && page.stage.IsHitTestVisible() && page.previewText.Text().empty();
+}
 static bool CheckFlight(Display& page) {
     if (page.flight.Visibility()!=x::Visibility::Visible || page.report.Opacity()!=0) return false;
     page.DrawReport(0);
@@ -101,6 +165,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     Display page(window,&view,1,frame,true);
     host.Content(page.root);
     if (!frame.target) frame.Attach(window,hosting::ElementCompositionPreview::GetElementVisual(page.root).Compositor());
+    SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(&frame));
     frame.Fit(window);
     page.ApplyTheme();
     page.Navigate(1,true);
@@ -129,7 +194,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
                 page.ReportPage(true,true);
                 if (!page.reporting || std::abs(page.surfaceOffset.X()-x)>0.5) return false;
             }
-            page.DrawReport(0.7);
+            page.DrawReport(0.81);
             if (!page.reportShown || page.viewport.Opacity()<=0 || page.viewport.Opacity()>=1) return false;
         }
         page.Tick(true);
@@ -161,6 +226,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
             page.body.Visibility()!=x::Visibility::Visible || page.back.Visibility()!=x::Visibility::Collapsed ||
             page.dock.Visibility()!=x::Visibility::Visible || page.report.Visibility()!=x::Visibility::Visible) return false;
     }
+    if (!CheckInterrupts(page)) return false;
     settingStatus=ERROR_FILE_NOT_FOUND;
     page.ReportPage(true,false);
     page.Tick(true);
@@ -222,34 +288,57 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     frame.userSized=false;
     page.ReportPage(false);
     page.Tick(true);
+    // Drag during a height change. Release the temporary child size before
+    // interactive resizing, and never restore a stale rectangle on Back.
+    page.ReportPage(true,true);
+    if (page.motion.ReportTransition()) {
+        page.DrawReport(0.64);
+        if (frame.layered && !EqualRect(&page.motion.before,&page.motion.after) && !frame.heldPaper) return false;
+        SendMessageW(window,WM_ENTERSIZEMOVE,0,0);
+        if (!frame.moving || frame.heldPaper || !std::isnan(page.paper.Height())) return false;
+        SetWindowPos(window,nullptr,0,0,Scale(window,482),Scale(window,526),SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
+        SendMessageW(window,WM_EXITSIZEMOVE,0,0);
+        MSG resized{};
+        if (!PeekMessageW(&resized,window,EndResize,EndResize,PM_REMOVE) || !page.Handle(resized) ||
+            page.motion.ReportTransition() || page.fitReport || !GetWindowRect(window,&before)) return false;
+        page.ReportPage(false);
+        page.Tick(true);
+        if (!GetWindowRect(window,&after) || !EqualRect(&before,&after)) return false;
+    }
     host.Content(nullptr);
     return true;
 }
 static bool Exercise() {
     auto manager=hosting::WindowsXamlManager::InitializeForCurrentThread();
-    HWND window=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,580,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    WNDCLASSW cls{};
+    cls.lpfnWndProc=WindowProc; cls.hInstance=GetModuleHandleW(nullptr); cls.lpszClassName=ClassName;
+    if (!RegisterClassW(&cls)) return false;
+    HWND window=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP,ClassName,L"",WS_POPUP,0,0,580,480,nullptr,nullptr,cls.hInstance,nullptr);
     if (!window) return false;
     Frame frame{nullptr,false};
     hosting::DesktopWindowXamlSource host;
     auto interop=host.as<IDesktopWindowXamlSourceNative2>();
     winrt::check_hresult(interop->AttachToWindow(window));
     winrt::check_hresult(interop->get_WindowHandle(&frame.island));
+    SetWindowLongPtrW(frame.island,GWL_EXSTYLE,GetWindowLongPtrW(frame.island,GWL_EXSTYLE)|WS_EX_LAYERED);
     bool ok=true;
     for (auto tag : {L"zh-CN",L"en-US",L"ja-JP"}) {
         l10n::Select(tag);
         frame.light=!frame.light;
         if (!CheckPreview(window,frame,host)) { ok=false; break; }
     }
+    SetWindowLongPtrW(window,GWLP_USERDATA,0);
     if (frame.target) frame.target.Close();
     host.Close();
     DestroyWindow(window);
+    UnregisterClassW(ClassName,cls.hInstance);
     manager.Close();
     return ok;
 }
 }
 int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) try {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
-    const bool ok=notice::Exercise();
+    const bool ok=notice::CheckTiming() && notice::Exercise();
     winrt::uninit_apartment();
     return ok ? 0 : 1;
 } catch (const winrt::hresult_error& e) { return e.code(); }
