@@ -171,6 +171,14 @@
         <Setter Property="HorizontalAlignment" Value="Stretch"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       </Style>
+      <DataTemplate x:Key="BugGlyph">
+        <Path Width="18" Height="18" Stroke="{ThemeResource Secondary}" StrokeThickness="1.45" StrokeLineJoin="Round"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 5,8 C 5,5 13,5 13,8 L 13,11 C 13,17 5,17 5,11 Z
+                          M 6.5,6.6 C 6,2 12,2 11.5,6.6 M 7,3.8 L 5.5,2 M 11,3.8 L 12.5,2
+                          M 9,10 L 9,15.3 M 5,8 L 3,8 1.8,6 M 13,8 L 15,8 16.2,6
+                          M 5,10.8 L 1.5,10.8 M 13,10.8 L 16.5,10.8
+                          M 5.5,13.2 L 3.5,13.2 2.4,15.5 M 12.5,13.2 L 14.5,13.2 15.6,15.5"/>
+      </DataTemplate>
       <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource Action}">
         <Setter Property="MinWidth" Value="32"/>
         <Setter Property="Width" Value="32"/>
@@ -211,15 +219,7 @@
         </Grid>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
           <Button x:Name="ReportBug" Style="{StaticResource Icon}">
-            <Grid Width="18" Height="18">
-              <Path Stroke="{ThemeResource Secondary}" StrokeThickness="1.45" StrokeLineJoin="Round"
-                    StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                    Data="M 5,8 C 5,5 13,5 13,8 L 13,11 C 13,17 5,17 5,11 Z
-                          M 6.5,6.6 C 6,2 12,2 11.5,6.6 M 7,3.8 L 5.5,2 M 11,3.8 L 12.5,2
-                          M 9,10 L 9,15.3 M 5,8 L 3,8 1.8,6 M 13,8 L 15,8 16.2,6
-                          M 5,10.8 L 1.5,10.8 M 13,10.8 L 16.5,10.8
-                          M 5.5,13.2 L 3.5,13.2 2.4,15.5 M 12.5,13.2 L 14.5,13.2 15.6,15.5"/>
-            </Grid>
+            <Grid Width="18" Height="18"><ContentPresenter Content="Bug" ContentTemplate="{StaticResource BugGlyph}" AutomationProperties.AccessibilityView="Raw"/></Grid>
           </Button>
           <Button x:Name="ThemeButton" Style="{StaticResource Icon}"><FontIcon x:Name="ThemeIcon" FontSize="16" Glyph="&#xE706;"/></Button>
           <Button x:Name="Minimize" Style="{StaticResource Icon}"><FontIcon Glyph="&#xE921;" FontSize="12"/></Button>
@@ -230,11 +230,10 @@
         <Rectangle x:Name="Card" Fill="{ThemeResource PanelBrush}" Stroke="{ThemeResource Edge}" StrokeThickness="1"
                    RadiusX="20" RadiusY="20" Visibility="Collapsed" IsHitTestVisible="False"/>
         <Grid x:Name="Viewport">
-          <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <Grid x:Name="FeedbackHeader" ColumnSpacing="12" Margin="20,20,20,12" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Grid Width="34" Height="34">
+            <Grid x:Name="FeedbackBadge" Width="34" Height="34">
               <Border Background="{ThemeResource Accent}" Opacity="0.14" CornerRadius="11"/>
               <Path Width="20" Height="20" Stroke="{ThemeResource Accent}" StrokeThickness="1.6" StrokeLineJoin="Round"
                     StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -334,6 +333,18 @@
           </Button>
         </Grid>
       </Grid>
+      <Canvas x:Name="ReportFlight" Grid.RowSpan="2" Canvas.ZIndex="5" IsHitTestVisible="False"
+              Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">
+        <Grid x:Name="ReportSurface">
+          <Grid.RenderTransform><TranslateTransform x:Name="SurfaceOffset"/></Grid.RenderTransform>
+          <Rectangle x:Name="ReportPanel" Fill="{ThemeResource PanelBrush}" Stroke="{ThemeResource Edge}" StrokeThickness="1"/>
+          <Border x:Name="ReportTint" Background="{ThemeResource Hover}" CornerRadius="10"/>
+        </Grid>
+        <Grid x:Name="FlyingBug" Canvas.ZIndex="1" Width="18" Height="18" RenderTransformOrigin="0.5,0.5">
+          <Grid.RenderTransform><CompositeTransform x:Name="BugTransform"/></Grid.RenderTransform>
+          <ContentPresenter Content="Bug" ContentTemplate="{StaticResource BugGlyph}" AutomationProperties.AccessibilityView="Raw"/>
+        </Grid>
+      </Canvas>
       <Canvas x:Name="HintLayer" Grid.RowSpan="2" Canvas.ZIndex="6" IsHitTestVisible="False">
         <Grid x:Name="HintHost" Visibility="Collapsed" Opacity="0">
           <Grid.RenderTransform><TranslateTransform x:Name="HintOffset"/></Grid.RenderTransform>

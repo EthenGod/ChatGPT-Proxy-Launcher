@@ -789,7 +789,14 @@ struct Display {
     bool reporting=false, reportShown=false, included=false, fitReport=false;
     double savedOffset=0, reportPosition=0;
     c::Grid reportHeader=Get<c::Grid>(L"FeedbackHeader"), reportActions=Get<c::Grid>(L"FeedbackActions");
-    x::Media::TranslateTransform pageOffset=Get<x::Media::TranslateTransform>(L"PageOffset");
+    c::Canvas flight=Get<c::Canvas>(L"ReportFlight");
+    c::Grid flightSurface=Get<c::Grid>(L"ReportSurface"), flyingBug=Get<c::Grid>(L"FlyingBug");
+    c::Grid badge=Get<c::Grid>(L"FeedbackBadge");
+    Rectangle flightPanel=Get<Rectangle>(L"ReportPanel");
+    c::Border flightTint=Get<c::Border>(L"ReportTint");
+    x::Media::TranslateTransform surfaceOffset=Get<x::Media::TranslateTransform>(L"SurfaceOffset");
+    x::Media::CompositeTransform bugTransform=Get<x::Media::CompositeTransform>(L"BugTransform");
+    winrt::Windows::Foundation::Point buttonAt{}, stageAt{}, badgeAt{};
     c::StackPanel feedbackPane=Get<c::StackPanel>(L"FeedbackPane");
     c::TextBlock previewText=Get<c::TextBlock>(L"FeedbackPreview"), statusText=Get<c::TextBlock>(L"FeedbackStatus");
     c::TextBlock sendLabel=Get<c::TextBlock>(L"SendLabel"), openLabel=Get<c::TextBlock>(L"OpenLabel");
@@ -826,11 +833,48 @@ struct Display {
         AutomationProperties::SetName(logs,label);
         previewText.Text(text);
     }
+    // Measure in one coordinate system, including the title bar. The badge is
+    // only measurable while the feedback header is in the visual tree.
+    void LocateBadge() {
+        badgeAt=badge.TransformToVisual(viewport).TransformPoint(
+            {static_cast<float>(badge.ActualWidth()/2),static_cast<float>(badge.ActualHeight()/2)});
+    }
+    static constexpr double SwapAt=0.40, LandAt=0.64;
+    void DrawFlight(double p,double alpha,double panelHeight) {
+        // Keep the stroke one DIP wide. Scaling a bitmap or the entire page
+        // would stretch both the corners and the text during the flight.
+        const double t=Ramp(p,0,LandAt);
+        const double down=Ease(Ramp(p,0,0.53));
+        const double left=Mix(buttonAt.X,stageAt.X,t);
+        const double top=Mix(buttonAt.Y,stageAt.Y,down);
+        const double w=report.ActualWidth(), h=report.ActualHeight();
+        if (p<LandAt) {
+            const double right=Mix(buttonAt.X+w,stageAt.X+stage.ActualWidth(),Ramp(p,0.15,LandAt));
+            const double bottom=Mix(buttonAt.Y+h,stageAt.Y+panelHeight,Ramp(p,0.04,LandAt));
+            const double radius=Mix(report.CornerRadius().TopLeft,card.RadiusX(),t);
+            surfaceOffset.X(left); surfaceOffset.Y(top);
+            flightSurface.Width(right-left); flightSurface.Height((std::max)(h,bottom-top));
+            flightPanel.RadiusX(radius); flightPanel.RadiusY(radius);
+            flightPanel.Opacity(Ramp(p,0,0.27));
+            flightTint.CornerRadius({radius,radius,radius,radius});
+            flightTint.Opacity(0.075*(1-Ramp(p,0,0.48))*(reporting ? 1 : Ramp(p,0,0.13)));
+        }
+        flightSurface.Opacity(p<LandAt ? 1 : 0);
+        card.Opacity(p>=LandAt ? 1 : (selected && p<SwapAt ? alpha : 0));
+        // Follow the expanding corner, then settle on the real badge center.
+        const double inset=Ramp(p,SwapAt,LandAt);
+        const double lift=4*t*(1-t);
+        bugTransform.TranslateX(left+Mix(w/2,badgeAt.X,inset)+12*lift-flyingBug.Width()/2);
+        bugTransform.TranslateY(top+Mix(h/2,badgeAt.Y,inset)+4*lift-flyingBug.Height()/2);
+        const double handoff=Ramp(p,LandAt,0.83);
+        const double scale=1+0.10*lift-0.35*handoff;
+        bugTransform.ScaleX(scale); bugTransform.ScaleY(scale);
+        flyingBug.Opacity(1-handoff);
+    }
     // One scroll viewer, one accessible page. Hand it over only at zero opacity.
     void DrawReport(double position) {
         reportPosition=position;
-        constexpr double split=0.42;
-        const bool next=position>=split;
+        const bool next=position>=SwapAt;
         if (reportShown!=next) {
             viewport.Opacity(0);
             Show(home,!next && !selected); Show(body,!next && selected);
@@ -838,6 +882,7 @@ struct Display {
             Show(reportHeader,next); Show(feedbackPane,next); Show(reportActions,next);
             viewport.Margin({0,0,0,!next && selected ? BodyInset : 0.0});
             root.UpdateLayout();
+            if (next && motion.duration) LocateBadge();
             if (next && fitReport) {
                 // The newly arranged preview includes only visible rows. Reuse
                 // this layout, without measuring a second, hidden copy.
@@ -848,26 +893,30 @@ struct Display {
             scroll.ChangeView(nullptr,next ? 0.0 : savedOffset,nullptr,true);
             reportShown=next;
         }
-        if (fitReport && !EqualRect(&motion.before,&motion.after)) Place(Ramp(position,split,1));
-        const double alpha=next ? Ramp(position,split,0.96) : 1-Ramp(position,0,split);
-        const double shift=next ? 14*(1-Ease((position-split)/(1-split))) : -9*Ramp(position,0,split);
-        pageOffset.X(shift);
+        double panelHeight=stage.ActualHeight();
+        if (fitReport && !EqualRect(&motion.before,&motion.after)) {
+            // WM_SIZE reaches XAML on the next layout pass. Draw this frame at
+            // the height we just requested, not at the previous ActualHeight.
+            const int pixels=Place(Ramp(position,SwapAt,0.90));
+            panelHeight=MulDiv(pixels,96,GetDpiForWindow(hwnd))-WindowInsets;
+        }
+        const double alpha=next ? Ramp(position,LandAt,0.89) : 1-Ramp(position,0.07,SwapAt);
         viewport.Opacity(alpha);
         dock.Opacity(next ? 0 : alpha);
-        const double reveal=Ramp(position,0,0.84);
-        report.Opacity(1-reveal);
-        if (!selected) card.Opacity(reveal);
+        if (motion.duration) DrawFlight(position,alpha,panelHeight);
         if (!selected || count==1) {
-            back.Opacity(reveal);
-            captionOffset.X(-40*(1-reveal));
+            // Make room before the back arrow appears, including on reversal.
+            captionOffset.X(-40*(1-Ramp(position,0,0.46)));
+            back.Opacity(Ramp(position,0.38,0.68));
         }
     }
     void FinishReport() {
+        Show(flight,false);
         Show(report,!reporting);
         Show(back,reporting || (selected && count>1));
         Show(card,reporting || selected);
         card.Opacity(1); dock.Opacity(1); report.Opacity(1); back.Opacity(1);
-        captionOffset.X(0); pageOffset.X(0); viewport.Opacity(1);
+        captionOffset.X(0); viewport.Opacity(1);
         if (!reporting) {
             previewText.Text(L""); included=false; Status();
         }
@@ -899,7 +948,15 @@ struct Display {
         Show(card,true); Show(back,true); Show(report,true);
         motion.origin=reportPosition;
         const double distance=visible ? 1-reportPosition : reportPosition;
-        motion.Start(hwnd,Phase::Report,(visible ? 265 : 220)*distance);
+        motion.Start(hwnd,Phase::Report,(visible ? 335 : 275)*distance,true);
+        if (motion.duration) {
+            report.Opacity(0);
+            Show(flight,true);
+            root.UpdateLayout();
+            buttonAt=report.TransformToVisual(flight).TransformPoint({0,0});
+            stageAt=stage.TransformToVisual(flight).TransformPoint({0,0});
+            if (reportShown) LocateBadge();
+        }
         Tick();
     }
     void OpenIssue(bool withCopy,bool sample) noexcept try {
@@ -1171,16 +1228,17 @@ struct Display {
         const auto y=std::clamp((current.top+current.bottom-height)/2,area.top,area.bottom-height);
         return {current.left,y,current.right,y+height};
     }
-    void Place(double position) const {
+    int Place(double position) const {
         const auto& a=motion.before;
         const auto& b=motion.after;
         auto top=std::lround(Mix(a.top,b.top,position));
         auto bottom=std::lround(Mix(a.bottom,b.bottom,position));
         RECT current{};
         const RECT next{b.left,top,b.right,bottom};
-        if (frame.moving || IsIconic(hwnd) || IsZoomed(hwnd) ||
-            (GetWindowRect(hwnd,&current) && EqualRect(&current,&next))) return;
-        SetWindowPos(hwnd,nullptr,b.left,top,b.right-b.left,bottom-top,SWP_NOZORDER|SWP_NOACTIVATE);
+        if (!frame.moving && !IsIconic(hwnd) && !IsZoomed(hwnd) &&
+            (!GetWindowRect(hwnd,&current) || !EqualRect(&current,&next)))
+            SetWindowPos(hwnd,nullptr,b.left,top,b.right-b.left,bottom-top,SWP_NOZORDER|SWP_NOACTIVATE);
+        return bottom-top;
     }
     c::Button Choice() const {
         return home.Children().GetAt(static_cast<uint32_t>(last)).as<c::Button>();

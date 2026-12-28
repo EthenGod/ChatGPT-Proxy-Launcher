@@ -20,12 +20,64 @@ static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID,DWORD,HANDLE,PWSTR*) { ++histo
 #define ShellExecuteExW TestShell
 #define SHGetKnownFolderPath TestFolder
 #include "../src/NoticeWindow.cpp"
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #undef SHGetKnownFolderPath
 #undef ShellExecuteExW
 #undef OpenClipboard
 #undef RegGetValueW
 
 namespace notice {
+template<class Ready> static bool PumpUntil(Ready ready) {
+    const auto start=GetTickCount64();
+    do {
+        MSG event{};
+        while (PeekMessageW(&event,nullptr,0,0,PM_REMOVE)) {
+            TranslateMessage(&event);
+            DispatchMessageW(&event);
+        }
+        if (ready()) return true;
+        MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    } while (GetTickCount64()-start<2000);
+    return false;
+}
+template<class Operation> static bool Completed(const Operation& op) {
+    using Status=winrt::Windows::Foundation::AsyncStatus;
+    return PumpUntil([&]{ return op.Status()!=Status::Started; }) && op.Status()==Status::Completed;
+}
+// A correctly positioned Path can still be transparent. Read only the synthetic
+// 18-DIP symbol, never the screen, report text or another window.
+static bool Painted(const c::Grid& glyph) {
+    x::Media::Imaging::RenderTargetBitmap image;
+    const auto render=image.RenderAsync(glyph);
+    if (!Completed(render)) return false;
+    render.GetResults();
+    const auto read=image.GetPixelsAsync();
+    if (!Completed(read)) return false;
+    const auto bytes=read.GetResults();
+    const auto data=bytes.data();
+    unsigned ink=0;
+    for (unsigned i=3;i<bytes.Length();i+=4) ink+=data[i]>32;
+    return ink>16;
+}
+static bool CheckFlight(Display& page) {
+    if (page.flight.Visibility()!=x::Visibility::Visible || page.report.Opacity()!=0) return false;
+    page.DrawReport(0);
+    const auto origin=page.report.TransformToVisual(page.flight).TransformPoint({0,0});
+    if (std::abs(page.surfaceOffset.X()-origin.X)>0.5 || std::abs(page.surfaceOffset.Y()-origin.Y)>0.5 ||
+        page.flightSurface.Width()!=page.report.ActualWidth() || page.flightSurface.Height()!=page.report.ActualHeight() ||
+        page.flightPanel.RadiusX()!=page.report.CornerRadius().TopLeft) return false;
+    page.DrawReport(0.3);
+    page.root.UpdateLayout();
+    if (page.flightSurface.Width()<=page.report.ActualWidth() || page.flightSurface.Width()>=page.stage.ActualWidth() ||
+        page.flightSurface.Height()<=page.report.ActualHeight() || !Painted(page.flyingBug)) return false;
+    page.DrawReport(Display::LandAt);
+    page.root.UpdateLayout();
+    const auto at=page.badge.TransformToVisual(page.flight).TransformPoint({0,0});
+    return page.reportShown && page.card.Opacity()==1 && page.flightSurface.Opacity()==0 &&
+        std::abs(page.bugTransform.TranslateX()+page.flyingBug.Width()/2-at.X-page.badge.ActualWidth()/2)<=0.5 &&
+        std::abs(page.bugTransform.TranslateY()+page.flyingBug.Height()/2-at.Y-page.badge.ActualHeight()/2)<=0.5;
+}
 static bool Centered(const x::FrameworkElement& item,const x::FrameworkElement& row) {
     const auto top=item.TransformToVisual(row).TransformPoint({0,0}).Y;
     return item.ActualHeight()>0 && std::abs(top+(item.ActualHeight()-row.ActualHeight())/2)<=1.0;
@@ -52,6 +104,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     frame.Fit(window);
     page.ApplyTheme();
     page.Navigate(1,true);
+    if (!PumpUntil([&]{ page.root.UpdateLayout(); return page.report.ActualWidth()>0 && page.stage.ActualWidth()>0; })) return false;
     RECT natural{};
     if (!GetWindowRect(window,&natural)) return false;
     const auto light=frame.light;
@@ -65,13 +118,24 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     for (int i=0;i<3;++i) {
         page.ReportPage(true,true);
         if (page.motion.ReportTransition()) {
+            if (!i && !CheckFlight(page)) return false;
+            if (i==1) {
+                // Reverse before swapping the pages, then re-enter from that frame.
+                page.DrawReport(0.3);
+                const auto x=page.surfaceOffset.X(), y=page.bugTransform.TranslateY();
+                MSG cancel{}; cancel.message=WM_KEYDOWN; cancel.wParam=VK_ESCAPE;
+                if (!page.Handle(cancel) || page.reporting || page.reportShown ||
+                    std::abs(page.surfaceOffset.X()-x)>0.5 || std::abs(page.bugTransform.TranslateY()-y)>0.5) return false;
+                page.ReportPage(true,true);
+                if (!page.reporting || std::abs(page.surfaceOffset.X()-x)>0.5) return false;
+            }
             page.DrawReport(0.7);
             if (!page.reportShown || page.viewport.Opacity()<=0 || page.viewport.Opacity()>=1) return false;
         }
         page.Tick(true);
         RECT current{};
         if (!GetWindowRect(window,&current) || !EqualRect(&current,&page.motion.after) ||
-            page.pageOffset.X()!=0 || page.viewport.Opacity()!=1 || !page.stage.IsHitTestVisible()) return false;
+            page.flight.Visibility()!=x::Visibility::Collapsed || page.viewport.Opacity()!=1 || !page.stage.IsHitTestVisible()) return false;
         const std::wstring text=page.previewText.Text().c_str();
         if (!page.reporting || page.send.IsEnabled() || page.open.IsEnabled() ||
             page.logs.Visibility()!=x::Visibility::Collapsed || page.back.Visibility()!=x::Visibility::Visible ||
@@ -82,7 +146,7 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
         if (!page.Handle(escape) || page.reporting) return false;
         if (page.motion.ReportTransition()) {
             page.DrawReport(0.78);
-            if (page.previewText.Text()!=text || page.viewport.Opacity()>=1) return false;
+            if (page.previewText.Text()!=text || page.viewport.Opacity()>=1 || page.flyingBug.Opacity()<=0) return false;
             if (!i) {
                 page.ReportPage(true,true);
                 page.Tick(true);
@@ -91,7 +155,8 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
             }
         }
         page.Tick(true);
-        if (!GetWindowRect(window,&current) || !EqualRect(&natural,&current) || page.pageOffset.X()!=0 ||
+        if (!GetWindowRect(window,&current) || !EqualRect(&natural,&current) ||
+            page.flight.Visibility()!=x::Visibility::Collapsed || page.report.Opacity()!=1 ||
             page.motion.phase!=Phase::Idle || !page.previewText.Text().empty() ||
             page.body.Visibility()!=x::Visibility::Visible || page.back.Visibility()!=x::Visibility::Collapsed ||
             page.dock.Visibility()!=x::Visibility::Visible || page.report.Visibility()!=x::Visibility::Visible) return false;
@@ -104,19 +169,11 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
         SetWindowPos(window,nullptr,0,0,Scale(window,width),Scale(window,420),SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
         frame.Fit(window);
         // XAML delivers the island's new size after the host's WM_SIZE.
-        const auto start=GetTickCount64();
-        for (;;) {
-            MSG event{};
-            while (PeekMessageW(&event,nullptr,0,0,PM_REMOVE)) {
-                TranslateMessage(&event);
-                DispatchMessageW(&event);
-            }
+        if (!PumpUntil([&]{
             page.root.UpdateLayout();
             const auto actual=page.reportActions.ActualWidth();
-            if (actual>0 && (actual<396)==(width==360)) break;
-            if (GetTickCount64()-start>1500) return false;
-            MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
-        }
+            return actual>0 && (actual<396)==(width==360);
+        })) return false;
         MSG resized{}; resized.hwnd=window; resized.message=EndResize;
         page.Handle(resized);
         if (page.fitReport || page.sendLabel.Text()!=l10n::Text(width==360 ? "notice.copyshort" : "feedback.copy") ||
