@@ -110,8 +110,10 @@ Result OpenStartupSettings(HWND) {
 }
 std::wstring StartupReport::Message() const { return L"Test reminder"; }
 }
-static int WINAPI TestMessageBox(HWND, LPCWSTR message, LPCWSTR, UINT) {
-    ++reminderCalls; lastDialog = message; return IDOK;
+static int WINAPI TestMessageBox(HWND, LPCWSTR message, LPCWSTR, UINT style) {
+    ++reminderCalls; lastDialog = message;
+    if (style==(MB_YESNOCANCEL | MB_DEFBUTTON2)) return IDNO; // Decline journal access.
+    return IDOK;
 }
 static BOOL WINAPI TestShellExecute(SHELLEXECUTEINFOW* info) {
     ++folderCalls; lastFolder = info->lpFile;
@@ -571,7 +573,7 @@ static int LanguageTests(App& app, PCWSTR folder) {
         REQUIRE(folderCalls == opened + 2 && reminderCalls == dialogs + 4 && lastDialog.find(project::Home) != std::wstring::npos);
         REQUIRE(lastDialog.find(l10n::Text("setup.project.failed")) != std::wstring::npos && app.editRevision == revision);
         app.Command(ReportButton, BN_CLICKED); // TestMessageBox never approves sharing.
-        REQUIRE(reminderCalls == dialogs + 5 && lastDialog.find(L"compatibility | diagnostics/1") != std::wstring::npos);
+        REQUIRE(reminderCalls == dialogs + 6 && lastDialog.find(L"compatibility | diagnostics/1") != std::wstring::npos);
         REQUIRE(lastDialog.find(l10n::Text("feedback.confirm")) != std::wstring::npos && folderCalls == opened + 2);
         SetFocus(cloudHelp);
         LOGFONTW fieldFont{}; REQUIRE(GetObjectW(reinterpret_cast<HFONT>(SendMessageW(app.Get(Directory), WM_GETFONT, 0, 0)), sizeof(fieldFont), &fieldFont));

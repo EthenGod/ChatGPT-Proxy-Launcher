@@ -36,11 +36,25 @@ template<size_t N> inline size_t Label(const std::wstring& input,const char* con
     for (size_t i=0;i<N;++i) if (input==automation::FromUtf8(labels[i])) return i;
     throw automation::Invalid("feedback-label");
 }
+// The writer uses the numeric build, never an arbitrary release suffix.
+inline bool ValidBuild(std::wstring_view value) {
+    for (unsigned i=0;i<3;++i) {
+        const auto dot=value.find(L'.');
+        const auto field=value.substr(0,dot);
+        uint32_t number=0;
+        if (!notice::UnsignedField(field,number) || number>65535 || (field.size()>1 && field.front()==L'0')) return false;
+        if (dot==value.npos) return i==2;
+        value.remove_prefix(dot+1);
+    }
+    return false;
+}
 inline std::wstring Summary(std::string_view line) {
     using namespace notice::journal;
     const auto json=automation::ParseJson(line,MaxRecord);
-    json.Fields({L"v",L"utc",L"stage",L"error",L"event",L"eventError",L"resultError",L"total",L"omitted",L"items"});
-    json.At(L"v").Integer(2,2);
+    json.Fields({L"v",L"build",L"utc",L"stage",L"error",L"event",L"eventError",L"resultError",L"total",L"omitted",L"items"});
+    const bool versioned=json.At(L"v").Integer(2,3)==3;
+    if (json.Has(L"build")!=versioned || (versioned && !ValidBuild(json.At(L"build").String(17))))
+        throw automation::Invalid("feedback-build");
     const auto& utc=json.At(L"utc").String(24);
     constexpr std::wstring_view pattern=L"0000-00-00T00:00:00.000Z";
     if (utc.size()!=pattern.size()) throw automation::Invalid("feedback-time");
@@ -48,6 +62,14 @@ inline std::wstring Summary(std::string_view line) {
         if (pattern[i]==L'0' ? (utc[i]<L'0'||utc[i]>L'9') : utc[i]!=pattern[i])
             throw automation::Invalid("feedback-time");
     }
+    const auto digits=[&](size_t at,size_t count=2) {
+        WORD value=0;
+        while (count--) value=static_cast<WORD>(value*10+utc[at++]-L'0');
+        return value;
+    };
+    const SYSTEMTIME time{digits(0,4),digits(5),0,digits(8),digits(11),digits(14),digits(17),digits(20,3)};
+    FILETIME checked{};
+    if (!SystemTimeToFileTime(&time,&checked)) throw automation::Invalid("feedback-time");
     const auto& stage=json.At(L"stage").String(16);
     const auto event=Label(json.At(L"event").String(32),Events);
     if (Delivery{static_cast<Event>(event)}.Diagnostic()) {
@@ -57,7 +79,9 @@ inline std::wstring Summary(std::string_view line) {
     const auto& items=json.At(L"items");
     if (items.type!=automation::Json::Type::Array || omitted>total || items.array.size()!=total-omitted ||
         items.array.size()>notice::Limit/notice::MinRowSize) throw automation::Invalid("feedback-count");
-    auto text=utc.substr(0,16)+L"Z "+stage+Number(L" error=",Field(json,L"error"))+L" "+
+    auto text=utc.substr(0,16)+L"Z ";
+    if (versioned) text+=L"v"+json.At(L"build").String()+L" ";
+    text+=stage+Number(L" error=",Field(json,L"error"))+L" "+
         automation::FromUtf8(Events[event])+Number(L" eventError=",Field(json,L"eventError"))+
         Number(L" resultError=",Field(json,L"resultError"))+Number(L" total=",total);
     unsigned shown=0;
@@ -84,6 +108,28 @@ struct History {
     std::wstring text;
     const wchar_t* status=L"empty";
 };
+inline constexpr unsigned ScanLimit=8;
+// Most records fit in the final 4 KiB. If a record straddles that boundary,
+// keep the prefix only when the entire scan window is not already in memory.
+inline bool Snapshot(const notice::journal::Slot& slot,std::string& data) {
+    constexpr DWORD header=static_cast<DWORD>(notice::journal::HeaderSize);
+    if (slot.size<=header) return true;
+    const DWORD size=slot.size-header;
+    const DWORD tail=(std::min)(size,4096UL);
+    const auto read=[&](DWORD offset,DWORD count) {
+        DWORD got=0;
+        return slot.Seek(offset) && ReadFile(slot.file.value,data.data(),count,&got,nullptr) && got==count;
+    };
+    data.resize(tail);
+    if (!read(slot.size-tail,tail)) return false;
+    if (tail==size) return true;
+    if (std::count(data.begin(),data.end(),'\n')>ScanLimit) {
+        data.erase(0,data.find('\n')+1);
+        return true;
+    }
+    data.insert(0,size-tail,'\0');
+    return read(header,size-tail);
+}
 inline History RecentAt(const std::wstring& local) {
     using namespace notice::journal;
     const History failed{{},L"unavailable"};
@@ -110,15 +156,19 @@ inline History RecentAt(const std::wstring& local) {
     History result;
     unsigned accepted=0, examined=0;
     const int newer=slots[0].generation>=slots[1].generation ? 0 : 1;
+    std::string snapshots[2];
     for (int i : {newer,1-newer}) {
-        const auto& slot=slots[i];
-        if (slot.size<=HeaderSize || accepted>=3 || examined>=8) continue;
-        std::string data(slot.size-HeaderSize,'\0');
-        DWORD read=0;
-        if (!ReadFile(slot.file.value,data.data(),static_cast<DWORD>(data.size()),&read,nullptr) ||
-            read!=data.size()) { skipped=true; continue; }
-        std::string_view tail(data);
-        while (!tail.empty() && accepted<3 && examined++<8) {
+        auto& data=snapshots[i];
+        if (!Snapshot(slots[i],data)) { data.clear(); skipped=true; }
+        if (std::count(data.begin(),data.end(),'\n')>=ScanLimit) break;
+    }
+    // Release both read handles before JSON parsing to avoid delaying a writer.
+    for (auto& slot : slots) slot.file.Reset();
+    folder.Reset();
+    for (int i : {newer,1-newer}) {
+        std::string_view tail(snapshots[i]);
+        while (!tail.empty() && accepted<3 && examined<ScanLimit) {
+            ++examined;
             const bool complete=tail.back()=='\n';
             if (complete) tail.remove_suffix(1);
             const auto start=tail.rfind('\n')+1;
@@ -137,7 +187,9 @@ inline History RecentAt(const std::wstring& local) {
     return result;
 }
 inline History Recent() noexcept try {
-    if (!notice::journal::Enabled()) return {{},L"off"};
+    const auto enabled=notice::journal::ReadEnabled();
+    if (!enabled) return {{},L"unknown"};
+    if (!*enabled) return {{},L"off"};
     PWSTR raw=nullptr;
     const auto hr=SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&raw);
     native::TaskPtr<wchar_t> local(raw);

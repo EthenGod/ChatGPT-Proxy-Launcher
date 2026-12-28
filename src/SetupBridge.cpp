@@ -1069,17 +1069,23 @@ extern "C" uint32_t setup_bridge_action(uint32_t action, const uint8_t* requestB
         } else if (action == SETUP_FEEDBACK) {
             request.Fields({L"operation"});
             const auto& mode = request.At(L"operation").String(16);
-            static std::atomic_bool testRecording{false};
+            static std::atomic_bool testRecording{notice::journal::DefaultEnabled};
             if (mode == L"enable" || mode == L"disable") {
                 if (isolated) testRecording = mode == L"enable";
                 else if (!notice::journal::Configure(mode == L"enable")) return ERROR_WRITE_FAULT;
             } else if (mode != L"status" && mode != L"history") throw automation::Invalid("feedback-operation");
-            const bool recording = isolated ? testRecording.load() : notice::journal::Enabled();
             diagnostics::History recent;
-            if (mode == L"history" && recording)
-                recent = isolated ? diagnostics::RecentAt(paths.defaultDirectory) : diagnostics::Recent();
-            response[L"recording"] = Json(recording);
-            response[L"status"] = Json(recording ? recent.status : L"off");
+            if (mode == L"history" && !isolated) {
+                recent = diagnostics::Recent();
+            } else {
+                const auto enabled = isolated ? std::optional<bool>{testRecording.load()} : notice::journal::ReadEnabled();
+                if (!enabled) recent.status = L"unknown";
+                else if (!*enabled) recent.status = L"off";
+                else if (mode == L"history") recent = diagnostics::RecentAt(paths.defaultDirectory);
+            }
+            const std::wstring_view status(recent.status);
+            response[L"recording"] = Json(status != L"off" && status != L"unknown");
+            response[L"status"] = Json(recent.status);
             response[L"history"] = Json(std::move(recent.text));
         } else if (action == SETUP_VERIFICATION) {
             response=VerificationPreferences(request,isolated);

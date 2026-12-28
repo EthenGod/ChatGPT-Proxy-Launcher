@@ -74,7 +74,7 @@ export interface LocalUpdateResult {
 export type FeedbackOperation = 'status' | 'history' | 'enable' | 'disable'
 export interface FeedbackState {
   recording: boolean
-  status: 'off' | 'empty' | 'unavailable' | 'partial' | 'ok'
+  status: 'off' | 'unknown' | 'empty' | 'unavailable' | 'partial' | 'ok'
   history: string
 }
 interface SetupActions {

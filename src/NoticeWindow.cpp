@@ -799,16 +799,18 @@ struct Display {
         if (sample) Status(l10n::Text("feedback.sample"));
         else if (include) {
             const auto history=diagnostics::Recent();
-            recording=std::wstring_view(history.status)!=L"off";
+            const std::wstring_view status(history.status);
+            recording=status!=L"off" && status!=L"unknown";
             if (!history.text.empty()) {
                 text+=L"\n\n"; text+=l10n::Text("feedback.logs"); text+=L"\n"; text+=history.text;
                 included=true;
             }
-            if (std::wstring_view(history.status)!=L"ok")
+            if (status!=L"ok")
                 Status(l10n::Text("feedback."+automation::Utf8(history.status)));
         } else {
-            recording=journal::Enabled();
-            if (!recording) Status(l10n::Text("feedback.off"));
+            const auto setting=journal::ReadEnabled();
+            recording=setting.value_or(false);
+            if (!recording) Status(l10n::Text(setting ? "feedback.off" : "feedback.unknown"));
         }
         Show(logs,recording);
         logs.Content(winrt::box_value(l10n::Text(included ? "feedback.remove" : "feedback.include")));
@@ -840,6 +842,11 @@ struct Display {
     }
     void OpenIssue(bool withCopy,bool sample) noexcept try {
         if (!reporting || sample || motion.Exiting()) return;
+        if (withCopy && included && !journal::Enabled()) {
+            Preview(false,sample);
+            Status(l10n::Text("feedback.changed"));
+            return;
+        }
         if (withCopy && !Copy(hwnd,previewText.Text().c_str())) {
             Status(l10n::Text("feedback.copyfailed"));
         } else if (!project::Open(hwnd,project::Page::Report)) {

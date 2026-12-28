@@ -17,7 +17,8 @@ static BOOL TestProjectLink(SHELLEXECUTEINFOW* info) {
 #define ShellExecuteExW TestProjectLink
 #include "../src/ProjectLinks.h"
 #undef ShellExecuteExW
-static DWORD testLogEnabled=0;
+static DWORD testLogEnabled=0, logPreferenceSize=sizeof(DWORD);
+static LSTATUS logPreferenceStatus=ERROR_SUCCESS;
 static unsigned writes=0, redirects=0;
 static std::wstring fixtureDirectory;
 static HRESULT TestFolder(REFKNOWNFOLDERID id,DWORD,HANDLE,PWSTR* path) {
@@ -33,6 +34,7 @@ static std::map<std::wstring,std::wstring> registration;
 static bool denyRegistry = false;
 static LSTATUS TestSetValue(HKEY hive, PCWSTR path, PCWSTR name, DWORD type, LPCVOID data, DWORD bytes) {
     if (type==REG_DWORD && hive==HKEY_CURRENT_USER && name && !wcscmp(name,L"NoticeFailureLog") && bytes==sizeof(DWORD)) {
+        logPreferenceStatus=ERROR_SUCCESS;
         memcpy(&testLogEnabled,data,bytes);
         return ERROR_SUCCESS;
     }
@@ -45,7 +47,9 @@ static LSTATUS TestSetValue(HKEY hive, PCWSTR path, PCWSTR name, DWORD type, LPC
 }
 static LSTATUS TestGetValue(HKEY,PCWSTR key,PCWSTR name,DWORD type,LPDWORD,LPVOID data,LPDWORD bytes) {
     if (type==RRF_RT_REG_DWORD && name && !wcscmp(name,L"NoticeFailureLog") && *bytes==sizeof(DWORD)) {
+        if (logPreferenceStatus!=ERROR_SUCCESS) return logPreferenceStatus;
         memcpy(data,&testLogEnabled,*bytes);
+        *bytes=logPreferenceSize;
         return ERROR_SUCCESS;
     }
     if (denyRegistry || type!=RRF_RT_REG_SZ) return ERROR_ACCESS_DENIED;
@@ -58,6 +62,7 @@ static LSTATUS TestGetValue(HKEY,PCWSTR key,PCWSTR name,DWORD type,LPDWORD,LPVOI
     return ERROR_SUCCESS;
 }
 static bool shortWrite=false, failTail=false;
+static thread_local DWORD journalReadBytes=0;
 static unsigned systemCalls=0;
 static bool simulateSystem=false;
 static DWORD TestSystemMessage(DWORD flags,LPCVOID source,DWORD code,DWORD language,
@@ -71,6 +76,7 @@ static BOOL TestJournalWrite(HANDLE file,LPCVOID bytes,DWORD count,LPDWORD writt
     return WriteFile(file,bytes,shortWrite ? count/2 : count,written,io);
 }
 static BOOL TestJournalRead(HANDLE file,LPVOID bytes,DWORD count,LPDWORD read,LPOVERLAPPED io) {
+    journalReadBytes+=count;
     if (failTail && count==1) { SetLastError(ERROR_READ_FAULT); return FALSE; }
     return ReadFile(file,bytes,count,read,io);
 }
@@ -482,13 +488,27 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto* hidden : {L"private",L"unknown",L"secret",L"Tool",L"v1|"})
         REQUIRE(diagnostic.find(hidden)==diagnostic.npos);
     REQUIRE(run(L"--log-on",event)==20 && !testLogEnabled);
-    REQUIRE(run(L"--log-on")==0 && testLogEnabled);
+    logPreferenceStatus=ERROR_ACCESS_DENIED;
+    REQUIRE(!journal::ReadEnabled() && run(L"--record",event)==50 && !redirects);
+    REQUIRE(std::wstring_view(diagnostics::Recent().status)==L"unknown" && !redirects);
+    logPreferenceStatus=ERROR_SUCCESS;
+    testLogEnabled=2;
+    REQUIRE(!journal::ReadEnabled() && run(L"--record",event)==50 && !redirects);
+    logPreferenceSize=1;
+    testLogEnabled=1;
+    REQUIRE(!journal::Enabled() && run(L"--record",event)==50 && !redirects);
+    logPreferenceSize=sizeof(DWORD);
+    testLogEnabled=0;
+    logPreferenceStatus=ERROR_FILE_NOT_FOUND;
+    REQUIRE(journal::Enabled() && !testLogEnabled);
     REQUIRE(run(L"--record",L"invalid")==20 && !redirects);
     REQUIRE(run(L"--preview-chain")==1 && !redirects);
     REQUIRE(GetFileAttributesW(log.c_str())==INVALID_FILE_ATTRIBUTES);
     REQUIRE(run(L"--notify",event)==1 && redirects==2);
     REQUIRE(run(L"--notify",L"invalid")==20 && redirects==3);
     REQUIRE(run(L"--record",event)==0 && redirects==4);
+    REQUIRE(logPreferenceStatus==ERROR_FILE_NOT_FOUND && !testLogEnabled);
+    REQUIRE(run(L"--log-on")==0 && testLogEnabled);
     auto data=automation::ReadBytes(first,journal::Budget);
     REQUIRE(std::count(data.begin(),data.end(),'\n')==5);
     for (const char* eventName : {"registration-failed","details-failed","invalid-payload","\"stage\":\"notice\""})
@@ -496,7 +516,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const char* hidden : {"private","Tool","secret","unknown","v1|"})
         REQUIRE(data.find(hidden)==data.npos);
     auto logged=automation::ParseJson(data.substr(data.rfind('\n',data.size()-2)+1));
-    REQUIRE(logged.At(L"v").Integer(0,2)==2 && logged.At(L"event").String()==L"record");
+    REQUIRE(logged.At(L"v").Integer(0,3)==3 && logged.At(L"build").String()==L"" APP_VERSION_TEXT && logged.At(L"event").String()==L"record");
     REQUIRE(logged.At(L"omitted").Integer(0,3)==1 && logged.At(L"items").array[0].At(L"code").String()==L"*");
     REQUIRE(logged.At(L"total").Integer(0,10)==3 && logged.At(L"items").array.size()==2);
     REQUIRE(logged.At(L"items").array[1].At(L"reason").String()==L"runtime");
@@ -504,14 +524,32 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(recent.status==std::wstring_view(L"ok") && recent.text.find(L"invalid-payload")!=recent.text.npos);
     REQUIRE(recent.text.find(L"registration-failed")==recent.text.npos && redirects==5);
     REQUIRE(recent.text.find(L"private")==recent.text.npos && recent.text.find(L"runtime-missing")!=recent.text.npos);
-    for (const auto* field : {L"stage",L"event",L"utc",L"extra",L"code",L"reason",L"attempts",L"v",L"total"}) {
+    REQUIRE(recent.text.find(L"v" APP_VERSION_TEXT)!=recent.text.npos);
+    const auto invalidLine=[](const Json& entry) {
+        try { diagnostics::Summary(automation::WriteJson(entry)); }
+        catch (const automation::Invalid&) { return true; }
+        return false;
+    };
+    Json legacy=logged;
+    legacy[L"v"]=Json::Number(2);
+    REQUIRE(invalidLine(legacy));
+    legacy.object.erase(L"build");
+    REQUIRE(diagnostics::Summary(automation::WriteJson(legacy)).find(L"runtime-missing")!=std::wstring::npos);
+    legacy[L"v"]=Json::Number(3);
+    REQUIRE(invalidLine(legacy));
+    for (const auto* version : {L"00.1.0",L"1.2.",L"1.2.3.4",L"0.65536.1",L"1.2.3-private"}) {
+        legacy[L"build"]=Json(version);
+        REQUIRE(invalidLine(legacy));
+    }
+    legacy=logged;
+    legacy[L"utc"]=Json(L"2026-02-30T00:00:00.000Z");
+    REQUIRE(invalidLine(legacy));
+    for (const auto* field : {L"stage",L"event",L"utc",L"build",L"extra",L"code",L"reason",L"attempts",L"v",L"total"}) {
         Json bad=logged;
         if (std::wstring_view(field)==L"reason" || std::wstring_view(field)==L"code" || std::wstring_view(field)==L"attempts")
             bad[L"items"].array[1][field]=Json(L"secret");
         else bad[field]=Json(L"secret");
-        bool rejected=false;
-        try { diagnostics::Summary(automation::WriteJson(bad)); } catch (const automation::Invalid&) { rejected=true; }
-        REQUIRE(rejected);
+        REQUIRE(invalidLine(bad));
     }
     REQUIRE(run(L"--log-off")==0 && !testLogEnabled && run(L"--record",event)==50);
     REQUIRE(diagnostics::Recent().text.empty() && redirects==5);
@@ -543,11 +581,15 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(end!=data.npos && automation::ParseJson(data.substr(pos,end-pos)).type==Json::Type::Object);
         pos=end+1;
     }
+    Report journalSummary;
+    REQUIRE(DecodeSummary(event,journalSummary));
+    testLogEnabled=1;
     {
         memory_fault::Scope fail(0);
         REQUIRE(!journal::Append(fixtureDirectory,checked));
-        REQUIRE(!journal::RecordPayload(event));
+        REQUIRE(!journal::Record(journalSummary,{},event));
     }
+    testLogEnabled=0;
     {
         automation::Handle torn(CreateFileW(first.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr));
         DWORD count=0;
@@ -562,6 +604,8 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(!journal::Append(fixtureDirectory,checked));
     REQUIRE(DeleteFileW((log+L"\\alias").c_str()));
     for (unsigned i=0;i<400;++i) REQUIRE(journal::Append(fixtureDirectory,report));
+    const auto rotated=diagnostics::RecentAt(fixtureDirectory);
+    REQUIRE(std::wstring_view(rotated.status)==L"ok" && std::count(rotated.text.begin(),rotated.text.end(),L'Z')==3);
     for (const auto& path : {first,second}) {
         const auto bytes=automation::ReadBytes(path,journal::Budget);
         REQUIRE(!bytes.empty() && bytes.size()<=journal::Budget && bytes.back()=='\n');
@@ -604,6 +648,27 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(std::count(journalData.begin(),journalData.end(),'\n')==9);
         for (const char* marker : {"toast-accepted","disabled","send-failed","details-failed","summary-failed","activation-failed"})
             REQUIRE(journalData.find(marker)!=journalData.npos);
+        Report start;
+        REQUIRE(Decode(L"v1|1|5|0",start));
+        for (unsigned i=0;i<400;++i) REQUIRE(journal::Append(fixtureDirectory,start));
+        const auto path=fixtureDirectory+L"\\ChatGPTLauncher.Notice\\failures-0.jsonl";
+        const auto length=automation::ReadBytes(path,journal::Budget).size();
+        journalReadBytes=0;
+        const auto tail=diagnostics::Recent();
+        REQUIRE(std::wstring_view(tail.status)==L"ok" && std::count(tail.text.begin(),tail.text.end(),L'Z')==3);
+        REQUIRE(length>65536 && journalReadBytes==journal::HeaderSize+4096);
+        printf("PASS notice history: read %lu of %zu bytes for three recent records\n",journalReadBytes,length);
+        // A complete record can also cross the initial read boundary.
+        {
+            automation::Handle file(CreateFileW(path.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr));
+            start.error=12345;
+            auto line=journal::Line(start);
+            line.insert(line.size()-2,4096,' ');
+            DWORD n=0;
+            REQUIRE(file && WriteFile(file.value,line.data(),static_cast<DWORD>(line.size()),&n,nullptr) && n==line.size());
+        }
+        const auto wide=diagnostics::Recent();
+        REQUIRE(std::wstring_view(wide.status)==L"ok" && wide.text.find(L"start error=12345")!=wide.text.npos);
         REQUIRE(run(L"--log-off")==0);
     }
     expectedArgument = payload;

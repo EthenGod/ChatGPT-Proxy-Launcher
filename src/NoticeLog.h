@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "AppVersion.h"
 #include "AutomationIO.h"
+#include <optional>
 #include "NativeMemory.h"
 #include "NoticeView.h"
 #include <shlobj.h>
@@ -31,11 +33,17 @@ struct Delivery {
     bool Diagnostic() const noexcept { return event>=Event::ActivationFailed; }
 };
 
-inline bool Enabled() noexcept {
+inline constexpr bool DefaultEnabled=true;
+// A missing value is the default. A broken preference must never undo an opt-out.
+inline std::optional<bool> ReadEnabled() noexcept {
     DWORD value=0, bytes=sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,RRF_RT_REG_DWORD,
-        nullptr,&value,&bytes)==ERROR_SUCCESS && value==1;
+    const auto status=RegGetValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes);
+    if (status==ERROR_FILE_NOT_FOUND) return DefaultEnabled;
+    if (status!=ERROR_SUCCESS || bytes!=sizeof(value) || value>1) return std::nullopt;
+    return value==1;
 }
+inline bool Enabled() noexcept { return ReadEnabled().value_or(false); }
 inline bool Configure(bool enabled) noexcept {
     const DWORD value=enabled ? 1 : 0;
     return RegSetKeyValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS;
@@ -48,9 +56,9 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
         report.items.size()>report.total) return {};
     SYSTEMTIME time{};
     GetSystemTime(&time);
-    char buf[320];
+    char buf[384];
     const auto length=sprintf_s(buf,
-        "{\"v\":2,\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"stage\":\"%s\",\"error\":%u,"
+        "{\"v\":3,\"build\":\"" APP_VERSION_TEXT "\",\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"stage\":\"%s\",\"error\":%u,"
         "\"event\":\"%s\",\"eventError\":%lu,\"resultError\":%u,\"total\":%u,\"omitted\":%u,\"items\":[",
         time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,
         delivery.Diagnostic() ? "notice" : Stages[stage],report.error,Events[event],delivery.error,
@@ -175,20 +183,19 @@ inline bool Append(const std::wstring& local,const Report& report,Delivery deliv
     return other.Write(header,0) && other.Write(line,static_cast<DWORD>(HeaderSize));
 } catch (...) { return false; }
 
-inline bool Record(const Report& report,Delivery delivery={}) noexcept try {
+// Keep all application writes behind the same preference check. After successful
+// toast delivery only a chain summary still needs its items materialized.
+inline bool Record(const Report& report,Delivery delivery={},std::wstring_view payload={}) noexcept try {
+    if (!Enabled()) return false;
+    Report full;
+    const bool expand=report.total && report.items.empty();
+    if (expand && !Decode(payload,full)) return false;
     PWSTR raw=nullptr;
     const auto hr=SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&raw);
     native::TaskPtr<wchar_t> local(raw);
-    return SUCCEEDED(hr) && local && Append(local.get(),report,delivery);
-} catch (...) { return false; }
-
-// The toast has already been sent. Optional logging must not turn a successful
-// notification into an error, even if materializing the items runs out of memory.
-inline bool RecordPayload(std::wstring_view payload,Delivery delivery={}) noexcept try {
-    Report report;
-    return Decode(payload,report) && Record(report,delivery);
+    return SUCCEEDED(hr) && local && Append(local.get(),expand ? full : report,delivery);
 } catch (...) { return false; }
 inline void Diagnostic(Event event,DWORD error) noexcept {
-    if (Enabled()) Record(Report{},{event,error});
+    Record(Report{},{event,error});
 }
 } // namespace notice::journal

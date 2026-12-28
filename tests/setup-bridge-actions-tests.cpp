@@ -1219,7 +1219,10 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(call(SETUP_OPEN_LOCATION, location) == 0 && !commit);
         REQUIRE(call(SETUP_OPEN_LOCATION, automation::ParseJson(R"({"location":"report","body":"secret"})")) != 0);
         REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"status"})")) == 0);
-        REQUIRE(!reply.At(L"recording").Bool() && reply.At(L"history").String().empty());
+        REQUIRE(reply.At(L"recording").Bool() && reply.At(L"history").String().empty());
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"disable"})")) == 0);
+        REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"history"})")) == 0);
+        REQUIRE(!reply.At(L"recording").Bool() && reply.At(L"status").String()==L"off" && reply.At(L"history").String().empty());
         REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"enable"})")) == 0 && reply.At(L"recording").Bool());
         REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"history"})")) == 0 && reply.At(L"history").String().empty());
         REQUIRE(call(SETUP_FEEDBACK, automation::ParseJson(R"({"operation":"history","path":"test"})")) != 0);

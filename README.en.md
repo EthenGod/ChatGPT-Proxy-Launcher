@@ -78,7 +78,9 @@ Saving in the updated setup tool places `ChatGPTLauncherNotice.exe` beside the l
 
 **To report a bug**, select the bug icon next to the heart in setup or in the error details window. Review the preview, choose **Copy and open GitHub**, then paste it into **Diagnostics**. Issues are public. Leave out full logs and personal information.
 
-For recurring failures, turn on **Log future launch failures locally** in the setup feedback dialog. Reproduce the problem, reopen the dialog and optionally include up to three recent records. You can also open PowerShell in the helper folder and run `.\ChatGPTLauncherNotice.exe --log-on`. Run `.\ChatGPTLauncherNotice.exe --log-off` to stop. Logging is off by default. The helper saves failure summaries and notification outcomes in `%LOCALAPPDATA%\ChatGPTLauncher.Notice` (up to 256 KiB). It excludes app names, paths, arguments and proxy details. Turning logging off keeps existing files.
+The notification helper logs launch failure summaries and notification outcomes locally by default. If you turned logging off, it stays off. You can include up to three recent entries in a report. This is off for each new report. Nothing uploads automatically.
+
+Toggle **Log future launch failures locally** in the feedback dialog. Or open PowerShell in the helper folder and run `.\ChatGPTLauncherNotice.exe --log-off` to stop or `.\ChatGPTLauncherNotice.exe --log-on` to resume. The helper keeps up to 256 KiB in `%LOCALAPPDATA%\ChatGPTLauncher.Notice`. Logs exclude app names, paths, arguments and proxy details. Turning logging off keeps existing files.
 
 Check Notification Center for missing banners. Use the original setup to [verify both files](docs/launcher-review.md#如何核对文件). The [error reference](docs/notice-errors.md) lists causes and fixes in Chinese.
 

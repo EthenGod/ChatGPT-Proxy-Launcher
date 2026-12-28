@@ -26,6 +26,8 @@
     "feedback.include": "直近の失敗記録を最大 3 件含める",
     "feedback.remove": "添付する記録を外す",
     "feedback.logs": "最近の記録",
+    "feedback.unknown": "設定を読み取れないため記録を一時停止しました。今回の問題は報告できます。",
+    "feedback.changed": "記録設定が変わったため、ログを除外しました。内容を確認してからコピーしてください。",
     "feedback.off": "記録はオフです。今回の診断情報のみ表示します。",
     "feedback.empty": "失敗の記録はありません。",
     "feedback.unavailable": "記録を読み込めません。今回の問題は報告できます。",

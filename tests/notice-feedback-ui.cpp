@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Run the real XAML tree in a hidden island. No launch, user log or clipboard.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+static LSTATUS settingStatus=ERROR_FILE_NOT_FOUND;
+static unsigned clipboardCalls=0, opens=0, historyReads=0;
+static LSTATUS WINAPI TestRead(HKEY,LPCWSTR,LPCWSTR name,DWORD,LPDWORD,PVOID data,LPDWORD size) {
+    if (!name || wcscmp(name,L"NoticeFailureLog") || !size || *size!=sizeof(DWORD)) return ERROR_ACCESS_DENIED;
+    if (settingStatus==ERROR_SUCCESS) *static_cast<DWORD*>(data)=0;
+    return settingStatus;
+}
+static BOOL WINAPI TestClipboard(HWND) { ++clipboardCalls; return FALSE; }
+static BOOL WINAPI TestShell(SHELLEXECUTEINFOW*) { ++opens; return FALSE; }
+static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID,DWORD,HANDLE,PWSTR*) { ++historyReads; return E_FAIL; }
+#define RegGetValueW TestRead
+#define OpenClipboard TestClipboard
+#define ShellExecuteExW TestShell
+#define SHGetKnownFolderPath TestFolder
 #include "../src/NoticeWindow.cpp"
+#undef SHGetKnownFolderPath
+#undef ShellExecuteExW
+#undef OpenClipboard
+#undef RegGetValueW
 
 namespace notice {
 static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSource& host) {
@@ -26,6 +49,22 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
             page.body.Visibility()!=x::Visibility::Visible || page.back.Visibility()!=x::Visibility::Collapsed ||
             page.dock.Visibility()!=x::Visibility::Visible || page.report.Visibility()!=x::Visibility::Visible) return false;
     }
+    settingStatus=ERROR_FILE_NOT_FOUND;
+    page.ReportPage(true,false);
+    if (!page.reporting || page.included || page.logs.Visibility()!=x::Visibility::Visible || historyReads) return false;
+    // A second window turns logging off between rendering and copying.
+    page.included=true;
+    page.previewText.Text(L"fixture-history");
+    settingStatus=ERROR_SUCCESS;
+    page.OpenIssue(true,false);
+    if (page.included || page.logs.Visibility()!=x::Visibility::Collapsed ||
+        page.previewText.Text()==L"fixture-history" || page.statusText.Text()!=l10n::Text("feedback.changed") ||
+        clipboardCalls || opens || historyReads) return false;
+    settingStatus=ERROR_ACCESS_DENIED;
+    page.Preview(true,false);
+    if (page.logs.Visibility()!=x::Visibility::Collapsed || page.statusText.Text()!=l10n::Text("feedback.unknown") ||
+        historyReads) return false;
+    page.ReportPage(false);
     host.Content(nullptr);
     return true;
 }

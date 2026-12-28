@@ -27,7 +27,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
   service: SetupService; t: ReturnType<typeof translator>
 }) {
   const [summary, setSummary] = useState('')
-  const [recording, setRecording] = useState(false)
+  const [recording, setRecording] = useState<boolean>()
   const [history, setHistory] = useState('')
   const [message, setMessage] = useState<MessageKey>()
   const [pending, setPending] = useState(false)
@@ -37,7 +37,7 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     if (!open) { setHistory(''); setSummary(''); return }
     // Freeze the preview until dismissal. Background validation must not change what gets copied.
     setSummary(currentSummary(current))
-    setHistory(''); setMessage(undefined); setRecording(false)
+    setHistory(''); setMessage(undefined); setRecording(undefined)
     void read('status')
     return () => { sequence.current++ }
   }, [open, service])
@@ -48,12 +48,18 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     try {
       const data: FeedbackState = await service.feedback(operation)
       if (token !== sequence.current) return
+      if (data.status === 'unknown') { setRecording(undefined); setMessage('feedback.unknown'); return }
       setRecording(data.recording)
+      if ((operation === 'enable' && !data.recording) || (operation === 'disable' && data.recording)) {
+        setMessage('feedback.savefailed')
+      }
       if (operation !== 'history') return
       if (data.recording && (data.status === 'ok' || data.status === 'partial')) setHistory(data.history)
       if (data.status !== 'ok') setMessage(`feedback.${data.status}`)
     } catch {
-      if (token === sequence.current) setMessage(operation === 'enable' || operation === 'disable' ? 'feedback.savefailed' : 'feedback.unavailable')
+      if (token !== sequence.current) return
+      if (operation === 'status') setMessage('feedback.unknown')
+      else setMessage(operation === 'history' ? 'feedback.unavailable' : 'feedback.savefailed')
     } finally {
       if (token === sequence.current) setPending(false)
     }
@@ -66,6 +72,18 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
     setPending(true); setMessage(undefined)
     try {
       if (copy) {
+        // Another window or --log-off may have revoked recording since preview.
+        // Only recheck the preference. Never replace the approved text with newer entries.
+        if (history) {
+          const current = await service.feedback('status').catch(() => undefined)
+          if (token !== sequence.current) return
+          if (!current?.recording || current.status === 'unknown' || current.status === 'off') {
+            const off = current?.status === 'off'
+            setHistory(''); setRecording(off ? false : undefined)
+            setMessage(off ? 'feedback.changed' : 'feedback.unknown')
+            return
+          }
+        }
         try { await navigator.clipboard.writeText(preview) }
         catch { if (token === sequence.current) setMessage('feedback.copyfailed'); return }
       }
@@ -88,7 +106,10 @@ export function FeedbackDialog({ open, onClose, focusReturn, service, t, ...curr
       <Button className="button primary-button" disabled={pending || !summary} onClick={() => void send(true)}>{t('feedback.copy')}</Button>
     </>}>
     <div className="feedback-options">
-      <Toggle label={t('feedback.record')} checked={recording} disabled={pending} onChange={value => void read(value ? 'enable' : 'disable')} />
+      {recording === undefined
+        ? <div className="setting-row"><span>{t('feedback.record')}</span><Button className="control-button" disabled={pending}
+          onClick={() => void read('status')}>{t('ui.retry')}</Button></div>
+        : <Toggle label={t('feedback.record')} checked={recording} disabled={pending} onChange={value => void read(value ? 'enable' : 'disable')} />}
       {recording && <Toggle label={t('feedback.include')} checked={!!history} disabled={pending} onChange={value => {
         if (value) void read('history')
         else { setHistory(''); setMessage(undefined) }

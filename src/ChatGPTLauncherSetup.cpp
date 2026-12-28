@@ -1121,12 +1121,19 @@ void ReportProblem(HWND window, DWORD error) try {
     const auto title = l10n::Text("feedback.title");
     auto preview = diagnostics::Header(L"compatibility");
     if (error) preview += diagnostics::Number(L"\nsetup error=", error);
-    if (notice::journal::Enabled()) {
+    bool included = false;
+    const auto setting = notice::journal::ReadEnabled();
+    if (!setting) preview += std::wstring(L"\n") + l10n::Text("feedback.unknown");
+    if (setting.value_or(false)) {
         const int choice = MessageBoxW(window, l10n::Text("feedback.ask"), title, MB_YESNOCANCEL | MB_DEFBUTTON2);
         if (choice == IDYES) {
             const auto recent = diagnostics::Recent();
             preview += L"\n\n";
-            if (!recent.text.empty()) preview += recent.text;
+            if (!recent.text.empty()) {
+                preview += l10n::Text("feedback.logs");
+                preview += L"\n" + recent.text;
+                included = true;
+            }
             if (std::wstring_view(recent.status) != L"ok") {
                 preview += L"\n";
                 preview += l10n::Text("feedback." + automation::Utf8(recent.status));
@@ -1136,6 +1143,10 @@ void ReportProblem(HWND window, DWORD error) try {
     const auto message = std::wstring(l10n::Text("feedback.intro")) + L"\n\n" + preview + L"\n\n" + l10n::Text("feedback.confirm");
     const int choice = MessageBoxW(window, message.c_str(), title, MB_YESNOCANCEL | MB_DEFBUTTON3);
     if (choice == IDYES) {
+        if (included && !notice::journal::Enabled()) {
+            MessageBoxW(window, l10n::Text("feedback.changed"), title, MB_OK | MB_ICONINFORMATION);
+            return;
+        }
         if (!CopyToClipboard(window, preview)) {
             MessageBoxW(window, l10n::Text("feedback.copyfailed"), title, MB_OK | MB_ICONWARNING);
             return;

@@ -58,7 +58,7 @@
 - `src/CompanionManifest.cpp` 校验清单和依赖；`CompanionRegistry.cpp` 保存注册及覆盖项；`CompanionRunner.cpp` 管理有限时长的就绪检查和重试；`LauncherAutomation.cpp` 提供发现查询、显式结果和失败通知策略。
 - `src/NoticeClient.h` 仅在失败时校验同目录的通知程序。`src/LauncherNotice.cpp` 处理 Windows 通知和点击激活。`src/NoticeWindow.cpp`、`src/NoticeWindow.xaml` 显示详情。`tools/build-notice.cmd` 在启动器之前构建。`tests/notice-tests.cpp` 隔离校验通知和点击回调。
 - `tools/verify-launcher.ps1` 对照可信配置器的内嵌资源，离线核对启动器和通知程序。隔离负例见 `tests/delivery-tests.ps1`。
-- `src/NoticeLog.h` 处理用户主动开启的失败记录。默认关闭。`tests/notice-tests.cpp` 用隔离目录和注册表替身验证日志。`tests/notice-perf.cpp` 测文件核验和通知处理。`tests/performance-tests.ps1 -Group Runtime` 同时测 ChatRoute 空闲与持续转发。
+- `src/NoticeLog.h` 默认在本机记录失败摘要。保留明确关闭的选择。`tests/notice-tests.cpp` 用隔离目录和注册表替身验证日志。`tests/notice-perf.cpp` 测文件核验和通知处理。`tests/performance-tests.ps1 -Group Runtime` 同时测 ChatRoute 空闲与持续转发。
 - `src/NoticeErrors.h` 定义错误码规则。说明见[错误码表](docs/notice-errors.md)。`tests/notice-catalog.h` 用规则和中文文案生成表格。`src/NoticeScroll.h` 管理通知滑块的位置和长度过渡。
 - `tests/build-notice-sample.cmd` 构建独立的通知模拟器。入口在 `tests/notice-sample.cpp`。正式版与模拟版用 `src/NoticeView.h` 生成错误信息，共用 Windows XAML 窗口和 Ethen-UI 风格模板。模拟器不含系统通知发送代码。
 - 开发入口见 `docs/developer-guide.md`，完整命令见 `docs/automation-usage.md`，接口见 `docs/automation-design.md`、`docs/companion-protocol-v1.md`；Schema、示例位于 `docs/schemas/`、`docs/examples/`。`tests/contract-tests.cpp` 检查常量与 Schema、示例一致性；隔离行为测试在 `tests/automation-tests.cpp`、`tests/chain-tests.cpp`、`tests/headless-download-tests.ps1`、`tests/protocol-example-tests.ps1`。性能复测为 `work\chain-tests.exe "%CD%\work" --benchmark`；换成 `--benchmark-context` 可测上下文准备的分配和耗时。
@@ -67,7 +67,7 @@
 ## 工作方式
 - 尽量用中文大白话解释。先读相关源码和文档，明确目标、影响文件及验收方法，再做小范围修改。
 - 小改动在任务说明里写清计划即可；复杂改动在 `docs/` 留下简短的目标、方案、风险和验证记录，变更时同步更新。
-- 保持原生、轻量、启动后退出；不新增常驻进程、自动日志、系统代理修改或强制结束 ChatGPT 的行为。
+- 保持原生、轻量、启动后退出；只由通知程序按开关记录本地失败摘要。不新增常驻进程，不改系统代理，不强制结束 ChatGPT。
 - 保留参数原样传递、显式程序路径和 `CreateProcessW` 调用；不经命令解释器转发用户参数，不硬编码个人代理或版本目录。
 - 后台模式不得回退 GUI，不自动退出 ChatGPT，不打开设置、文件夹或网页。结果文件必须新建，调用者等待进程退出后读取。PowerShell 执行前检查 EXE 最低支持版本，不能用新参数探测旧版。
 - 扩展重试须有安全声明、可恢复错误和上一轮完整进程族已退出的证据。不强杀、不设置 Job 的退出即终止标志。根进程句柄已触发不等于 Job 计数已归零。

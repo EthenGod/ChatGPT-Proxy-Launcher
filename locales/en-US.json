@@ -26,6 +26,8 @@
     "feedback.include": "Include up to 3 recent failures",
     "feedback.remove": "Remove included records",
     "feedback.logs": "Recent log entries",
+    "feedback.unknown": "Logging is paused because the setting could not be read. You can still report this issue.",
+    "feedback.changed": "Recording settings changed. The logs were removed. Review the preview before copying.",
     "feedback.off": "Logging is off. Only current diagnostics are available.",
     "feedback.empty": "No failures recorded yet.",
     "feedback.unavailable": "Logs unavailable. You can still report this issue.",

@@ -172,7 +172,7 @@ export class MockSetupService implements PreviewSetupService {
     }
     return { entries, incomplete }
   }
-  private recording = false
+  private recording = true
   async feedback(operation: FeedbackOperation): Promise<FeedbackState> {
     if (operation === 'enable' || operation === 'disable') this.recording = operation === 'enable'
     const history = operation === 'history' && this.recording ? '2026-01-01T12:00Z start error=5 toast-accepted eventError=0 resultError=0 total=0' : ''
