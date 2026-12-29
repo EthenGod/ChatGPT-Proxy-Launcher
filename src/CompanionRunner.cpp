@@ -626,6 +626,10 @@ std::wstring RootDirectory() {
 }
 Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto report = Json::Object();
+    // Ordinary launches never consume a success report. Keep the empty array
+    // off the object tree until there is something to report. Explicit runs
+    // still reserve all top-level fields before launching any children.
+    auto items = Json::Array();
     auto initialize=[&](PCWSTR status = L"completed", int exitCode = 0) {
         report[L"entries"]=Json::Array();
         report[L"chainStatus"]=Json(status);
@@ -634,9 +638,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto interrupted=[&](PCWSTR code) {
         report[L"chainStatus"]=Json(L"partial");
         report[L"exitCode"]=Json::Number(10);
-        auto& list=report[L"entries"];
-        if (list.type!=Json::Type::Array) list=Json::Array();
-        list.array.push_back(Item(L"registry",L"failed",code));
+        items.array.push_back(Item(L"registry",L"failed",code));
     };
     try {
         wchar_t guard[2]{};
@@ -654,15 +656,14 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         DWORD bytes = 0;
         if (!GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &elevation, sizeof(elevation), &bytes) ||
             bytes != sizeof(elevation) || elevation.TokenIsElevated) {
-            interrupted(L"chain-requires-standard-user");
-            return report;
+            throw Invalid("chain-requires-standard-user");
         }
-        initialize();
+        if (options.needResult) initialize();
         automation::UserLock lock;
         const DWORD locked = lock.Acquire(Join(options.root, L"chain-start"), 0);
         if (locked && locked!=ERROR_BUSY) throw Invalid("chain-lock-failed");
         if (locked==ERROR_BUSY) {
-            report[L"chainStatus"] = Json(L"skipped-busy"); report[L"exitCode"] = Json::Number(10);
+            initialize(L"skipped-busy",10);
             return report;
         }
         Policy policy;
@@ -671,7 +672,6 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         catch (...) { policyError = L"invalid-policy"; }
         if (options.feedback<0) options.feedback=policy.notify ? 1 : 0;
         const auto endOfChain = GetTickCount64() + policy.budget;
-        auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
         DependencyPlan dependencies;
         if (policyError.empty()) {
@@ -797,6 +797,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     } catch (const Invalid& error) {
         interrupted(automation::FromUtf8(error.what()).c_str());
     } catch (...) { interrupted(L"chain-read-failed"); }
+    if (!items.array.empty()) report[L"entries"]=std::move(items);
     return report;
 }
 }

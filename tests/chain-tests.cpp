@@ -595,8 +595,10 @@ static int OrdinaryBenchmark(const std::wstring& base, bool batch) {
                 const auto result = chain::Run(options, L"ChatGPT.exe", Legacy);
                 calls = memory_fault::calls;
                 bytes = memory_fault::bytes;
-                REQUIRE(result.At(L"exitCode").Integer(0, 255) == 0 && legacyCalls == count);
-                if (full) REQUIRE(result.At(L"entries").array.size() == count);
+                REQUIRE(legacyCalls == count);
+                if (full) {
+                    REQUIRE(result.At(L"exitCode").Integer(0,255)==0 && result.At(L"entries").array.size()==count);
+                } else REQUIRE(result.type==Json::Type::Object && result.object.empty());
             }
             QueryPerformanceCounter(&end);
             elapsed = (end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart;
@@ -1738,7 +1740,9 @@ int wmain(int argc, wchar_t** argv) {
         graph.Save();
         chain::RunOptions ordinary{graph.paths.defaultDirectory, self, 0, false};
         const auto completed = chain::Run(ordinary, L"ChatGPT.exe", Legacy);
-        REQUIRE(completed.At(L"exitCode").Integer(0, 255) == 0 && completed.At(L"entries").array.empty());
+        REQUIRE(completed.type==Json::Type::Object && completed.object.empty());
+        REQUIRE(GetFileAttributesW(Join(graph.root,L"ordinary-a-1.json").c_str())!=INVALID_FILE_ATTRIBUTES);
+        REQUIRE(GetFileAttributesW(Join(graph.root,L"ordinary-b-1.json").c_str())!=INVALID_FILE_ATTRIBUTES);
         aDoc[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.b\"}]"); Write(aFile, aDoc, true);
         r = graph.Run(); REQUIRE(r.At(L"exitCode").Integer(0, 255) == 10 && Last(r).At(L"code").String() == L"invalid-graph");
         aDoc.object.erase(L"dependsOn"); Write(aFile, aDoc, true);
@@ -1897,7 +1901,7 @@ int wmain(int argc, wchar_t** argv) {
             checker.document[L"config"][L"capture"] = Json(Join(checker.root, L"quiet"));
             checker.Save();
             const auto quiet = checker.Run(false);
-            REQUIRE(quiet.At(L"exitCode").Integer(0,255) == 0 && quiet.At(L"entries").array.empty());
+            REQUIRE(quiet.type==Json::Type::Object && quiet.object.empty());
             REQUIRE(GetFileAttributesW(Join(checker.root, L"quiet-1.json").c_str()) != INVALID_FILE_ATTRIBUTES);
             releaseChecker.clear();
             updates::approved=false;

@@ -10,6 +10,7 @@ struct RunOptions {
     int feedback = -1; // Resolved once per run. -1 policy, 0 quiet, 1 notify.
     bool needResult = true; // Explicit runs need the full report. Ordinary starts only need failures.
 };
-// Report construction can allocate; the launcher owns the final exception boundary.
+// A successful ordinary launch returns an empty object. Building other reports
+// can allocate. The launcher owns the final exception boundary.
 Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart);
 }
