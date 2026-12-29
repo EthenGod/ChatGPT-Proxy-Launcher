@@ -38,13 +38,61 @@ void CheckRelayScratch() {
     CHECK(!scratch.heap.bytes && scratch.length()==Buffer::small);
     CHECK(std::string_view(request.bytes.get(),Buffer::small)==std::string(Buffer::small,'a'));
     CHECK(std::string_view(response.bytes.get(),256)==std::string(256,'b'));
+    CHECK(!scratch.retain(request,256));
+    scratch.sent(request,Buffer::small);
     scratch.prepare(Buffer::small);
     CHECK(scratch.heap.bytes && scratch.length()==capacity);
+    CHECK(!scratch.retain(request,capacity+1) && !request.bytes);
     scratch.prepare(capacity);
     CHECK(scratch.length()==Buffer::bulk);
     auto bulk=scratch.data();
     CHECK(scratch.retain(request,Buffer::bulk) && request.bytes.get()==bulk);
     CHECK(!scratch.heap.bytes && scratch.length()==Buffer::small);
+    scratch.sent(request,Buffer::bulk);
+    CHECK(!request.bytes && scratch.data()==bulk);
+    scratch.sent(response,256);
+    CHECK(!response.bytes && scratch.data()==bulk);
+    // A full read interrupts downsizing. A sustained switch to short
+    // messages releases only the shared scratch, never the pending write.
+    for(unsigned i=2;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
+    CHECK(scratch.data()==bulk);
+    scratch.sent(response,Buffer::small);
+    for(unsigned i=1;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
+    CHECK(scratch.data()==bulk);
+    CHECK(scratch.retain(request,Buffer::bulk));
+    scratch.prepare(Buffer::small);
+    for(unsigned i=0;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
+    CHECK(!scratch.heap.bytes && request.bytes.get()==bulk);
+    scratch.sent(request,Buffer::bulk);
+    scratch.discard();
+    CHECK(!scratch.heap.bytes && !request.bytes);
+    CHECK(scratch.retain(response,256));
+    scratch.sent(response,256);
+    CHECK(!scratch.heap.bytes && !response.bytes);
+
+    // A large download followed by only short uploads must not make
+    // the first small reply reclaim a whole bulk buffer.
+    Direction upload,download;
+    download.size=Buffer::bulk;
+    upload.size=256;
+    scratch.prepare(download.size);
+    CHECK(scratch.length()==Buffer::bulk);
+    for(unsigned i=1;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(download.size==Buffer::bulk && scratch.length()==Buffer::bulk);
+    upload.complete(scratch,download);
+    CHECK(!scratch.heap.bytes);
+    scratch.prepare(download.size);
+    CHECK(!scratch.heap.bytes);
+
+    // With backpressure, the same field still describes unsent bytes.
+    download.size=Buffer::bulk;
+    download.offset=17;
+    scratch.prepare(download.size);
+    CHECK(scratch.retain(download.queued,download.size));
+    scratch.prepare(Buffer::small);
+    for(unsigned i=0;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(!scratch.heap.bytes && download.queued.bytes);
+    CHECK(download.size==Buffer::bulk && download.offset==17);
 }
 void LoopbackCase(const std::string& host, bool deny, bool v6=false, size_t helloSize=0) {
     sockaddr_in address{};

@@ -410,6 +410,30 @@ static bool CheckIngress() {
     return true;
 }
 static bool CheckFailures() {
+    {
+        Kernel process(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        Kernel stop(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        Kernel control(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        Kernel incoming(CreateEventW(nullptr,TRUE,TRUE,nullptr));
+        Kernel outgoing(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+        CHECK(process.h && stop.h && control.h && incoming.h && outgoing.h);
+        HANDLE events[]={process.h,stop.h,control.h,incoming.h,outgoing.h};
+        auto wake=[&]{return WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,0);};
+        CHECK(dataWake(events,wake())==incoming.h && dataWake(events,wake())==incoming.h);
+        CHECK(SetEvent(outgoing.h));
+        for(int i=0;i<64;++i)CHECK(dataWake(events,wake())==outgoing.h && dataWake(events,wake())==incoming.h);
+        // Both directions stay ready while more important events accumulate.
+        for(DWORD i : {2UL,1UL,0UL}) {
+            CHECK(SetEvent(events[i]));
+            const auto result=wake();
+            CHECK(result==WAIT_OBJECT_0+i && !dataWake(events,result));
+            CHECK(events[0]==process.h && events[1]==stop.h && events[2]==control.h);
+        }
+        CHECK(ResetEvent(process.h) && ResetEvent(stop.h) && ResetEvent(control.h));
+        CHECK(dataWake(events,wake())==outgoing.h);
+        CHECK(ResetEvent(incoming.h) && ResetEvent(outgoing.h));
+        CHECK(!dataWake(events,wake()) && !dataWake(events,WAIT_FAILED));
+    }
     volatile LONG n=LONG_MAX-1;
     route::Count(n);
     route::Count(n);
@@ -483,6 +507,14 @@ static bool CheckFailures() {
     CHECK(!ending && WaitForSingleObject(failed.cancel.value,0)==WAIT_OBJECT_0);
     CHECK(ResetEvent(failed.cancel.value));
     api.Recv=[](HANDLE,void*,UINT,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {*size=0; return TRUE;};
+    CHECK(!packet->read(nullptr));
+    api.Recv=[](HANDLE,void*,UINT capacityBytes,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {
+        *size=capacityBytes+1; return TRUE;
+    };
+    CHECK(!packet->read(nullptr));
+    api.Recv=[](HANDLE,void* raw,UINT,UINT* size,WINDIVERT_ADDRESS*) -> BOOL {
+        *size=20; memset(raw,0,*size); return TRUE;
+    };
     api.Send=[](HANDLE,const void*,UINT,UINT*,const WINDIVERT_ADDRESS*) -> BOOL {
         SetLastError(ERROR_NETWORK_UNREACHABLE);
         return FALSE;
@@ -527,6 +559,13 @@ static bool CheckReaderStop() {
     auto datagram=std::make_unique<UdpPacket>();
     {
         Pending read{channel,*datagram};
+        datagram->n=20;
+        CHECK(!read.finish()); // missing address metadata
+        read.addressSize=sizeof(datagram->addr);
+        datagram->n=0;
+        CHECK(!read.finish());
+        datagram->n=sizeof(datagram->raw)+1;
+        CHECK(!read.finish());
         CHECK(read.begin() && read.pending);
         CHECK(!read.begin() && read.pending);
         CHECK(CancelIoEx(channel,&read.ov) && !read.finish() && !read.pending);

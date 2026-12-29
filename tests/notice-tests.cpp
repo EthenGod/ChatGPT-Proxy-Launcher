@@ -371,6 +371,37 @@ int wmain(int argc, wchar_t** argv) {
         memory_fault::Scope fail(0);
         REQUIRE(DecodeSummary(payload,checked) && checked.items.empty() && checked.total==102);
     }
+    {
+        // Indexed delivery and owned details must redact exactly the same rows.
+        const auto compare=[](std::wstring_view input) {
+            Report full,header;
+            PayloadRows index;
+            if (!Decode(input,full)) return false;
+            {
+                memory_fault::Scope fail(0);
+                if (!DecodeSummary(input,header,&index) || memory_fault::calls ||
+                    !header.items.empty() || index.size()!=full.items.size()) return false;
+            }
+            const auto details=index.Details();
+            if (details.size()!=full.items.size()) return false;
+            for (size_t i=0;i<details.size();++i) {
+                const auto& x=details[i];
+                const auto& y=full.items[i];
+                if (x.name!=y.name || x.status!=y.status || x.code!=y.code ||
+                    x.attempts!=y.attempts || x.elapsed!=y.elapsed) return false;
+            }
+            const auto a=journal::Line(full), b=journal::Line(header,{},&index);
+            const auto afterTime=a.find("\",\"stage\":");
+            return afterTime!=a.npos && b.find("\",\"stage\":")==afterTime &&
+                a.compare(afterTime,a.npos,b,afterTime,b.npos)==0;
+        };
+        REQUIRE(compare(payload) && compare(L"v1|0|1168|0"));
+        REQUIRE(compare(L"v2|112|3|0|12|registry;failed;unknown;0;0|private;failed;create-process-5;1;4294967295"
+                      L"|中文;failed;exit-code-4294967295;0;0|x;skipped-dependency;hidden;0;0"));
+        std::wstring shortest=L"v1|3|0|119";
+        for (int i=0;i<119;++i) shortest+=L"|a;b;c;1;0";
+        REQUIRE(compare(shortest));
+    }
     bool completed=false;
     for (std::ptrdiff_t after=0;after<200;++after) {
         Report dest;
@@ -587,13 +618,18 @@ int wmain(int argc, wchar_t** argv) {
         pos=end+1;
     }
     Report journalSummary;
-    REQUIRE(DecodeSummary(event,journalSummary));
+    PayloadRows index;
+    REQUIRE(DecodeSummary(event,journalSummary,&index) && index.size()==2);
     testLogEnabled=1;
     {
         memory_fault::Scope fail(0);
         REQUIRE(!journal::Append(fixtureDirectory,checked));
-        REQUIRE(!journal::Record(journalSummary,{},event));
+        REQUIRE(!journal::Record(journalSummary,{},&index));
     }
+    REQUIRE(!DecodeSummary(L"v1|3|0|2|x;y;z;0;0|invalid",journalSummary,&index) && !index.size());
+    try { (void)index[0]; REQUIRE(false); }
+    catch (const automation::Invalid&) {}
+    REQUIRE(!journal::Record(journalSummary,{},&index));
     testLogEnabled=0;
     {
         automation::Handle torn(CreateFileW(first.c_str(),FILE_APPEND_DATA,0,nullptr,OPEN_EXISTING,0,nullptr));
@@ -643,14 +679,29 @@ int wmain(int argc, wchar_t** argv) {
         shortWrite=true;
         REQUIRE(RunWith(3,args,accept,click)==0);
         shortWrite=false;
-        REQUIRE(RunWith(3,args,accept,click)==0);
+        size_t deliveryAllocations=0;
+        {
+            memory_fault::Scope count;
+            REQUIRE(RunWith(3,args,accept,click)==0);
+            deliveryAllocations=memory_fault::calls;
+        }
+        // Allow the same delivery and log work, then deny the extra allocations
+        // required for the fallback window. The original event must still exist.
+        bool deniedDetails=false;
+        try {
+            memory_fault::Scope deny(static_cast<std::ptrdiff_t>(deliveryAllocations));
+            RunWith(3,args,blocked,click);
+        } catch (const std::bad_alloc&) { deniedDetails=true; }
+        REQUIRE(deniedDetails);
         REQUIRE(RunWith(3,args,blocked,click)==1);
         REQUIRE(RunWith(3,args,reject,click)==1);
         args[1]=activate;
         REQUIRE(RunWith(2,args,reject,click)==1);
         REQUIRE(RunWith(2,args,accept,timedOut)==50);
         const auto journalData=automation::ReadBytes(fixtureDirectory+L"\\ChatGPTLauncher.Notice\\failures-0.jsonl",journal::Budget);
-        REQUIRE(std::count(journalData.begin(),journalData.end(),'\n')==9);
+        REQUIRE(std::count(journalData.begin(),journalData.end(),'\n')==10);
+        REQUIRE(journalData.find("disabled")!=journalData.rfind("disabled"));
+        REQUIRE(journalData.find("private")==journalData.npos && journalData.find("secret")==journalData.npos);
         for (const char* marker : {"toast-accepted","disabled","send-failed","details-failed","summary-failed","activation-failed"})
             REQUIRE(journalData.find(marker)!=journalData.npos);
         Report start;

@@ -11,9 +11,14 @@ inline constexpr size_t Limit = 1200;
 // One delimiter, five nonempty fields and four semicolons per complete row.
 inline constexpr size_t MinRowSize = 10;
 enum class Stage : unsigned { Find, Start, Activation, Chain, Result, Options };
+struct FailureView {
+    std::wstring_view name, status, code;
+    unsigned attempts, elapsed;
+};
 struct Failure {
     std::wstring name, status, code;
     unsigned attempts = 0, elapsed = 0;
+    FailureView Fields() const noexcept { return {name,status,code,attempts,elapsed}; }
 };
 struct Report {
     Stage stage{};
@@ -87,9 +92,46 @@ inline bool UnsignedField(std::wstring_view s, uint32_t& out) noexcept {
     out = static_cast<uint32_t>(n);
     return true;
 }
-// Both paths validate every field. The common send path only needs the header.
-template<bool details>
-inline bool ParseReport(std::wstring_view input, Report& report) {
+// The synchronous sender owns the payload until delivery and logging finish.
+// Index its validated rows on the stack instead of copying every private
+// string into a second report. Never hand this view to a toast callback.
+class PayloadRows {
+    friend bool DecodeSummary(std::wstring_view,Report&,PayloadRows*);
+    static_assert(Limit<=UINT16_MAX);
+    struct Row {
+        uint16_t start;
+        uint8_t name,status,code;
+        unsigned attempts,elapsed;
+    } rows[Limit/MinRowSize];
+    std::wstring_view source;
+    size_t count=0;
+public:
+    PayloadRows()=default;
+    PayloadRows(const PayloadRows&)=delete;
+    PayloadRows& operator=(const PayloadRows&)=delete;
+    size_t size() const noexcept { return count; }
+    FailureView operator[](size_t i) const {
+        if (i>=count) throw automation::Invalid("notice-row");
+        const auto& row=rows[i];
+        const size_t status=row.start+row.name+1;
+        return {source.substr(row.start,row.name),source.substr(status,row.status),
+                source.substr(status+row.status+1,row.code),row.attempts,row.elapsed};
+    }
+    std::vector<Failure> Details() const {
+        std::vector<Failure> result;
+        result.reserve(count);
+        for (size_t i=0;i<count;++i) {
+            const auto row=(*this)[i];
+            result.push_back({std::wstring(row.name),std::wstring(row.status),std::wstring(row.code),
+                              row.attempts,row.elapsed});
+        }
+        return result;
+    }
+};
+// All modes validate every field. Publish the index only after the final row.
+inline bool DecodeSummary(std::wstring_view input,Report& report,PayloadRows* index=nullptr) {
+    if (index) { index->source={}; index->count=0; }
+    const auto source=input;
     const bool extended=input.substr(0,3)==L"v2|";
     if (input.size()>Limit || (!extended && input.substr(0,3)!=L"v1|") || input.back()==L'|') return false;
     input.remove_prefix(3);
@@ -110,15 +152,6 @@ inline bool ParseReport(std::wstring_view input, Report& report) {
         if (!result.error && !result.total) return false;
     } else if (!result.error || result.total) return false;
     if (!result.total && !input.empty()) return false;
-    if constexpr (details) {
-        if (!input.empty()) {
-            const auto rows=1+static_cast<size_t>(std::count(input.begin(),input.end(),L'|'));
-            // A large reported total may legitimately include omitted items.
-            // Bound storage by the payload itself before reserving any rows.
-            if (rows>result.total || rows>(input.size()+1)/MinRowSize) return false;
-            result.items.reserve(rows);
-        }
-    }
     uint32_t count=0;
     while (!input.empty()) {
         auto row=pop(input,L'|');
@@ -128,13 +161,24 @@ inline bool ParseReport(std::wstring_view input, Report& report) {
         if (name.empty() || name.size()>80 || status.empty() || status.size()>32 || code.empty() || code.size()>64
             || !UnsignedField(pop(row,L';'),rowAttempts) || !UnsignedField(row,rowElapsed)) return false;
         for (auto field : {name,status,code}) for (auto c : field) if (!Safe(c)) return false;
-        if constexpr (details)
-            result.items.push_back({std::wstring(name),std::wstring(status),std::wstring(code),rowAttempts,rowElapsed});
+        if (index) {
+            if (count>std::size(index->rows)) return false;
+            index->rows[count-1]={static_cast<uint16_t>(name.data()-source.data()),
+                static_cast<uint8_t>(name.size()),static_cast<uint8_t>(status.size()),
+                static_cast<uint8_t>(code.size()),rowAttempts,rowElapsed};
+        }
     }
     if (result.total && !count) return false;
+    if (index) { index->source=source; index->count=count; }
     report=std::move(result);
     return true;
 }
-inline bool Decode(std::wstring_view input, Report& report) { return ParseReport<true>(input,report); }
-inline bool DecodeSummary(std::wstring_view input, Report& report) { return ParseReport<false>(input,report); }
+inline bool Decode(std::wstring_view input,Report& report) {
+    Report result;
+    PayloadRows rows;
+    if (!DecodeSummary(input,result,&rows)) return false;
+    result.items=rows.Details();
+    report=std::move(result);
+    return true;
+}
 } // namespace notice

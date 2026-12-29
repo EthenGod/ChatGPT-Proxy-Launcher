@@ -143,7 +143,7 @@ template<UINT capacity> struct PacketBuffer {
 struct Packet : PacketBuffer<WINDIVERT_MTU_MAX> {
     std::atomic_bool abortRead{false};
     bool read(HANDLE h){
-        if(abortRead || !api.Recv(h,raw,sizeof(raw),&n,&addr))return false;
+        if(abortRead || !api.Recv(h,raw,sizeof(raw),&n,&addr) || !n || n>sizeof(raw))return false;
         parse();
         return true;
     }

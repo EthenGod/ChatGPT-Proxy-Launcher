@@ -162,7 +162,7 @@ inline std::optional<uint32_t> NumericSuffix(std::wstring_view value,std::wstrin
     return number;
 }
 inline constexpr ItemRule RegistryFailure{Origin::Manifest,L"*","registry"};
-inline const ItemRule& MatchFailure(const Failure& f) noexcept {
+inline const ItemRule& MatchFailure(FailureView f) noexcept {
     for (const auto& rule : ItemErrors) {
         if (rule.origin==Origin::Status) {
             if (f.status==rule.code) return rule;
@@ -172,6 +172,7 @@ inline const ItemRule& MatchFailure(const Failure& f) noexcept {
     }
     return f.name==L"registry" ? RegistryFailure : ItemErrors[std::size(ItemErrors)-1];
 }
+inline const ItemRule& MatchFailure(const Failure& f) noexcept { return MatchFailure(f.Fields()); }
 inline const char* Problem(const Failure& failure) noexcept {
     return MatchFailure(failure).topic;
 }

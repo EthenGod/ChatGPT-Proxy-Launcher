@@ -51,8 +51,10 @@ struct Buffer {
 // Short exchanges use the worker's stack and need no idle cleanup timer.
 // Only a growing ClientHello or a blocked small send must retain local bytes.
 struct Scratch {
+    static constexpr unsigned shrinkAfter=16;
     char local[Buffer::small];
     Buffer heap;
+    unsigned shortWrites=0;
     char* data() {return heap.bytes ? heap.bytes.get() : local;}
     int length() const {return heap.bytes ? heap.length : Buffer::small;}
     bool resize(int wanted,int keep=0) {
@@ -72,9 +74,31 @@ struct Scratch {
             resize(heap.length==Buffer::small ? capacity : Buffer::bulk);
     }
     bool retain(Buffer& queued,int size) {
+        if(queued.bytes || size<=0 || size>length())return false;
         if(!heap.bytes && !resize(Buffer::small,size))return false;
         queued=std::move(heap);
+        shortWrites=0;
         return true;
+    }
+    void discard() {
+        heap.bytes.reset();
+        shortWrites=0;
+    }
+    // Report only a sustained change from bulk to short writes.
+    bool sent(Buffer& queued,int size) {
+        // A retry owns its bytes until the last successful send. Do not
+        // discard a larger reverse-path buffer just to retry a short write.
+        if(queued.bytes) {
+            if(queued.length>length())heap=std::move(queued);
+            else queued.bytes.reset();
+        }
+        // Continuous small messages never trigger the idle timeout. Return
+        // to the stack once a burst has ended, without a clock read per send.
+        if(!heap.bytes)return false;
+        if(heap.length==Buffer::small)discard();
+        else if(size>=Buffer::small)shortWrites=0;
+        else if(++shortWrites>=shrinkAfter){discard();return true;}
+        return false;
     }
 };
 
@@ -86,9 +110,17 @@ struct Direction {
     ULONGLONG deadline=0;
     bool eof=false;
 
-    bool pump(SocketIo& src,SocketIo& dst,Scratch& scratch,ULONGLONG& drain) {
+    void complete(Scratch& scratch,Direction& reverse) {
+        // A stale bulk hint would immediately undo the shrink. While
+        // blocked, that same field is the real length of the pending write.
+        if(scratch.sent(queued,size) && !reverse.queued.bytes)reverse.size=0;
+        deadline=0;
+    }
+    bool pump(SocketIo& src,SocketIo& dst,Scratch& scratch,ULONGLONG& drain,Direction& reverse) {
         if(eof || (queued.bytes && !(dst.ready&FD_WRITE)))return true;
-        if(queued.bytes) scratch.heap=std::move(queued);
+        // Retry with the original block. Park any reverse-direction scratch
+        // in its place until we can either restore or release that block.
+        if(queued.bytes)std::swap(scratch.heap,queued);
         else {
             if(!(src.ready&(FD_READ|FD_CLOSE)))return true;
             scratch.prepare(size);
@@ -107,14 +139,15 @@ struct Direction {
             const int n=send(dst.socket,scratch.data()+offset,size-offset,0);
             if(n==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK){
                 dst.ready&=~FD_WRITE;
-                if(!scratch.retain(queued,size))return false;
+                if(queued.bytes)std::swap(scratch.heap,queued);
+                else if(!scratch.retain(queued,size))return false;
                 if(!deadline)deadline=GetTickCount64()+3500;
                 return true;
             }
             if(n<=0)return false;
             offset+=n;
         }
-        deadline=0;
+        complete(scratch,reverse);
         // FD_CLOSE is delivered only once. Resume a deferred read even if
         // its notification was collected while the other end was blocked.
         return !(src.ready&(FD_CLOSE|FD_READ)) || SetEvent(src.event);
@@ -150,7 +183,7 @@ void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
     bool responded=false;
     ULONGLONG drain=0;
     while(!ending){
-        if(!request.pump(app,proxy,buffer,drain) || !response.pump(proxy,app,buffer,drain))return;
+        if(!request.pump(app,proxy,buffer,drain,response) || !response.pump(proxy,app,buffer,drain,request))return;
         if(!responded && response.size>0 && !response.queued.bytes){ Count(counters.response); responded=true; }
         ULONGLONG limit=drain;
         for(auto stalled : {request.deadline,response.deadline})
@@ -162,12 +195,9 @@ void forwardTls(SOCKET client,Counts& counters,HANDLE cancel){
             wait=static_cast<DWORD>(limit-now);
         }
         const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,wait);
-        if(wake==WAIT_TIMEOUT && !limit){buffer.heap.bytes.reset();continue;}
-        if(wake!=WAIT_OBJECT_0+1 && wake!=WAIT_OBJECT_0+2)return;
-        // Give the opposite socket first priority next time, without a
-        // second kernel wait on every one-way transfer. Stop always wins.
-        if(wake==WAIT_OBJECT_0+1)std::swap(events[1],events[2]);
-        if(!(events[2]==app.event ? app : proxy).collect())return;
+        if(wake==WAIT_TIMEOUT && !limit){buffer.discard();continue;}
+        const auto ready=dataWake(events,wake);
+        if(!ready || !(ready==app.event ? app : proxy).collect())return;
     }
 }
 } // namespace route::relay

@@ -164,8 +164,9 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
     }
     if (mode==L"--record") {
         Report event;
-        if (argc!=3 || !Decode(argv[2],event)) return 20;
-        return journal::Record(event) ? 0 : 50;
+        PayloadRows rows;
+        if (argc!=3 || !DecodeSummary(argv[2],event,&rows)) return 20;
+        return journal::Record(event,{},&rows) ? 0 : 50;
     }
     const bool sample = mode == L"--preview-chain" || mode == L"--preview-launch";
     const bool previewLight = sample && argc == 3 && !wcscmp(argv[2],L"--light");
@@ -189,7 +190,8 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
             if (summaryOnly) return 0;
         } else if (mode == L"--notify" && argc == 3) {
             const std::wstring_view payload=argv[2];
-            if (!DecodeSummary(payload,report)) {
+            PayloadRows rows;
+            if (!DecodeSummary(payload,report,&rows)) {
                 journal::Diagnostic(Event::InvalidPayload,ERROR_INVALID_DATA);
                 return 20;
             }
@@ -198,12 +200,11 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
             const auto delivery=send(payload,summary);
             // Dispatch the notification before optional disk I/O. Activation,
             // fallback summaries and previews never repeat the original failure.
-            if (delivery.Sent()) {
-                journal::Record(report,delivery,payload);
-                return 0;
-            }
-            if (report.total && !Decode(payload,report)) return 20;
-            journal::Record(report,delivery);
+            // The fallback view may run out of memory while copying private
+            // strings. Log the redacted failure before allocating that view.
+            journal::Record(report,delivery,&rows);
+            if (delivery.Sent()) return 0;
+            if (report.total) report.items=rows.Details();
         } else return 20;
     }
     const auto view = Present(std::move(report));

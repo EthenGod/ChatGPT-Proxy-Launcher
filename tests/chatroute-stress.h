@@ -119,6 +119,21 @@ void TestGroup(SOCKET proxy,bool measure,bool small=false) {
         const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         printf("%s_cycles=%llu elapsed_ms=%.2f relay_cycles=%llu\n",
             small?"short":"duplex32MiB",cycles,ms,relayCycles()-relays);
+        if(small) {
+            // A download may be followed by a long stream of small messages.
+            // Keep the connection alive across the switch, then measure the
+            // worker threads alone across the buffer cleanup timeout.
+            const std::string bulk(65536,'b');
+            for(auto& f:flows)f.exchange(bulk);
+            const Snapshot peak;
+            for(int i=0;i<16;++i)for(auto& f:flows)f.exchange(data);
+            Sleep(120);
+            const Snapshot tail;
+            const auto quiet=relayCycles();
+            Sleep(1150);
+            printf("burst_privateKiB=%zu tail_privateKiB=%zu tail_idle_cycles=%llu\n",
+                peak.mem.PrivateUsage/1024,tail.mem.PrivateUsage/1024,relayCycles()-quiet);
+        }
     }
     for(auto& f:flows)f.close();
 }

@@ -89,6 +89,12 @@ int wmain(int argc, wchar_t** argv) {
         const auto preview=diagnostics::Current(view);
         Measure("public preview",[&]{return diagnostics::Current(view)==preview;});
         const auto record=journal::Line(report);
+        Measure("summary+redacted line",[&]{
+            Report header;
+            PayloadRows index;
+            return DecodeSummary(payload,header,&index) &&
+                journal::Line(header,{},&index).size()==record.size();
+        });
         const auto summary=diagnostics::Summary(record);
         Measure("public log row",[&]{return diagnostics::Summary(record)==summary;});
     }
