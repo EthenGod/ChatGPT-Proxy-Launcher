@@ -2,11 +2,67 @@
 #include "MemoryFault.h"
 #include "../src/UpdateRuntime.h"
 #include "../src/UpdateRepair.h"
+#include <atomic>
 #include <cstdio>
 #include <chrono>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
+int DeadlineChecks() {
+    // Simulate a slow notification after the network already succeeded. A
+    // delayed callback and the watchdog must not mark this channel up to date.
+    using updates::CheckAttempt;
+    const CheckAttempt attempt{1000};
+    TEST(attempt.Remaining(1000)==5000 && attempt.Remaining(1500)==4500);
+    TEST(attempt.Remaining(5999)==1 && !attempt.Remaining(6000) && !attempt.Remaining(6001));
+    const updates::Schedule schedule{L"Last.Important",24,false,true};
+    constexpr ULONGLONG now=200000;
+    std::map<std::wstring,ULONGLONG> state;
+    const auto save=[&](PCWSTR name,ULONGLONG value) { state[name]=value; };
+    const auto read=[&](PCWSTR name) { return state.at(name); };
+    CheckAttempt::Timeout(now,save);
+    TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
+    state.clear();
+    attempt.Finish(schedule,6000,now,save);
+    TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
+    state[schedule.last]=now-86400;
+    state[L"Last"]=now-400;
+    attempt.Finish(schedule,6100,now,save);
+    TEST(read(schedule.last)==now-86400 && read(L"Last")==now-400);
+    TEST(!updates::Scheduled(schedule,now+299,read) && updates::Scheduled(schedule,now+300,read));
+    attempt.Finish(schedule,5999,now+300,save);
+    TEST(read(schedule.last)==now+300 && read(L"Last")==now+300 && !read(L"Retry") && !read(L"Failures"));
+    TEST(!updates::Scheduled(schedule,now+300,read) && updates::Scheduled(schedule,now+300+86400,read));
+
+    // Use real timer delivery, cancellation and callback draining without
+    // running the updater's process exit, network or registry code.
+    struct Probe {
+        automation::Handle fired{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        automation::Handle finish{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        std::atomic<unsigned> calls{0};
+        std::atomic<bool> returned{false};
+    } probe;
+    TEST(probe.fired && probe.finish);
+    const auto callback = [](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
+        auto& test = *static_cast<Probe*>(context);
+        ++test.calls;
+        SetEvent(test.fired.value);
+        if (WaitForSingleObject(test.finish.value, 5000) == WAIT_OBJECT_0) test.returned = true;
+    };
+    for (int run = 0; run < 64; ++run) {
+        updates::CheckDeadline cancelled(callback, &probe);
+        TEST(cancelled);
+    }
+    TEST(!probe.calls && WaitForSingleObject(probe.fired.value, 0) == WAIT_TIMEOUT);
+    {
+        updates::CheckDeadline expires(callback, &probe, 5);
+        TEST(expires && WaitForSingleObject(probe.fired.value, 5000) == WAIT_OBJECT_0);
+        TEST(probe.calls == 1 && !probe.returned && SetEvent(probe.finish.value));
+    }
+    TEST(probe.calls == 1 && probe.returned);
+    puts("PASS one-shot check deadline: cancellation, timeout, callback drained before context release");
+    return 0;
+}
 int ScheduleChecks() {
     using namespace updates;
     for (const auto bad : {FILE_ATTRIBUTE_OFFLINE,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT,
@@ -99,6 +155,14 @@ int RepairTrigger() {
     check(11);
     TEST(roots==2 && starts==1 && !unexpected);
     TEST(Backoff(1000,1300,300) && !Backoff(1000,1301,300) && !Backoff(1000,1000,300));
+    const auto read = [&](PCWSTR name) { return !wcscmp(name, L"Desktop") ? previous : retry; };
+    // Two launchers passed the original check. After acquiring the deployment
+    // lock the second helper must respect either result from the first one.
+    TEST(RepairDue(11,read));
+    retry = Now() + 120;
+    TEST(!RepairDue(11,read));
+    retry = 0; previous = 11;
+    TEST(!RepairDue(11,read) && RepairDue(12,read));
     // Simulate arbitrary taskbar time without launching a repair or sleeping.
     PendingRepair pending;
     unsigned checked = 0, clocks = 0, waits = 0;
@@ -202,6 +266,7 @@ int wmain(int argc,wchar_t** argv) {
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
     const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
     TEST(benchmark || argc==1);
+    TEST(DeadlineChecks()==0);
     TEST(ScheduleChecks()==0);
     TEST(RepairTrigger()==0);
     using namespace updates;

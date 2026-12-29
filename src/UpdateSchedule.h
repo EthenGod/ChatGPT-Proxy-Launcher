@@ -30,7 +30,8 @@ inline ULONGLONG Now() {
 }
 inline ULONGLONG ReadTime(PCWSTR name) {
     ULONGLONG value{}; DWORD size=sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER,SettingsKey,name,RRF_RT_REG_QWORD,nullptr,&value,&size)==ERROR_SUCCESS ? value : 0;
+    return RegGetValueW(HKEY_CURRENT_USER,SettingsKey,name,RRF_RT_REG_QWORD,nullptr,&value,&size)==ERROR_SUCCESS
+        && size==sizeof(value) ? value : 0;
 }
 inline bool SetTime(PCWSTR name,ULONGLONG value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,name,REG_QWORD,&value,sizeof(value))==ERROR_SUCCESS;
@@ -80,6 +81,54 @@ bool CheckDue(const Schedule& schedule,ULONGLONG now,ReadClock readClock,ReadRat
 inline bool CheckDue(const Schedule& schedule,ULONGLONG now) {
     return CheckDue(schedule,now,ReadTime,RateUntil);
 }
+// Charge context validation and lock acquisition to the same budget. An
+// overdue timer may still be queued when it is cancelled, so check elapsed
+// time again before advancing the successful check timestamp.
+struct CheckAttempt {
+    static constexpr DWORD Budget = 5000;
+    ULONGLONG started;
+    DWORD Remaining(ULONGLONG tick) const noexcept {
+        const auto elapsed = tick - started;
+        return elapsed < Budget ? Budget - static_cast<DWORD>(elapsed) : 0;
+    }
+    template<class Save>
+    static void Timeout(ULONGLONG now, Save save) {
+        save(L"Retry", now + 300);
+        save(L"Failures", 1);
+    }
+    template<class Save>
+    void Finish(const Schedule& schedule, ULONGLONG tick, ULONGLONG now, Save save) const {
+        if (!Remaining(tick)) return Timeout(now, save);
+        save(schedule.last, now);
+        save(L"Last", now);
+        save(L"Retry", 0);
+        save(L"Failures", 0);
+    }
+};
+// Only the one-shot update process needs this watchdog. Do not create a
+// dedicated thread just to wait. The callback and its context must be gone
+// before normal process teardown, including on exceptions.
+class CheckDeadline {
+    PTP_TIMER timer;
+public:
+    explicit CheckDeadline(PTP_TIMER_CALLBACK expired, void* context = nullptr, DWORD ms = CheckAttempt::Budget) noexcept
+        : timer(CreateThreadpoolTimer(expired, context, nullptr)) {
+        if (!timer) return;
+        LARGE_INTEGER relative;
+        relative.QuadPart = -10000LL * ms;
+        FILETIME due{relative.LowPart, static_cast<DWORD>(relative.HighPart)};
+        SetThreadpoolTimer(timer, &due, 0, 0);
+    }
+    CheckDeadline(const CheckDeadline&) = delete;
+    CheckDeadline& operator=(const CheckDeadline&) = delete;
+    explicit operator bool() const noexcept { return timer != nullptr; }
+    ~CheckDeadline() {
+        if (!timer) return;
+        SetThreadpoolTimer(timer, nullptr, 0, 0);
+        WaitForThreadpoolTimerCallbacks(timer, TRUE);
+        CloseThreadpoolTimer(timer);
+    }
+};
 inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
     return !recommended.empty() && (important || recommended!=delivered);
 }
@@ -149,13 +198,17 @@ struct PendingRepair {
 };
 // The launcher never opens TOML or .env. A changed desktop image is the only
 // automatic trigger, and offline repairs have a separate five-minute backoff.
+template<class ReadClock>
+bool RepairDue(ULONGLONG stamp, ReadClock&& readClock) {
+    if (!stamp) return false;
+    const auto previous=readClock(L"Desktop");
+    if (!previous || stamp==previous) return false;
+    const auto retry=readClock(L"RepairRetry");
+    return !retry || !Backoff(Now(),retry,300);
+}
 template<class GetRoot,class ReadClock,class Allowed,class Start>
 void BeforeLaunch(GetRoot getRoot,ULONGLONG stamp,ReadClock readClock,Allowed allowed,Start start) noexcept try {
-    if (!stamp) return;
-    const auto previous=readClock(L"Desktop");
-    if (!previous || stamp==previous) return;
-    const auto retry=readClock(L"RepairRetry");
-    if ((retry && Backoff(Now(),retry,300)) || !allowed()) return;
+    if (!RepairDue(stamp,readClock) || !allowed()) return;
     const auto& root=getRoot();
     if (!root.empty()) start(root,stamp);
 } catch (...) { /* Repair failure never blocks a normal launch. */ }
