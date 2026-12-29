@@ -11,9 +11,29 @@
 #include "MemoryFault.h"
 
 static unsigned moves = 0, copies = 0, notifications = 0, checks = 0;
-static bool failMove = false, failCopy = false;
+static bool failMove = false, failCopy = false, denyStageLock = false;
+static unsigned stageLocks = 0;
+static HANDLE WINAPI TestOpen(PCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
+    DWORD disposition, DWORD flags, HANDLE file) {
+    const auto ext = wcsrchr(path, L'.');
+    if (ext && !_wcsicmp(ext, L".tmp")) {
+        ++stageLocks;
+        if (denyStageLock) {
+            SetLastError(ERROR_SHARING_VIOLATION);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+    return CreateFileW(path, access, share, security, disposition, flags, file);
+}
 static unsigned folderCalls = 0, networkProbes = 0, driveChecks = 0, attributeChecks = 0;
 static PCWSTR folderPath = L"\\\\invalid.example\\redirected-programs";
+static PCWSTR modulePath = L"C:\\Fixture\\launcher.exe";
+static DWORD WINAPI TestModule(HMODULE, PWSTR out, DWORD capacity) {
+    const auto length = static_cast<DWORD>(wcslen(modulePath));
+    if (length >= capacity) return capacity;
+    CopyMemory(out, modulePath, (length + 1) * sizeof(wchar_t));
+    return length;
+}
 static wchar_t mappedDrive = 0;
 static UINT mappedType = DRIVE_REMOTE;
 static HRESULT WINAPI TestFolder(REFKNOWNFOLDERID, DWORD, HANDLE, PWSTR* out) {
@@ -115,6 +135,8 @@ static HRESULT WINAPI CountApartment(LPVOID reserved, DWORD mode) {
 #define RegCloseKey HintClose
 #define GetEnvironmentVariableW HintEnvironment
 #define CoInitializeEx CountApartment
+#define CreateFileW TestOpen
+#define GetModuleFileNameW TestModule
 #define MoveFileExW TestMove
 #define CopyFileW TestCopy
 #define SHChangeNotify TestNotify
@@ -122,6 +144,8 @@ static HRESULT WINAPI CountApartment(LPVOID reserved, DWORD mode) {
 #define GetDriveTypeW TestDriveType
 #define GetFileAttributesW TestAttributes
 #include "../src/TaskbarShortcut.cpp"
+#undef GetModuleFileNameW
+#undef CreateFileW
 #undef MoveFileExW
 #undef CopyFileW
 #undef SHChangeNotify
@@ -144,21 +168,26 @@ static unsigned aliasCalls = 0, goodAlias = 0;
 static unsigned aliasReads = 0;
 static DWORD aliasShortError = ERROR_MORE_DATA;
 static PCWSTR aliasTarget = Current;
+static constexpr wchar_t DefaultRoot[] = L"C:\\示例 路径";
+static constexpr wchar_t Scoped[] = L"\\Microsoft\\WindowsApps\\OpenAI.Codex_2p2nqsd0c76g0\\chatgpt-desktop.exe";
+static constexpr wchar_t Unscoped[] = L"\\Microsoft\\WindowsApps\\chatgpt-desktop.exe";
+static PCWSTR aliasRoot = DefaultRoot;
+static bool staleScoped = false;
 static bool validAliasProbe = true;
 static HRESULT WINAPI AliasFolder(REFKNOWNFOLDERID id, DWORD flags, HANDLE user, PWSTR* out) {
-    constexpr wchar_t folder[] = L"C:\\示例 路径";
     if (id != FOLDERID_LocalAppData || flags != KF_FLAG_DONT_VERIFY || user) return E_FAIL;
-    *out = static_cast<PWSTR>(CoTaskMemAlloc(sizeof(folder)));
+    const auto bytes = (wcslen(aliasRoot) + 1) * sizeof(wchar_t);
+    *out = static_cast<PWSTR>(CoTaskMemAlloc(bytes));
     if (!*out) return E_OUTOFMEMORY;
-    CopyMemory(*out, folder, sizeof(folder));
+    CopyMemory(*out, aliasRoot, bytes);
     return S_OK;
 }
 static HANDLE WINAPI AliasOpen(PCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
     DWORD disposition, DWORD flags, HANDLE file) {
-    const auto expected = ++aliasCalls == 1 ?
-        L"C:\\示例 路径\\Microsoft\\WindowsApps\\OpenAI.Codex_2p2nqsd0c76g0\\chatgpt-desktop.exe" :
-        L"C:\\示例 路径\\Microsoft\\WindowsApps\\chatgpt-desktop.exe";
-    if (wcscmp(path, expected) || access != GENERIC_READ || share != FILE_SHARE_READ || security ||
+    const auto expected = ++aliasCalls == 1 ? Scoped : Unscoped;
+    const auto root = wcslen(aliasRoot);
+    if (wcsncmp(path, aliasRoot, root) || wcscmp(path + root, expected) ||
+        access != GENERIC_READ || share != FILE_SHARE_READ || security ||
         disposition != OPEN_EXISTING || flags != FILE_FLAG_OPEN_REPARSE_POINT || file) validAliasProbe = false;
     return CreateEventW(nullptr, TRUE, FALSE, nullptr);
 }
@@ -177,13 +206,14 @@ static BOOL WINAPI AliasRead(HANDLE, DWORD code, LPVOID input, DWORD size, LPVOI
         (capacity != sizeof(packaged::SmallAlias) && capacity != sizeof(packaged::AliasData)))
         return FALSE;
     packaged::AliasData data;
-    data.tag = aliasCalls == goodAlias || aliasCalls == 2 ? IO_REPARSE_TAG_APPEXECLINK : IO_REPARSE_TAG_SYMLINK;
+    data.tag = staleScoped || aliasCalls == goodAlias || aliasCalls == 2 ? IO_REPARSE_TAG_APPEXECLINK : IO_REPARSE_TAG_SYMLINK;
     data.version = 3;
     auto* field = data.fields;
     // On the last negative probe return only the header. The preceding
     // probe left matching strings in memory outside this response.
     if (goodAlias || aliasCalls == 1) {
-        for (PCWSTR value : {static_cast<PCWSTR>(packaged::Family), static_cast<PCWSTR>(packaged::MainApp), aliasTarget, L"0"}) {
+        const auto target = staleScoped && aliasCalls == 1 ? Old : aliasTarget;
+        for (PCWSTR value : {static_cast<PCWSTR>(packaged::Family), static_cast<PCWSTR>(packaged::MainApp), target, L"0"}) {
             const auto length = wcslen(value) + 1;
             CopyMemory(field, value, length * sizeof(wchar_t));
             field += length;
@@ -206,13 +236,44 @@ static int AliasPaths() {
     for (goodAlias = 0; goodAlias <= 2; ++goodAlias) {
         aliasCalls = aliasReads = 0;
         automation::Handle file;
-        memory_fault::Scope count;
+        memory_fault::Scope fail(0);
         const auto path = packaged::OpenAlias(Current, file);
         REQUIRE(validAliasProbe && aliasCalls == (goodAlias == 1 ? 1u : 2u));
         REQUIRE(bool(file) == (goodAlias != 0) && path.empty() == !file);
-        REQUIRE(aliasReads == aliasCalls && memory_fault::calls == 1 && memory_fault::bytes <= 512);
+        REQUIRE(aliasReads == aliasCalls && !memory_fault::calls);
         if (file) REQUIRE(WaitForSingleObject(file.value, 0) == WAIT_TIMEOUT);
     }
+    // The scoped alias can still point at a previous Store version. Verify
+    // the fallback independently at both sides of the inline path boundary.
+    staleScoped = true;
+    constexpr size_t inlineRoot = MAX_PATH - _countof(Scoped);
+    for (const auto units : {inlineRoot, inlineRoot + 1, size_t{500}}) {
+        const auto root = L"C:\\" + std::wstring(units - 3, L'字');
+        aliasRoot = root.c_str();
+        const auto expected = root + Unscoped;
+        const bool extended = units > inlineRoot;
+        aliasCalls = aliasReads = 0;
+        goodAlias = 2;
+        automation::Handle file;
+        {
+            memory_fault::Scope count;
+            const auto path = packaged::OpenAlias(Current, file);
+            REQUIRE(validAliasProbe && file && aliasCalls == 2 && aliasReads == 2);
+            REQUIRE(path.c_str() == expected && memory_fault::calls == (extended ? 1u : 0u));
+        }
+        if (extended) {
+            aliasCalls = aliasReads = 0;
+            memory_fault::Scope fail(0);
+            try {
+                packaged::OpenAlias(Current, file);
+                REQUIRE(false);
+            } catch (const std::bad_alloc&) {
+                REQUIRE(!file && !aliasCalls && !aliasReads);
+            }
+        }
+    }
+    staleScoped = false;
+    aliasRoot = DefaultRoot;
     const std::wstring oversized = L"C:\\" + std::wstring(650, L'x') + L"\\app\\ChatGPT.exe";
     aliasTarget = oversized.c_str();
     goodAlias = 2;
@@ -224,13 +285,13 @@ static int AliasPaths() {
         const auto path = packaged::OpenAlias(aliasTarget, file);
         const bool retry = status == ERROR_MORE_DATA || status == ERROR_INSUFFICIENT_BUFFER;
         REQUIRE(validAliasProbe && aliasCalls == 2 && aliasReads == (retry ? 3u : 2u));
-        REQUIRE(bool(file) == retry && path.empty() == !retry && memory_fault::calls == (retry ? 2u : 1u));
+        REQUIRE(bool(file) == retry && path.empty() == !retry && memory_fault::calls == (retry ? 1u : 0u));
     }
     {
         aliasShortError = ERROR_MORE_DATA;
         aliasCalls = aliasReads = 0;
         automation::Handle file;
-        memory_fault::Scope fail(1);
+        memory_fault::Scope fail(0);
         try {
             packaged::OpenAlias(aliasTarget, file);
             REQUIRE(false);
@@ -274,7 +335,7 @@ static HRESULT Make(const std::wstring& path, const std::wstring& target, const 
 }
 static int Verify(const std::wstring& path, const std::wstring& launcher, const std::wstring& args) {
     ComPtr<IShellLinkW> link; ComPtr<IPersistFile> persist; Values value;
-    REQUIRE(SUCCEEDED(Load(path, link, persist)));
+    REQUIRE(SUCCEEDED(Load(path.c_str(), link, persist)));
     REQUIRE(CorrectId(link.Get()));
     std::vector<wchar_t> text(Capacity);
     REQUIRE(SUCCEEDED(ReadLocation(link.Get(), value, text.data())) && Stable(value, launcher));
@@ -289,9 +350,9 @@ static int Verify(const std::wstring& path, const std::wstring& launcher, const 
 static unsigned backupQueries = 0;
 static HRESULT RepairFixture(const std::wstring& path, const std::wstring& backup,
     const std::wstring& launcher, const std::wstring& application) {
-    return RepairLink(path, launcher, application, [&] {
+    return RepairLink(path.c_str(), launcher.c_str(), application, [&](auto& out) {
         ++backupQueries;
-        return backup;
+        return backup.size() < _countof(out) && !wcscpy_s(out, backup.c_str());
     });
 }
 
@@ -306,7 +367,7 @@ static int DynamicLocation(const std::wstring& root, const std::wstring& launche
     {
         ComPtr<IShellLinkW> link; ComPtr<IPersistFile> persist; ComPtr<IShellLinkDataList> data;
         DWORD flags = 0;
-        REQUIRE(SUCCEEDED(Load(path, link, persist)) && SUCCEEDED(link.As(&data)) && SUCCEEDED(data->GetFlags(&flags)));
+        REQUIRE(SUCCEEDED(Load(path.c_str(), link, persist)) && SUCCEEDED(link.As(&data)) && SUCCEEDED(data->GetFlags(&flags)));
         EXP_SZ_LINK icon{};
         icon.cbSize = sizeof(icon);
         icon.dwSignature = EXP_SZ_ICON_SIG;
@@ -320,7 +381,7 @@ static int DynamicLocation(const std::wstring& root, const std::wstring& launche
     }
     {
         ComPtr<IShellLinkW> link; ComPtr<IPersistFile> persist;
-        REQUIRE(SUCCEEDED(Load(path, link, persist)) && StableLocation(link.Get(), launcher));
+        REQUIRE(SUCCEEDED(Load(path.c_str(), link, persist)) && StableLocation(link.Get(), launcher));
         REQUIRE(!StableHint::StaticLocation(link.Get()));
     }
     const auto writes = hint.writes, com = hint.com;
@@ -331,10 +392,50 @@ static int DynamicLocation(const std::wstring& root, const std::wstring& launche
     // It must be normalized via Shell instead of seeding a static hint.
     REQUIRE(SetEnvironmentVariableW(name, root.c_str()));
     REQUIRE(SUCCEEDED(Make(path, launcher, L"", AppId, launcher.c_str(), 0, variable)));
-    REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK && hint.writes == writes);
+    REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK && hint.writes == writes + 1);
     REQUIRE(SetEnvironmentVariableW(name, (root + L"\\changed").c_str()));
     REQUIRE(Verify(path, launcher, L"") == 0);
     REQUIRE(SetEnvironmentVariableW(name, nullptr));
+    return 0;
+}
+
+static int RepairPressure(const std::wstring& root, const std::wstring& launcher) {
+    const auto path = root + L"\\ChatGPT.lnk";
+    const auto backup = root + L"\\ChatGPTProxyLauncher\\TaskbarShortcut.original.lnk";
+    const std::wstring args = L"--test \"中文 空格\" \"\"";
+    folderPath = root.c_str();
+    modulePath = launcher.c_str();
+    REQUIRE(SUCCEEDED(Make(path, Old, args)));
+    const auto original = Bytes(path);
+    RepairTaskbarShortcut(Current);
+    REQUIRE(!original.empty() && Bytes(backup) == original && Verify(path, launcher, args) == 0);
+    // Measure once with the existing backup, then fail each allocation in
+    // turn. Include the reload of the staged link and the backup check.
+    REQUIRE(CopyFileW(backup.c_str(), path.c_str(), FALSE));
+    {
+        memory_fault::Scope count;
+        RepairTaskbarShortcut(Current);
+    }
+    const auto allocations = memory_fault::calls;
+    REQUIRE(allocations && Verify(path, launcher, args) == 0);
+    const auto previousMoves = moves, previousLocks = stageLocks, previousNotices = notifications;
+    REQUIRE(CopyFileW(backup.c_str(), path.c_str(), FALSE));
+    hint.size = 0;
+    for (size_t i = 0; i < allocations; ++i) {
+        {
+            memory_fault::Scope fail(static_cast<std::ptrdiff_t>(i));
+            RepairTaskbarShortcut(Current);
+        }
+        REQUIRE(memory_fault::calls == i + 1 && moves == previousMoves && notifications == previousNotices);
+        REQUIRE(!hint.size && Bytes(path) == original && Bytes(backup) == original);
+        Handle exclusive;
+        exclusive.h = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(exclusive.h != INVALID_HANDLE_VALUE);
+    }
+    REQUIRE(stageLocks > previousLocks);
+    RepairTaskbarShortcut(Current);
+    REQUIRE(Verify(path, launcher, args) == 0 && Bytes(backup) == original && hint.size == sizeof(hint.digest));
+    printf("Taskbar repair allocation failures checked: %zu\n", allocations);
     return 0;
 }
 
@@ -382,10 +483,13 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(!StableHint::KnownIcon(icon));
     RepairTaskbarShortcut(Current);
     REQUIRE(folderCalls == 1 && networkProbes == 0);
-    REQUIRE(InFolder(FOLDERID_LocalAppData, L"\\backup").empty());
+    wchar_t joined[MAX_PATH];
+    REQUIRE(!InFolder(FOLDERID_LocalAppData, L"\\backup", joined));
     folderPath = L"C:\\";
-    REQUIRE(InFolder(FOLDERID_Programs, L"\\item").empty());
-    REQUIRE(InFolder(FOLDERID_LocalAppData, L"\\backup") == L"C:\\\\backup");
+    REQUIRE(!InFolder(FOLDERID_Programs, L"\\item", joined));
+    REQUIRE(InFolder(FOLDERID_LocalAppData, L"\\backup", joined) && !wcscmp(joined, L"C:\\\\backup"));
+    REQUIRE(InFolder(FOLDERID_LocalAppData, std::wstring(MAX_PATH - 4, L'x'), joined) && wcslen(joined) == MAX_PATH - 1);
+    REQUIRE(!InFolder(FOLDERID_LocalAppData, std::wstring(MAX_PATH - 3, L'x'), joined));
     LocalDrives drives;
     REQUIRE(drives.Accept(L"C:\\item") && drives.Accept(L"c:\\other") && driveChecks == 1);
     mappedDrive = argv[1][0] == L'z' || argv[1][0] == L'Z' ? L'Y' : L'Z';
@@ -442,7 +546,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     placeholder = 0;
     driveChecks = 0;
-    REQUIRE(RepairLink(path, launcher, Current, [&] { return redirected + L"\\backup.lnk"; }) == S_FALSE);
+    REQUIRE(RepairLink(path.c_str(), launcher.c_str(), Current, [&](auto& out) {
+        return !wcscpy_s(out, (redirected + L"\\backup.lnk").c_str());
+    }) == S_FALSE);
     REQUIRE(driveChecks == 2 && networkProbes == 0 && Bytes(path) == original && !moves && !copies);
     REQUIRE(RepairFixture(path, backup, redirected + L"\\launcher.exe", Current) == S_FALSE);
     REQUIRE(networkProbes == 0 && !backupQueries);
@@ -450,7 +556,7 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)) && Bytes(path) == original);
     failCopy = false; failMove = true;
     REQUIRE(FAILED(RepairFixture(path, backup, launcher, Current)) && Bytes(path) == original);
-    REQUIRE(Bytes(backup) == original && notifications == 0 && backupQueries == 2);
+    REQUIRE(Bytes(backup) == original && notifications == 0 && backupQueries == 2 && !hint.writes);
     failMove = false;
     REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
     REQUIRE(Verify(path, launcher, args) == 0 && backupQueries == 3);
@@ -458,14 +564,24 @@ int wmain(int argc, wchar_t** argv) {
     const auto stable = Bytes(path); const unsigned moved = moves, copied = copies;
     const std::wstring application(Current);
     const auto firstCom = hint.com;
-    REQUIRE(!hint.writes && hint.valid);
+    REQUIRE(hint.writes == 1 && hint.valid && stageLocks == 3);
     {
         driveChecks = attributeChecks = 0;
         memory_fault::Scope fail(0);
         REQUIRE(RepairFixture(path, backup, launcher, application) == S_FALSE);
         REQUIRE(memory_fault::calls == 0 && driveChecks == 1 && attributeChecks == 1);
     }
-    REQUIRE(hint.com == firstCom + 1 && hint.writes == 1 && hint.size == sizeof(hint.digest));
+    REQUIRE(hint.com == firstCom && hint.writes == 1 && hint.size == sizeof(hint.digest));
+    // Include the public entry's folder lookup and path construction. A
+    // swallowed bad_alloc would leave the read count unchanged.
+    folderPath = root.c_str();
+    modulePath = launcher.c_str();
+    const auto beforeEntry = hint.reads;
+    {
+        memory_fault::Scope fail(0);
+        RepairTaskbarShortcut(Current);
+        REQUIRE(!memory_fault::calls && hint.reads == beforeEntry + 1 && hint.com == firstCom);
+    }
     const auto stableReads = hint.reads;
     WIN32_FILE_ATTRIBUTE_DATA beforeTime{}, afterTime{};
     REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &beforeTime));
@@ -480,7 +596,7 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &afterTime));
     REQUIRE(CompareFileTime(&beforeTime.ftLastWriteTime, &afterTime.ftLastWriteTime) == 0);
     REQUIRE(Bytes(path) == stable && moves == moved && copies == copied && notifications == 1 && backupQueries == 3);
-    REQUIRE(hint.reads == stableReads + 100 && hint.com == firstCom + 1 && hint.writes == 1);
+    REQUIRE(hint.reads == stableReads + 100 && hint.com == firstCom && hint.writes == 1);
     printf("Unchanged shortcut check: %.3f ms mean (100 in-process calls; excludes process startup).\n",
         (end.QuadPart - begin.QuadPart) * 1000.0 / frequency.QuadPart / 100.0);
     // Mismatches, invalid data and access failures never suppress the Shell check.
@@ -563,7 +679,22 @@ int wmain(int argc, wchar_t** argv) {
         }
         REQUIRE(RepairFixture(path, backup, launcher, application) == S_OK);
         REQUIRE(Verify(path, launcher, args) == 0 && Bytes(backup) == original);
-        REQUIRE(RepairFixture(path, backup, launcher, application) == S_FALSE && checkStable(true));
+        REQUIRE(checkStable(true));
+    }
+    // Failure to lock the staging file or persist its digest cannot block
+    // repair. The first subsequent observation must do a full Shell check.
+    for (bool denyLock : {true, false}) {
+        REQUIRE(SUCCEEDED(Make(path, Old, args)));
+        const auto previousLocks = stageLocks;
+        const auto previousWrites = hint.writes;
+        hint.size = 0;
+        denyStageLock = denyLock;
+        hint.denyWrite = !denyLock;
+        REQUIRE(RepairFixture(path, backup, launcher, application) == S_OK);
+        denyStageLock = hint.denyWrite = false;
+        REQUIRE(stageLocks == previousLocks + 1 && hint.writes == previousWrites && !hint.size);
+        REQUIRE(Verify(path, launcher, args) == 0 && Bytes(backup) == original);
+        REQUIRE(checkStable(false) && checkStable(true));
     }
     // Simulate the updater replacing the link; keep the first backup untouched.
     for (const auto& sample : { std::wstring(), args, std::wstring(8191, L'中') }) {
@@ -598,6 +729,7 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(Bytes(corrupt) == corruptBytes);
     REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
     REQUIRE(DynamicLocation(root, launcher) == 0);
+    REQUIRE(RepairPressure(root, launcher) == 0);
     REQUIRE(hint.valid && hint.opens == hint.closes);
     printf("PASS: taskbar shortcut repair (%u checks); real user shortcuts untouched.\n", checks);
     return 0;

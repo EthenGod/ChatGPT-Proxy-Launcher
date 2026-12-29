@@ -113,7 +113,7 @@ static void TestNotifyLaunch(const RunOptions& options, notice::Stage stage, DWO
 
 enum class Scenario { Normal, Empty, GrowOnce, GrowAlways, PathGoneOnce, PathGoneAlways,
     MissingExe, Denied, Directory, HugeCount, UnexpectedSuccess, BadIdentity, ResourcesOnly,
-    Single, LargeList, LargeIdentity, HugeIdentity };
+    Single, LargeList, IncompleteList, LargeIdentity, GrowingIdentity, HugeIdentity, ExcessIdentity };
 static bool fakePackages = false, fakeCreate = false;
 static Scenario scenario = Scenario::Normal;
 static unsigned messageCalls = 0;
@@ -152,7 +152,8 @@ static const std::vector<std::wstring>& Packages() {
     if (scenario == Scenario::ResourcesOnly) return resources;
     if (scenario == Scenario::PathGoneOnce && packageCalls > 1) return updated;
     if (scenario == Scenario::Single) return single;
-    if (scenario == Scenario::LargeList || scenario == Scenario::GrowOnce || scenario == Scenario::GrowAlways)
+    if (scenario == Scenario::LargeList || scenario == Scenario::IncompleteList ||
+        scenario == Scenario::GrowOnce || scenario == Scenario::GrowAlways)
         return large;
     return multiple;
 }
@@ -173,6 +174,7 @@ static LONG WINAPI TestPackages(PCWSTR family, UINT32* count, PWSTR* names, UINT
         return ERROR_INSUFFICIENT_BUFFER;
     }
     for (size_t i = 0; i < packages.size(); ++i) {
+        if (scenario == Scenario::IncompleteList && i + 1 == packages.size()) break;
         names[i] = buffer;
         CopyMemory(buffer, packages[i].c_str(), (packages[i].size() + 1) * sizeof(wchar_t));
         buffer += packages[i].size() + 1;
@@ -184,8 +186,10 @@ static LONG WINAPI TestPackages(PCWSTR family, UINT32* count, PWSTR* names, UINT
 static LONG WINAPI TestIdentity(PCWSTR name, UINT32 flags, UINT32* length, BYTE* buffer) {
     ++identityCalls;
     if (scenario == Scenario::HugeIdentity) { *length = 131073; return ERROR_INSUFFICIENT_BUFFER; }
-    if (scenario == Scenario::LargeIdentity && *length < 1024) {
-        *length = 1024;
+    if (scenario == Scenario::ExcessIdentity) { ++*length; return ERROR_SUCCESS; }
+    const UINT32 needed = scenario == Scenario::GrowingIdentity && !wcscmp(name, Newest) ? 2048u : 1024u;
+    if ((scenario == Scenario::LargeIdentity || scenario == Scenario::GrowingIdentity) && *length < needed) {
+        *length = needed;
         return ERROR_INSUFFICIENT_BUFFER;
     }
     return PackageIdFromFullName(name, flags, length, buffer);
@@ -288,7 +292,8 @@ static int CheckLookup() {
     const Case cases[] = {
         { Scenario::Normal, 0, 1 }, { Scenario::Empty, ERROR_NOT_FOUND, 1 },
         { Scenario::LargeList, 0, 2 }, { Scenario::LargeIdentity, 0, 1 },
-        { Scenario::HugeIdentity, ERROR_INVALID_DATA, 1 },
+        { Scenario::GrowingIdentity, 0, 1 }, { Scenario::HugeIdentity, ERROR_INVALID_DATA, 1 },
+        { Scenario::IncompleteList, ERROR_INVALID_DATA, 2 }, { Scenario::ExcessIdentity, ERROR_INVALID_DATA, 1 },
         { Scenario::GrowOnce, 0, 4 }, { Scenario::GrowAlways, ERROR_RETRY, 6 },
         { Scenario::PathGoneOnce, 0, 2 }, { Scenario::PathGoneAlways, ERROR_NOT_FOUND, 3 },
         { Scenario::MissingExe, ERROR_FILE_NOT_FOUND, 3 }, { Scenario::Denied, ERROR_ACCESS_DENIED, 1 },
@@ -307,6 +312,10 @@ static int CheckLookup() {
         REQUIRE(liveAllocations == 0);
         REQUIRE(packageCalls == item.calls);
         if (scenario == Scenario::Normal) REQUIRE(identityCalls == Packages().size() && allocationCalls == 0);
+        if (scenario == Scenario::LargeIdentity || scenario == Scenario::GrowingIdentity) {
+            const unsigned growths = scenario == Scenario::LargeIdentity ? 1u : 2u;
+            REQUIRE(identityCalls == Packages().size() + growths && allocationCalls == growths);
+        }
         if (!item.result) {
             REQUIRE(selected == (scenario == Scenario::PathGoneOnce ? Updated : Newest));
             REQUIRE(wcscmp(path, L"C:\\Launcher Test\\Package\\app\\ChatGPT.exe") == 0);
@@ -318,7 +327,7 @@ static int CheckLookup() {
     scenario = Scenario::Normal;
     REQUIRE(FindExecutable(path, 2) == ERROR_INSUFFICIENT_BUFFER);
     REQUIRE(FindExecutable(path, 30) == ERROR_FILENAME_EXCED_RANGE);
-    for (auto overflow : { Scenario::LargeList, Scenario::LargeIdentity }) {
+    for (auto overflow : { Scenario::LargeList, Scenario::LargeIdentity, Scenario::GrowingIdentity }) {
         scenario = overflow;
         failAllocation = allocationCalls = 0;
         REQUIRE(FindExecutable(path, _countof(path)) == 0 && allocationCalls > 0);

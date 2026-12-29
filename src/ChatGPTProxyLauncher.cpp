@@ -34,21 +34,25 @@ static bool PathChanged(DWORD error) {
 
 static DWORD NewestPackage(PWSTR const* names, UINT32 count, PCWSTR& newest) {
     UINT64 newestVersion = 0;
+    // Retain only the winning name from the enumeration, never pointers into
+    // the decoded identity. Reuse any larger scratch space within this lookup.
+    alignas(PACKAGE_ID) BYTE local[512];
+    BYTE* data = local;
+    UINT32 capacity = sizeof(local);
+    std::optional<Buffer> overflow;
     for (UINT32 i = 0; i < count; ++i) {
         if (!names[i]) return ERROR_INVALID_DATA;
-        alignas(PACKAGE_ID) BYTE local[512];
-        BYTE* data = local;
-        UINT32 bytes = sizeof(local);
-        std::optional<Buffer> overflow;
+        UINT32 bytes = capacity;
         LONG result = PackageIdFromFullName(names[i], PACKAGE_INFORMATION_BASIC, &bytes, data);
         if (result == ERROR_INSUFFICIENT_BUFFER) {
-            if (bytes <= sizeof(local) || bytes > 131072) return ERROR_INVALID_DATA;
+            if (bytes <= capacity || bytes > 131072) return ERROR_INVALID_DATA;
+            capacity = bytes;
             data = static_cast<BYTE*>(overflow.emplace(bytes).get());
             if (!data) return ERROR_NOT_ENOUGH_MEMORY;
             result = PackageIdFromFullName(names[i], PACKAGE_INFORMATION_BASIC, &bytes, data);
         }
         if (result != ERROR_SUCCESS) return result;
-        if (bytes < sizeof(PACKAGE_ID)) return ERROR_INVALID_DATA;
+        if (bytes < sizeof(PACKAGE_ID) || bytes > capacity) return ERROR_INVALID_DATA;
         const auto* id = reinterpret_cast<const PACKAGE_ID*>(data);
         if (!id->name || !id->publisherId || !id->resourceId) return ERROR_INVALID_DATA;
         if (wcscmp(id->name, L"OpenAI.Codex") || wcscmp(id->publisherId, L"2p2nqsd0c76g0")
@@ -79,6 +83,7 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* sta
             stringCapacity = characters;
             names = static_cast<PWSTR*>(overflow.emplace(count * sizeof(PWSTR) + characters * sizeof(wchar_t)).get());
             if (!names) return ERROR_NOT_ENOUGH_MEMORY;
+            ZeroMemory(names, nameCapacity * sizeof(PWSTR)); // Same missing-entry guard as localNames.
             auto* strings = reinterpret_cast<PWSTR>(names + nameCapacity);
             result = GetPackagesByPackageFamily(Family, &count, names, &characters, strings);
             if (result == ERROR_INSUFFICIENT_BUFFER) { lastError = ERROR_RETRY; continue; }

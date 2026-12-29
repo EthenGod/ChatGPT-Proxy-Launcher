@@ -8,6 +8,7 @@
 #include <winioctl.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -44,8 +45,17 @@ inline bool MatchesAlias(const AliasBlock<Capacity>& data, DWORD bytes, PCWSTR e
     return true;
 }
 
+// Own the selected path until CreateProcessW returns. A normal WindowsApps
+// path needs no C++ heap allocation, including the second (unscoped) probe.
+struct AliasPath {
+    wchar_t local[MAX_PATH]{};
+    std::unique_ptr<wchar_t[]> extended;
+    PCWSTR c_str() const noexcept { return extended ? extended.get() : local; }
+    bool empty() const noexcept { return !*c_str(); }
+};
+
 // Keep the checked file open without write/delete sharing until CreateProcessW returns.
-inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
+inline AliasPath OpenAlias(PCWSTR executable, automation::Handle& file) {
     file.Reset();
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &raw);
@@ -54,18 +64,26 @@ inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
     constexpr wchar_t directory[] = L"\\Microsoft\\WindowsApps\\";
     constexpr wchar_t alias[] = L"chatgpt-desktop.exe";
     const size_t local = wcslen(raw);
-    std::wstring path;
-    path.reserve(local + _countof(directory) - 1 + _countof(Family) + _countof(alias) - 1);
-    path.append(raw, local).append(directory);
-    const size_t root = path.size();
+    // The family terminator is replaced by a slash in the longer form.
+    const size_t root = local + _countof(directory) - 1;
+    const size_t units = root + _countof(Family) + _countof(alias);
+    AliasPath path;
+    if (units > _countof(path.local)) path.extended.reset(new wchar_t[units]);
+    auto* text = path.extended ? path.extended.get() : path.local;
+    CopyMemory(text, raw, local * sizeof(wchar_t));
+    CopyMemory(text + local, directory, sizeof(directory));
     // The four normal fields fit in 1 KiB. Never parse a partial driver
     // response. Retry larger data on the same locked handle.
     SmallAlias localData;
     std::unique_ptr<AliasData> large;
     for (const bool scoped : {true, false}) {
-        path.resize(root);
-        if (scoped) path.append(Family).push_back(L'\\');
-        path.append(alias);
+        auto* leaf = text + root;
+        if (scoped) {
+            CopyMemory(leaf, Family, sizeof(Family));
+            leaf[_countof(Family) - 1] = L'\\';
+            leaf += _countof(Family);
+        }
+        CopyMemory(leaf, alias, sizeof(alias));
         automation::Handle probe(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!probe) continue;
