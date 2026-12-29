@@ -103,10 +103,10 @@ void NotifyAvailable(const Recommendation& choice,ULONGLONG now) {
         if (Toast(choice) && !choice.important) SetTime(delivered.c_str(),now);
     } catch (...) { /* A disabled or unavailable notifier is not a network failure. */ }
 }
-void CheckFailed(ULONGLONG now,bool expired) noexcept {
-    CheckAttempt::Failure(now,ReadTime(L"Failures"),api::Transport::RetryMs(),expired,SetTime,SetRate);
+void CheckFailed(ULONGLONG now,bool expired,const RateWriter& rate) noexcept {
+    CheckAttempt::Failure(now,ReadTime(L"Failures"),api::Transport::RetryMs(),expired,SetTime,
+        [&](ULONGLONG until) noexcept { rate.Set(until); });
 }
-void CheckTimedOut(ULONGLONG now) noexcept { CheckFailed(now,true); }
 int CheckInstalled() {
     const CheckAttempt attempt{GetTickCount64()};
     Require(Env(L"CGL_ENTRY_ID")==CheckerId && Env(L"CGL_CHAIN_PROTOCOL")==L"1");
@@ -117,6 +117,8 @@ int CheckInstalled() {
     Schedule schedule{};
     ULONGLONG now=0;
     std::wstring version;
+    RateWriter rate; // Outlives the timer and its callback.
+    const auto timedOut=[&](ULONGLONG time) noexcept { CheckFailed(time,true,rate); };
     std::optional<CheckDeadline> timer;
     {
         const auto file=PathVariable(L"CGL_CONTEXT_FILE");
@@ -131,19 +133,24 @@ int CheckInstalled() {
         if (!Scheduled(schedule,now,ReadTime)) return 0;
         const auto until=RateUntil();
         if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
+        const auto& image=payload.At(L"launcher").At(L"path").String();
+        Require(!image.empty());
+        const bool writable=rate.Open();
         const auto remaining=attempt.Remaining(GetTickCount64());
-        if (!remaining) { CheckTimedOut(Now()); return 0; }
+        if (!remaining) { timedOut(Now()); return 0; }
         // Cover version I/O, WinHTTP resolution and notification startup. All
         // three can stall beyond the per-request network timeout.
-        timer.emplace([](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) noexcept {
-            CheckTimedOut(Now());
+        if (writable) timer.emplace([](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
+            CheckFailed(Now(),true,*static_cast<const RateWriter*>(context));
             ExitProcess(0);
-        },nullptr,remaining);
-        if (!*timer) return 2;
-        version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
-        Require(!version.empty());
+        },&rate,remaining);
+        if (timer && *timer) {
+            try { version=automation::ReadAppVersion(image,true); }
+            catch (...) { /* Treat failed version I/O like an unreadable image. */ }
+        }
     }
     try {
+        Require(!version.empty());
         if (const auto remaining=attempt.Remaining(GetTickCount64())) {
             api::Transport get((std::min)(remaining,4500UL));
             NotifyAvailable(Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version)),now);
@@ -151,10 +158,11 @@ int CheckInstalled() {
         // Drain the callback before either result is recorded and while the
         // instance lock is still held. Never mark a stalled notification done.
         timer.reset();
-        attempt.Finish(schedule,GetTickCount64(),Now(),SetTime,CheckTimedOut);
+        attempt.Finish(schedule,GetTickCount64(),Now(),SetTime,timedOut);
     } catch (...) {
         timer.reset();
-        CheckFailed(Now(),!attempt.Remaining(GetTickCount64()));
+        CheckFailed(Now(),!attempt.Remaining(GetTickCount64()),rate);
+        if (version.empty()) return 2;
     }
     return 0;
 }

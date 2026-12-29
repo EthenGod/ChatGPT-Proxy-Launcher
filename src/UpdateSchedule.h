@@ -43,28 +43,62 @@ inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
     try { return static_cast<ULONGLONG>(data.At(key).Integer(0,LLONG_MAX)); }
     catch (...) { return 0; }
 }
-inline ULONGLONG RateUntil() { return Time(Read(L"Rate"),L"until"); }
 // Same wire format as Write("Rate", ...). The deadline callback must not
 // construct a JSON tree or depend on the heap of the stalled operation.
+inline constexpr std::string_view RatePrefix="{\"until\":";
 inline std::string_view RateBytes(ULONGLONG until, char (&bytes)[40]) noexcept {
-    constexpr char prefix[]="{\"until\":";
-    constexpr auto start=sizeof(prefix)-1;
+    constexpr auto start=RatePrefix.size();
     static_assert(start+20+2<=sizeof(bytes));
-    CopyMemory(bytes,prefix,start);
+    CopyMemory(bytes,RatePrefix.data(),start);
     auto end=std::to_chars(bytes+start,bytes+sizeof(bytes)-2,until).ptr;
     *end++='}';
     *end++='\n';
     return {bytes,static_cast<size_t>(end-bytes)};
 }
-inline bool SetRate(ULONGLONG until) noexcept {
-    char buffer[40];
-    const auto bytes=RateBytes(until,buffer);
-    return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,L"Rate",REG_BINARY,
-        bytes.data(),static_cast<DWORD>(bytes.size()))==ERROR_SUCCESS;
+inline ULONGLONG DecodeRate(std::string_view bytes) noexcept {
+    if (bytes.size()<=RatePrefix.size()+2 || bytes.substr(0,RatePrefix.size())!=RatePrefix ||
+        bytes.substr(bytes.size()-2)!="}\n") return 0;
+    const auto first=bytes.data()+RatePrefix.size(), last=bytes.data()+bytes.size()-2;
+    if (*first=='0') return 0;
+    ULONGLONG until{};
+    const auto result=std::from_chars(first,last,until);
+    return result.ec==std::errc{} && result.ptr==last && until<=LLONG_MAX ? until : 0;
+}
+inline ULONGLONG RateUntil() noexcept {
+    char bytes[40]; DWORD size=sizeof(bytes);
+    return RegGetValueW(HKEY_CURRENT_USER,SettingsKey,L"Rate",RRF_RT_REG_BINARY,nullptr,bytes,&size)==ERROR_SUCCESS
+        && size<=sizeof(bytes) ? DecodeRate({bytes,size}) : 0;
 }
 inline bool Backoff(ULONGLONG now,ULONGLONG until,ULONGLONG maximum=86400) {
     return until>now && until-now<=maximum;
 }
+// Both setup and the one-shot checker can receive a limit at the same time.
+// Open before arming the watchdog. Only serialize the read/extend/write step.
+struct RateWriter {
+    automation::Handle gate;
+    bool Open() noexcept try {
+        if (!gate) automation::OpenUserMutex(L"UpdateRate",gate.value);
+        return static_cast<bool>(gate);
+    } catch (...) { return false; }
+    template<class Load,class Save>
+    bool Extend(ULONGLONG now,ULONGLONG until,Load load,Save save) const noexcept {
+        if (!gate || !Backoff(now,until)) return false;
+        const auto wait=WaitForSingleObject(gate.value,50);
+        if (wait!=WAIT_OBJECT_0 && wait!=WAIT_ABANDONED) return false;
+        const auto previous=load();
+        const bool saved=(previous>=until && Backoff(now,previous)) || save(until);
+        ReleaseMutex(gate.value);
+        return saved;
+    }
+    bool Set(ULONGLONG until) const noexcept {
+        return Extend(Now(),until,RateUntil,[](ULONGLONG deadline) noexcept {
+            char buffer[40];
+            const auto bytes=RateBytes(deadline,buffer);
+            return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,L"Rate",REG_BINARY,
+                bytes.data(),static_cast<DWORD>(bytes.size()))==ERROR_SUCCESS;
+        });
+    }
+};
 // The checker and the dispatcher must agree on the range and on the clock.
 // Changing channel must not inherit the previous channel's successful check.
 struct Schedule {

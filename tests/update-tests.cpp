@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include <chrono>
+#include <thread>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
@@ -166,7 +167,46 @@ int DeadlineChecks() {
         auto value=automation::Json::Object(); value[L"until"]=automation::Json::Number(until);
         const auto encoded=automation::WriteJson(value);
         memory_fault::Scope fail(0);
-        TEST(updates::RateBytes(until,buffer)==encoded && !updates::api::Transport::RetryMs() && !memory_fault::calls);
+        TEST(updates::RateBytes(until,buffer)==encoded && updates::DecodeRate(encoded)==until &&
+            !updates::api::Transport::RetryMs() && !memory_fault::calls);
+    }
+    for (const auto malformed : {"","{\"until\":0x1}\n","{\"until\":01}\n","{\"until\":}\n",
+            "{\"until\":-1}\n","{\"until\":9223372036854775808}\n","{\"until\":18446744073709551616}\n",
+            "{\"until\":5,\"until\":50}\n","{\"until\":6}\nX","{\"until\":7}"})
+        TEST(!updates::DecodeRate(malformed));
+    {
+        // Real mutex, private test storage. A later short limit cannot replace
+        // a concurrent longer one, even under allocation failure.
+        updates::RateWriter writer;
+        unsigned writes=0;
+        ULONGLONG limit=0;
+        const auto extend=[&](ULONGLONG next) {
+            return writer.Extend(now,next,[&]{return limit;},[&](ULONGLONG value) {
+                limit=value; ++writes; return true;
+            });
+        };
+        TEST(!extend(now+1) && !writes);
+        writer.gate.Reset(CreateMutexW(nullptr,FALSE,nullptr));
+        TEST(writer.gate);
+        {
+            memory_fault::Scope fail(0);
+            TEST(extend(now+3600) && extend(now+60) && limit==now+3600 && writes==1);
+            TEST(!extend(now) && !extend(now+86401) && writes==1 && !memory_fault::calls);
+        }
+        limit=now+86401; // Damaged timestamp or backward clock jump.
+        TEST(extend(now+60) && limit==now+60 && writes==2);
+        TEST(WaitForSingleObject(writer.gate.value,0)==WAIT_OBJECT_0);
+        bool saved=false;
+        std::thread busy([&]{ saved=extend(now+120); });
+        busy.join();
+        TEST(ReleaseMutex(writer.gate.value) && !saved && writes==2);
+        std::thread abandoned([&]{ WaitForSingleObject(writer.gate.value,2000); });
+        abandoned.join();
+        TEST(extend(now+180) && writes==3);
+        std::thread setup([&]{ extend(now+3600); });
+        extend(now+300);
+        setup.join();
+        TEST(limit==now+3600);
     }
     // The timer, a delayed success and an exception following a rate-limited
     // peer must never cut that peer's retry window short. No real registry.
