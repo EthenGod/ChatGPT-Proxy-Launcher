@@ -68,6 +68,57 @@ if (!$notice.Contains($chinese.strings.'notice.timeout') -or !$notice.Contains('
     throw 'Notice catalog must be independent and preserve the Chinese fallback'
 }
 
+# Cargo invalidates the native archive on a timestamp change, even when the bytes match.
+$work = Join-Path $fixture 'work'
+$catalogs = @{
+    'LocalizationData.h' = $header
+    'NoticeLocalizationData.h' = $notice
+    'LauncherLocalizationData.h' = $launcher
+    'UpdateLocalizationData.h' = $update
+}
+$stamp = [datetime]::new(2001, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+foreach ($name in $catalogs.Keys) {
+    $path = Join-Path $work $name
+    if (!$catalogs[$name].EndsWith("`r`n") -or
+        ![Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($path), $utf8.GetBytes($catalogs[$name]))) {
+        throw "Expected UTF-8 without BOM and a trailing CRLF: $name"
+    }
+    [IO.File]::SetLastWriteTimeUtc($path, $stamp)
+}
+& $tool -ProjectRoot $fixture -Generate | Out-Null
+foreach ($name in $catalogs.Keys) {
+    if ([IO.File]::GetLastWriteTimeUtc((Join-Path $work $name)) -ne $stamp) { throw "Rewrote unchanged $name" }
+}
+
+# A same-length edit, a BOM and a missing final newline must all be repaired.
+$damaged = $utf8.GetBytes($header)
+$damaged[3] = 0xff
+[IO.File]::WriteAllBytes((Join-Path $work 'LocalizationData.h'), $damaged)
+[IO.File]::WriteAllText((Join-Path $work 'NoticeLocalizationData.h'), $notice, [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText((Join-Path $work 'LauncherLocalizationData.h'), $launcher.TrimEnd(), $utf8)
+$french.strings['ui.update.available'] = 'Revision {tag}'
+[IO.File]::WriteAllText((Join-Path $directory 'fr-FR.json'), ($french | ConvertTo-Json -Depth 5), $utf8)
+& $tool -ProjectRoot $fixture -Generate | Out-Null
+foreach ($name in 'LocalizationData.h', 'NoticeLocalizationData.h', 'LauncherLocalizationData.h') {
+    if (![Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes((Join-Path $work $name)), $utf8.GetBytes($catalogs[$name]))) {
+        throw "Failed to restore exact bytes: $name"
+    }
+}
+if (![IO.File]::ReadAllText((Join-Path $work 'UpdateLocalizationData.h')).Contains('L"Revision {tag}"')) {
+    throw 'Changed translation did not reach the update catalog'
+}
+
+# Redirect just this fixture's output folder. The generator must reject it before reading any header.
+$redirect = Join-Path $fixture 'redirect'
+$null = [IO.Directory]::CreateDirectory($redirect)
+$null = New-Item -ItemType Junction -Path (Join-Path $redirect 'work') -Target $work
+$null = New-Item -ItemType Junction -Path (Join-Path $redirect 'locales') -Target $directory
+[IO.File]::Copy((Join-Path $fixture 'setup.ps1'), (Join-Path $redirect 'setup.ps1'))
+try {
+    & $tool -ProjectRoot $redirect -Generate | Out-Null
+    throw 'Accepted a redirected output directory'
+} catch { if ($_.Exception.Message -notlike '*Redirected localization output*') { throw } }
+
 # Execute just the generated data and pure language helpers; never download, launch or change user settings.
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $fixture 'setup.ps1'), [ref]$tokens, [ref]$errors)
