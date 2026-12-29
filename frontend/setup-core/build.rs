@@ -38,23 +38,9 @@ fn main() {
     host_contract(root);
     // Keep the same C ABI and compatibility UI in every Windows host. No WinMain here.
     let sources = [
-        "Localization",
-        "SetupCore",
-        "SetupArguments",
-        "CodexEnv",
-        "AutomationJson",
-        "AutomationIO",
-        "DeploymentDiscovery",
-        "SetupCommandLine",
-        "CompanionManifest",
-        "CompanionRegistry",
-        "StartupIntegration",
-        "SetupBridge",
-        "SetupProgramIcons",
-        "SetupUiServices",
-        "ChatGPTLauncherSetup",
-        "ProxyDetection",
-        "CodexClose",
+        include_str!("../../tools/native/shared.rsp"),
+        include_str!("../../tools/native/setup.rsp"),
+        include_str!("../../tools/native/bridge.rsp"),
     ];
     let mut native = cc::Build::new();
     native
@@ -65,8 +51,8 @@ fn main() {
     for flag in include_str!("../../tools/msvc-common.rsp").lines() {
         native.flag(flag);
     }
-    for name in sources {
-        native.file(root.join(format!("src/{name}.cpp")));
+    for list in sources {
+        native.files(list.lines().map(|file| root.join(file)));
     }
     native.compile("setup_native");
     for library in [

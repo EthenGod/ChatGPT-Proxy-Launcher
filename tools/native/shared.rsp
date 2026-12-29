@@ -1,0 +1,5 @@
+src\Localization.cpp
+src\AutomationJson.cpp
+src\AutomationIO.cpp
+src\DeploymentDiscovery.cpp
+src\CompanionManifest.cpp

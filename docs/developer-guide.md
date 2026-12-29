@@ -12,7 +12,10 @@
 
 新版在核对仓库、不可变发行和标签后，按完整提交号读取 `tools/release-level.json`。不从分支读取。旧附件存在时，用原来的五个字段重建字节，核对附件长度和 GitHub 公布的 SHA-256。冲突或缺少提交文件时停止检查。v1.4.2 及以前没有附件时按普通更新处理。
 
-[打包脚本](../release.ps1) 从干净的提交构建。先取回上一版标签。公开附件只有两个 EXE、源码 ZIP 和 SHA256SUMS.txt。仅 v1.5.1 正式版须内嵌 ChatRoute，自动加上 `launcher.update.json` 和 `chatroute.build.json`。之后两份文件只留在 `Releases/.evidence/v版本号`，不要上传。测试包使用全零提交号，不能发布。
+1. 定好版本与级别后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\release-version.ps1 -Sync`。它会同步原生版本、三个清单、前端包、锁文件和三语说明中的本版链接。省略 `-Sync` 只检查。再按本版实际变化改写[中文说明](release-upload.md)和两个译本。
+2. 运行 `release.cmd -TestPackage` 做隔离检查。测试包的提交号全为零，不能发布。需要内嵌 ChatRoute 时，先按[组件打包说明](chatroute.md)设置 `CHATGPT_CHATROUTE_PACKAGE`。
+3. 取回上一版标签。在干净的正式提交运行 [release.cmd](../release.cmd)。版本不一致、输出目录或证据目录已存在时，脚本在编译前停止。发布前再次核对标签、提交、四个附件和校验值。
+4. 只上传两个 EXE、源码 ZIP 和 `SHA256SUMS.txt`。`launcher.update.json` 和 `chatroute.build.json` 是本地核对记录，留在 `Releases/.evidence/v版本号`。正式版中文说明复制到 `Releases/README.md`，测试版复制到 `Releases/v版本号.md`。
 
 v1.5.0 的自动检查依赖旧清单。错过 v1.5.1 的用户可从 GitHub 下载最新配置器。旧的组件来源规则也依赖旧清单。未获独立审核的组件仍显示为已适配。
 
@@ -189,6 +192,7 @@ Send-CglReply -Context $context -Status ready
 | [tests/frontend/](../tests/frontend/) | 组件和界面交互测试 |
 | [tests/rust/](../tests/rust/) | Rust 桥接契约和内嵌资源测试 |
 | [tools/](../tools/) | 原生构建、翻译生成、核验和打包工具 |
+| [tools/native/](../tools/native/) | 启动器、配置器和静态分析共用的 C++ 编译清单 |
 | [.github/](../.github/) | GitHub 仓库配置 |
 | [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) | 问题反馈和功能建议表单 |
 | [.github/workflows/](../.github/workflows/) | 正式发布后通知发行索引的可选工作流 |
@@ -214,5 +218,6 @@ Send-CglReply -Context $context -Status ready
 | 迁移配置器界面 | [迁移边界与验收](ui-refactor.md#更换配置器外壳与控件)。用 `frontend/desktop.ps1 -Command core` 单测不依赖界面的 [Rust 服务](../frontend/setup-core/src/service.rs)。用 `-Command host-contract` 跑[独立宿主测试](../tests/rust/setup_host_contract.rs)。 |
 | 修改配置器的原生行为 | [entry.rs](../frontend/setup-core/src/entry.rs) 分流后台命令、兼容界面和默认窗口。[main.rs](../frontend/src-tauri/src/main.rs) 负责 Tauri 窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/setup-core/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
 | 修改部署和保存 | [SetupCommandLine.cpp](../src/SetupCommandLine.cpp) 解析后台请求。后台和图形界面共用 [SetupCore.cpp](../src/SetupCore.cpp) 的预检、写入和回滚逻辑。 |
+| 增加 C++ 源文件 | 在 [tools/native/](../tools/native/) 选一个清单。`shared` 由启动器和配置器共用，`launcher` 和 `setup` 分别供两者使用，`bridge` 连接界面。通知和更新程序单独构建。同步[源码包清单](../tools/release-sources.ps1)，[交付测试](../tests/delivery-tests.ps1)会检查重复和遗漏。 |
 | 修改下载、构建或打包流程 | [setup.ps1](../setup.ps1) 下载并调用配置器。[build.cmd](../build.cmd) 调用 [desktop.ps1](../frontend/desktop.ps1) 构建程序。[release.cmd](../release.cmd) 是生成本地发布附件的入口。 |
 | 运行检查 | [test-build.cmd](../tests/test-build.cmd) 运行隔离回归，[analyze.cmd](../tests/analyze.cmd) 运行静态分析。单独核对文档链接和示例用 [documentation-tests.ps1](../tests/documentation-tests.ps1)。 |

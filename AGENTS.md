@@ -30,7 +30,7 @@
 - 用户可见名称为 `ChatGPT Launcher`。新旧快捷方式名在 `SetupCore.h`，读取、迁移和回滚在 `SetupCore.cpp`；EXE 文件名、配置根目录和协议标记保持兼容。测试须显式传入隔离的新旧路径。
 - `src/SetupArguments.cpp` 只处理启动参数的生成、解析和校验；`src/CodexEnv.cpp` 只合并 `.env` 字节。文件读写、所有权检查与回滚统一留在 `src/SetupCore.cpp`。
 - 根目录运行 `cmd /c build.cmd` 生成 `outputs/` 中配套的配置器、启动器和通知程序。完整构建需要 C++ 工具、Windows SDK、Node.js、Rust MSVC 和 `frontend` 的锁定依赖。静态分析及测试还会用到 Clippy 和 rustfmt。`build.cmd native` 生成 `work/ui-native/` 中的旧 GUI，`build.cmd launcher` 构建正式启动器和通知程序。两个原生入口只需 C++ 工具和 Windows SDK。三个入口共用构建锁，持锁后调用 `tools/build-native.cmd`。内层脚本回调 `build.cmd` 会等待自己持有的锁。并发回归入口为 `tests/build-lock-tests.ps1`。
-- `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。
+- `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。`tools/native/` 按编译目标列出源文件，MSVC 和 Rust 共用。新增源文件也要更新 `tools/release-sources.ps1`。
 - `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言。`frontend/src/i18n/messageKeys.ts` 统一前端打包和键名类型，排除原生错误、自启报告、通知和下载专用文本。保留共用的 `download.cancel`。`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 核对三语页面、开发文档链接、章节锚点和 PowerShell/JSON 示例。新增文件要更新 `tools/release-sources.ps1`。目录变化时同步[项目地图](docs/developer-guide.md#项目地图)，保留可点击的目录链接。
 - `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。`tests/GuardedInput.h` 为 JSON 和代理解析测试提供两端不可访问的内存页。线程和内存审查见 `docs/memory-thread-review.md`。
@@ -39,7 +39,7 @@
 - `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。远程级别按发布标签解析出的提交号读取。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。
-- 发布文件：根目录运行 `cmd /c release.cmd`，静态分析、构建和测试后按部署器 `FileVersion` 生成 `Releases/v版本号/` 中的两个 EXE、对应源码 ZIP 与校验值，共四个附件。仅 v1.5.1 正式版另附 `launcher.update.json` 和 `chatroute.build.json`。以后只上传四个基础附件。正式版中文说明放在 `Releases/README.md`，测试版说明放在 `Releases/v版本号.md`，不自动上传。`release.cmd -TestPackage` 只生成新的 `work/release-stage-*` 测试包，不覆盖既有 Release。`src/AppVersion.h` 同时维护自动化使用的数值版本和界面显示的完整发布版本，升级时同步三个 manifest、前端 package 和 Tauri 版本。`release.ps1` 从 `tools/release-sources.ps1` 读取源码清单。新增源码或资源时同步清单。`Releases/` 不提交。
+- [发版](docs/developer-guide.md#发布版本与提醒)先改 `tools/release-level.json`，运行 `tools/release-version.ps1 -Sync`，再写三语说明。`cmd /c release.cmd -TestPackage` 生成隔离测试包。正式打包从干净提交运行 `cmd /c release.cmd`。只上传两个 EXE、源码 ZIP 和校验文件。`Releases/` 和本地证据不提交。新增源码或资源时同步 `tools/release-sources.ps1`。
 - 正式测试和入口统一放在 `tests/` 并提交。测试先构建正式程序，文件操作放在 `work/` 的隔离目录。自启和 Windows 设置调用必须替换，不改真实用户配置。`work/` 也可能包含本机备份。
 - `src/ProxyDetection.cpp` 负责只读端口发现；`tests/proxy-tests.cpp` 使用合成数据，界面测试替换真实检测，不依赖本机代理配置。
 - 代理覆盖明细见 `docs/proxy-coverage.md` 和英日译本。启动参数、进程环境及独立程序的复查方法见 [代理路径与验证](docs/launcher-review.md#代理路径与验证)。
