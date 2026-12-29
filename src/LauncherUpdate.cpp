@@ -4,6 +4,7 @@
 #include "UpdateRuntime.h"
 #include "DeploymentDiscovery.h"
 #include "Localization.h"
+#include <atomic>
 #include <optional>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
@@ -113,13 +114,24 @@ int CheckInstalled() {
     automation::UserLock instance;
     const auto lock=instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0);
     if (lock) return lock==ERROR_BUSY ? 0 : 2;
+    // Even opening a local context can stall. Arm before any file I/O
+    // while the instance lock is held. An unvalidated attempt may exit
+    // but must not change retry state for an unrelated or future check.
+    RateWriter rate;
+    std::atomic<const RateWriter*> active{nullptr};
+    const auto budget=attempt.Remaining(GetTickCount64());
+    if (!budget) return 0;
+    CheckDeadline timer([](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
+        const auto writer=static_cast<std::atomic<const RateWriter*>*>(context)->load(std::memory_order_acquire);
+        if (writer) CheckFailed(Now(),true,*writer);
+        ExitProcess(0);
+    },&active,budget);
+    if (!timer) return 2;
     // Keep just the validated schedule and version while waiting for the network.
     Schedule schedule{};
     ULONGLONG now=0;
     std::wstring version;
-    RateWriter rate; // Outlives the timer and its callback.
     const auto timedOut=[&](ULONGLONG time) noexcept { CheckFailed(time,true,rate); };
-    std::optional<CheckDeadline> timer;
     {
         const auto file=PathVariable(L"CGL_CONTEXT_FILE");
         Require(!file.empty() && companions::LocalPath(file.c_str()));
@@ -135,16 +147,9 @@ int CheckInstalled() {
         if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
         const auto& image=payload.At(L"launcher").At(L"path").String();
         Require(!image.empty());
-        const bool writable=rate.Open();
-        const auto remaining=attempt.Remaining(GetTickCount64());
-        if (!remaining) { timedOut(Now()); return 0; }
-        // Cover version I/O, WinHTTP resolution and notification startup. All
-        // three can stall beyond the per-request network timeout.
-        if (writable) timer.emplace([](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
-            CheckFailed(Now(),true,*static_cast<const RateWriter*>(context));
-            ExitProcess(0);
-        },&rate,remaining);
-        if (timer && *timer) {
+        if (rate.Open()) {
+            active.store(&rate,std::memory_order_release);
+            if (!attempt.Remaining(GetTickCount64())) { timer.Stop(); timedOut(Now()); return 0; }
             try { version=automation::ReadAppVersion(image,true); }
             catch (...) { /* Treat failed version I/O like an unreadable image. */ }
         }
@@ -157,10 +162,10 @@ int CheckInstalled() {
         }
         // Drain the callback before either result is recorded and while the
         // instance lock is still held. Never mark a stalled notification done.
-        timer.reset();
+        timer.Stop();
         attempt.Finish(schedule,GetTickCount64(),Now(),SetTime,timedOut);
     } catch (...) {
-        timer.reset();
+        timer.Stop();
         CheckFailed(Now(),!attempt.Remaining(GetTickCount64()),rate);
         if (version.empty()) return 2;
     }

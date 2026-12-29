@@ -242,12 +242,19 @@ int DeadlineChecks() {
     for (int run = 0; run < 64; ++run) {
         updates::CheckDeadline cancelled(callback, &probe);
         TEST(cancelled);
+        if (run%2) {
+            cancelled.Stop();
+            TEST(!cancelled);
+            cancelled.Stop();
+        }
     }
     TEST(!probe.calls && WaitForSingleObject(probe.fired.value, 0) == WAIT_TIMEOUT);
     {
         updates::CheckDeadline expires(callback, &probe, 5);
         TEST(expires && WaitForSingleObject(probe.fired.value, 5000) == WAIT_OBJECT_0);
         TEST(probe.calls == 1 && !probe.returned && SetEvent(probe.finish.value));
+        expires.Stop();
+        TEST(!expires && probe.returned);
     }
     TEST(probe.calls == 1 && probe.returned);
     puts("PASS one-shot check deadline: cancellation, timeout, callback drained before context release");

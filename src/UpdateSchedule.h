@@ -182,12 +182,14 @@ public:
     CheckDeadline(const CheckDeadline&) = delete;
     CheckDeadline& operator=(const CheckDeadline&) = delete;
     explicit operator bool() const noexcept { return timer != nullptr; }
-    ~CheckDeadline() {
+    void Stop() noexcept {
         if (!timer) return;
         SetThreadpoolTimer(timer, nullptr, 0, 0);
         WaitForThreadpoolTimerCallbacks(timer, TRUE);
         CloseThreadpoolTimer(timer);
+        timer = nullptr;
     }
+    ~CheckDeadline() { Stop(); }
 };
 inline bool Notify(bool important,const std::wstring& recommended,const std::wstring& delivered) {
     return !recommended.empty() && (important || recommended!=delivered);
