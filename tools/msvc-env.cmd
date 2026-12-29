@@ -2,8 +2,7 @@
 rem SPDX-License-Identifier: GPL-3.0-only
 rem Deliberately no setlocal: the caller needs the compiler environment.
 if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" (
-    where cl.exe >nul 2>nul
-    if not errorlevel 1 exit /b 0
+    where cl.exe >nul 2>nul && exit /b 0
 )
 set "CHATGPT_VS_ROOT="
 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (

@@ -39,3 +39,17 @@ try {
     if ($LASTEXITCODE -or ![IO.File]::Exists((Join-Path $fixture 'work\ui-build.json'))) { throw 'Complete build lock check failed' }
 } finally { Pop-Location }
 Write-Host 'PASS standalone and complete builds hold the same exclusive file lock during compilation and embedding'
+
+# Run the real test entry point against a tiny stand-in which returns a
+# failing NTSTATUS. A positive-only guard would continue to the sentinel.
+$guard = Join-Path $fixture 'guard'
+$null = [IO.Directory]::CreateDirectory((Join-Path $guard 'tests'))
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'test-build.cmd') -Destination (Join-Path $guard 'tests')
+[IO.File]::WriteAllText((Join-Path $guard 'tests\build-lock-tests.ps1'), 'exit -1073741819')
+[IO.File]::WriteAllText((Join-Path $guard 'build.cmd'), '@exit /b 23')
+Push-Location $guard
+try {
+    & .\tests\test-build.cmd
+    if ($LASTEXITCODE -ne -1073741819) { throw "Build lost a negative exit code ($LASTEXITCODE)" }
+} finally { Pop-Location }
+Write-Host 'PASS negative child exit code stops the test build before the next step'
