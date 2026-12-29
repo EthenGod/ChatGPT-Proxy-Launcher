@@ -1,6 +1,9 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { WindowHost } from '../features/setup/contract'
+import type { SetupTransport } from './setup-service'
+
+export const invokeSetup: SetupTransport = invoke
 
 let painting = Promise.resolve()
 

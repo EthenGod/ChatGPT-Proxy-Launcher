@@ -11,36 +11,22 @@ default-run = "chatgpt-launcher-setup-ui"
 default = []
 custom-protocol = ["tauri/custom-protocol"]
 # Only the separate test executable accepts isolated paths / writes test reports.
-test-harness = ["windows-sys/Win32_Storage_FileSystem"]
-ui-prototype = ["test-harness"]
-program-sample = ["ui-prototype"]
+test-harness = ["launcher-setup-core/test-harness"]
+ui-prototype = ["test-harness", "launcher-setup-core/ui-prototype"]
+program-sample = ["ui-prototype", "launcher-setup-core/program-sample"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.5", features = [] }
-cc = "1"
 sha2 = "0.11.1"
 serde_json = "1"
 
 [dependencies]
-toml_edit = "0.25.19"
-sha2 = "0.11.1"
-uuid = { version = "1.29.2", features = ["v4"] }
+launcher-setup-core = { path = "../setup-core" }
 # The Windows shell uses fixed capabilities. Runtime-added capabilities also keep
 # the full permission manifests in memory after startup.
 tauri = { version = "=2.12.5", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 # Use the same WebView2 bindings as the Tauri Windows runtime.
 webview2-com = "0.39"
-windows-sys = { version = "0.61", features = ["Win32_System_Environment"] }
-
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-strip = true
-
-[[test]]
-name = "bridge-contract"
-path = "../../tests/rust/bridge_contract.rs"
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }

@@ -131,7 +131,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\performance-tests.ps1
 
 ### 修复和写回 MCP 配置
 
-用 `ebd0ed8` 和本轮的 Rust 发布构建在相同条件下交替跑 17 轮。[修复程序](../frontend/src-tauri/src/mcp_repair.rs)在生成输出前释放备份和两份对照文档。最终结果仍单独核对备份和授权。表中是修复期间 Rust 活跃堆峰值和耗时的中位数，不含后续写盘。
+用 `ebd0ed8` 和本轮的 Rust 发布构建在相同条件下交替跑 17 轮。[修复程序](../frontend/setup-core/src/mcp_repair.rs)在生成输出前释放备份和两份对照文档。最终结果仍单独核对备份和授权。表中是修复期间 Rust 活跃堆峰值和耗时的中位数，不含后续写盘。
 
 | 合成场景 | 堆峰值 B，前 → 后 | 耗时 ms，前 → 后 |
 | --- | ---: | ---: |

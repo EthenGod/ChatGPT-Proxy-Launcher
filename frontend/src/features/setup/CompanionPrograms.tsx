@@ -1,8 +1,7 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Tooltip } from '@base-ui/react/tooltip'
 import { AppWindow, ArrowUpRight, Network, BadgeCheck, ChevronRight, CircleAlert, FileCode2, FileJson2, FileSymlink, FileTerminal, Folder, FolderOpen, Plus, RefreshCw } from 'lucide-react'
-import { Button, Hint, HintPopup, SwitchControl } from '../../components/controls'
+import { Button, Hint, HintTarget, SharedHint, SwitchControl } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import type { translator } from '../../i18n'
 import { VerificationSettings } from './VerificationSettings'
@@ -16,11 +15,8 @@ type Translate = ReturnType<typeof translator>
 const builtinIcons = { 'builtin:network': Network, 'builtin:terminal': FileTerminal, 'builtin:app': AppWindow }
 const fileIcons = new Map([['exe', AppWindow], ['lnk', FileSymlink], ['ps1', FileTerminal], ['cmd', FileTerminal], ['bat', FileTerminal], ['json', FileJson2]])
 
-function ProgramHints({ children }: { children: ReactNode }) {
-  return <Tooltip.Root<ListedProgram>>{({ payload }) => <>
-    {children}
-    <HintPopup>{payload && (payload.arguments ? payload.path + '\n' + payload.arguments : payload.path)}</HintPopup>
-  </>}</Tooltip.Root>
+function programHint(program: ListedProgram) {
+  return program.arguments ? program.path + '\n' + program.arguments : program.path
 }
 
 function ProgramIcon({ program }: { program: ListedProgram }) {
@@ -171,13 +167,14 @@ interface ProgramActions {
 // used when the user opens the details, even when the ID does not change.
 const ProgramButton = memo(function ProgramButton({ t, locked, onDetails, ...program }:
   ListedProgram & Pick<ProgramActions, 'onDetails'> & { t: Translate; locked: boolean }) {
-  return <Tooltip.Trigger payload={program} delay={500} render={
+  return <HintTarget value={program}>
     <Button className="program-row"
       disabled={locked} aria-haspopup="dialog" onClick={() => onDetails(program)}>
       <ProgramIcon program={program} /><span className="program-title"><span className="program-name" dir="auto">{program.name}</span>
         <ProgramBadge program={program} t={t} /></span>
       <ProgramState status={program.status} t={t} /><ChevronRight className="program-chevron" size={14} aria-hidden="true" />
-    </Button>} />
+    </Button>
+  </HintTarget>
 })
 
 // Typing and validation in the form must not rebuild every tooltip and switch.
@@ -185,7 +182,7 @@ const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitc
   entries: ListedProgram[]; t: Translate; locked: boolean; disableSwitches: boolean; focusSwitch: RefObject<string | null>
 }) {
   return <ScrollBox className="program-scroll" label={t('ui.programs')}>
-    <ProgramHints><ul className="program-list">{entries.map(program => {
+    <SharedHint content={programHint}><ul className="program-list">{entries.map(program => {
       const key = program.revision?.startsWith('reg:') ? program.id : program.name
       return <li key={program.id} data-program-id={program.id} data-switch-key={key}>
         <ProgramButton {...program} t={t} locked={locked} onDetails={onDetails} />
@@ -197,7 +194,7 @@ const ProgramRows = memo(function ProgramRows({ entries, t, locked, disableSwitc
             if (program.revision) onEnabled(key, program.revision, enabled)
           }} />}
       </li>
-    })}</ul></ProgramHints>
+    })}</ul></SharedHint>
   </ScrollBox>
 })
 
@@ -386,7 +383,7 @@ export function CompanionPrograms({ service, active, revision, locked, help, t, 
           aria-controls={settingsOpen ? 'verification-settings' : undefined} disabled={locked}
           onClick={() => setSettingsOpen(open => !open)}>{t('ui.verify.title')}</Button>}
         <Hint label={t('ui.programs.refresh')}><Button className="icon-button program-refresh" disabled={locked || pending}
-          focusableWhenDisabled={pending && !locked} aria-label={t('ui.programs.refresh')} aria-busy={pending} onClick={() => { forceCheck.current = true; refresh() }}>
+          keepFocus={pending && !locked} aria-label={t('ui.programs.refresh')} aria-busy={pending} onClick={() => { forceCheck.current = true; refresh() }}>
           <RefreshCw size={15} style={{ transform: 'rotate(' + request * 180 + 'deg)' }} /></Button></Hint>
         <Hint label={t('setup.action.openstartup')}><Button className="icon-button" disabled={locked} aria-label={t('setup.action.openstartup')} onClick={onOpen}><FolderOpen size={16} /></Button></Hint>
         <Button className="control-button program-add" disabled={locked} onClick={onAdd}><Plus size={15} />{t('setup.action.add')}</Button>

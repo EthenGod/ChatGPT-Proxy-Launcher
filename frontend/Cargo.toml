@@ -1,0 +1,11 @@
+[workspace]
+members = ["src-tauri", "setup-core"]
+# The standalone repair library has its own staticlib profile and lockfile.
+exclude = ["repair"]
+resolver = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

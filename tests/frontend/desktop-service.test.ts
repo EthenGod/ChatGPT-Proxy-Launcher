@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createSetupService, parseProgramList, parseSaveResult } from '../../frontend/src/platform/setup-service'
-import { desktopWindow } from '../../frontend/src/platform/desktop'
+import { desktopWindow, invokeSetup } from '../../frontend/src/platform/desktop'
 import fixture from '../fixtures/setup-snapshot.json'
 import { parseOptions, parseSnapshot } from '../../frontend/src/platform/types'
 
@@ -32,13 +32,20 @@ describe('desktop window', () => {
   })
 })
 describe('desktop command boundary', () => {
+  it('reuses the command adapter without the desktop runtime', async () => {
+    const request = vi.fn().mockResolvedValue(fixture)
+    const snapshot = await createSetupService(request).load()
+    expect(snapshot.options).toMatchObject(fixture.options)
+    expect(request).toHaveBeenCalledWith('read_setup_state', undefined)
+    expect(invoke).not.toHaveBeenCalled()
+  })
   it('loads program settings and permits closing while the network check is still pending', async () => {
     let finish!: () => void
     const form = { fields: [{ key: 'hours' }] }
     vi.mocked(invoke).mockImplementationOnce(() => new Promise(resolve => {
       finish = () => resolve({ status: 'ok', preview: false })
     })).mockResolvedValueOnce(form)
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     const check = service.checkUpdate!(false)
     const settings = service.readProgramSettings!('org.example.update', 'rev')
     const closed = vi.fn()
@@ -53,7 +60,7 @@ describe('desktop command boundary', () => {
     let finish!: () => void
     vi.mocked(invoke).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(undefined) }))
       .mockResolvedValue({ valid: true, arguments: '--latest', errors: {} })
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     const busy = service.openLocation('startup')
     const obsolete = new AbortController()
     const options = parseOptions(fixture.options)
@@ -79,7 +86,7 @@ describe('desktop command boundary', () => {
       if (command === 'detect_setup_port') throw new Error('Detection failed')
       return undefined as never
     })
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     const preferences = service.setPreferences!(false, 'ja-JP')
     const detection = service.detectPort('http', '127.0.0.1').catch(() => null)
     const open = service.openLocation('startup')
@@ -89,7 +96,7 @@ describe('desktop command boundary', () => {
   })
   it('never sends arbitrary program paths or test roots from the page', async () => {
     vi.mocked(invoke).mockResolvedValue({ path: '', entry: null })
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     await service.selectProgram!()
     expect(invoke).toHaveBeenCalledWith('add_setup_program', undefined)
     expect(service.picker).toBeUndefined()
@@ -110,10 +117,10 @@ describe('desktop command boundary', () => {
   it('preserves the detection source and native explanation', async () => {
     const response = {port: '7897', source: 'Clash Verge Rev', message: 'Detected locally'}
     vi.mocked(invoke).mockResolvedValue(response)
-    expect(await createSetupService().detectPort('http', '127.0.0.1')).toEqual(response)
+    expect(await createSetupService(invokeSetup).detectPort('http', '127.0.0.1')).toEqual(response)
   })
   it('uses the scoped ChatRoute command and requires an explicit package capability', async () => {
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     const request = { remove: false, port: 1080, rtc: true, quic: false }
     vi.mocked(invoke).mockResolvedValueOnce(null)
     await service.configureChatRoute!(request)
@@ -132,11 +139,11 @@ describe('desktop command boundary', () => {
       expect(read({ ...display, projectUrl: url })?.projectUrl).toBeUndefined()
     }
     vi.mocked(invoke).mockResolvedValueOnce(null)
-    await createSetupService().openProgramLink!(row.id, 'projectUrl', display.projectUrl)
+    await createSetupService(invokeSetup).openProgramLink!(row.id, 'projectUrl', display.projectUrl)
     expect(invoke).toHaveBeenCalledWith('open_program_link', { id: row.id, field: 'projectUrl', url: display.projectUrl, requireVerified: false })
   })
   it('binds batch proofs to exact candidates and rejects invalid scope, expiry or duplicate results', async () => {
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     const input = { id: 'org.example.demo', candidate: 'b'.repeat(64) }
     const proof = { ...input, verification: 'https://github.com/example/demo/releases/tag/suite-v5',
       sourceProof: 'c'.repeat(64), verificationKind: 'project', remainingMs: 10000 }
@@ -174,7 +181,7 @@ describe('desktop command boundary', () => {
     const row = { id: 'org.example.tool', name: 'Example', path: 'tool.exe', arguments: '', status: 'adapted' }
     const value = { entries: [row], incomplete: false }
     vi.mocked(invoke).mockResolvedValue(value)
-    const service = createSetupService()
+    const service = createSetupService(invokeSetup)
     expect(await service.listPrograms()).toEqual(value)
     await expect(service.settled!()).resolves.toBeUndefined()
     expect(invoke).toHaveBeenCalledWith('list_setup_programs', undefined)

@@ -254,7 +254,7 @@ pub fn record_close(approved: bool) {
     .expect("test close observation");
 }
 
-pub fn record_action(action: Action) {
+pub(crate) fn record_action(action: Action) {
     use std::{collections::BTreeMap, sync::Mutex};
     static COUNTS: Mutex<BTreeMap<u32, usize>> = Mutex::new(BTreeMap::new());
     let mut counts = COUNTS.lock().expect("test action counts");

@@ -1,11 +1,4 @@
-#[allow(dead_code)]
-#[path = "../../frontend/src-tauri/src/bootstrap.rs"]
-mod bootstrap;
-#[path = "../../frontend/src-tauri/src/jobs.rs"]
-mod jobs;
-#[allow(dead_code)]
-#[path = "../../frontend/src-tauri/src/model.rs"]
-mod model;
+use crate::{entry as bootstrap, jobs, model, CloseRequest};
 
 #[test]
 fn optional_display_information_survives_the_program_bridge() {
@@ -37,7 +30,10 @@ fn unmet_dependencies_reach_the_page_with_the_native_status() {
 fn only_one_close_can_be_admitted_and_failure_reopens_the_queue() {
     use std::sync::{Arc, Barrier};
 
-    let jobs = Arc::new(jobs::NativeJobs::new(None));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let jobs = Arc::new(jobs::NativeJobs::new(None, runtime.handle()));
     let start = Arc::new(Barrier::new(2));
     let attempts = [0, 1].map(|_| {
         let (jobs, start) = (Arc::clone(&jobs), Arc::clone(&start));
@@ -48,10 +44,7 @@ fn only_one_close_can_be_admitted_and_failure_reopens_the_queue() {
     });
     let [first, second] = attempts.map(|thread| thread.join().unwrap());
     assert_ne!(first, second);
-    assert!(jobs.allow_native_close());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
+    assert!(matches!(jobs.native_close(), CloseRequest::Allow));
     runtime.block_on(async {
         let error = jobs.run(|_| Ok(())).await.unwrap_err();
         assert_eq!(
@@ -66,22 +59,28 @@ fn only_one_close_can_be_admitted_and_failure_reopens_the_queue() {
 
 #[test]
 fn native_close_is_available_until_the_page_installs_its_listener() {
-    let unread = jobs::NativeJobs::new(None);
-    assert!(unread.allow_native_close());
-    let ready = jobs::NativeJobs::new(None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let unread = jobs::NativeJobs::new(None, runtime.handle());
+    assert!(matches!(unread.native_close(), CloseRequest::Allow));
+    let ready = jobs::NativeJobs::new(None, runtime.handle());
     assert!(ready.listener_ready());
-    assert!(!ready.allow_native_close());
+    assert!(matches!(ready.native_close(), CloseRequest::AskPage));
     ready.page_started();
-    assert!(ready.allow_native_close());
-    let ready = jobs::NativeJobs::new(None);
+    assert!(matches!(ready.native_close(), CloseRequest::Allow));
+    let ready = jobs::NativeJobs::new(None, runtime.handle());
     assert!(ready.listener_ready());
     assert!(ready.try_close());
-    assert!(ready.allow_native_close());
+    assert!(matches!(ready.native_close(), CloseRequest::Allow));
 }
 
 #[test]
 fn renderer_exit_releases_close_until_a_new_page_is_ready() {
-    let jobs = jobs::NativeJobs::new(None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let jobs = jobs::NativeJobs::new(None, runtime.handle());
     assert!(jobs.listener_ready());
     jobs.renderer_exited();
     assert!(
@@ -90,9 +89,9 @@ fn renderer_exit_releases_close_until_a_new_page_is_ready() {
     );
     jobs.page_started();
     assert!(jobs.listener_ready());
-    assert!(!jobs.allow_native_close());
+    assert!(matches!(jobs.native_close(), CloseRequest::AskPage));
     jobs.renderer_exited();
-    assert!(jobs.allow_native_close());
+    assert!(matches!(jobs.native_close(), CloseRequest::Allow));
 }
 
 #[test]
@@ -106,7 +105,7 @@ fn cancelled_waiters_leave_but_running_work_still_blocks_close() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let jobs = Arc::new(jobs::NativeJobs::new(Some(vec![42])));
+        let jobs = Arc::new(jobs::NativeJobs::new(Some(vec![42]), runtime.handle()));
         let (started, running) = tokio::sync::oneshot::channel();
         let (release, wait) = mpsc::channel();
         let active = Arc::clone(&jobs);
@@ -123,10 +122,13 @@ fn cancelled_waiters_leave_but_running_work_still_blocks_close() {
         running.await.unwrap();
         assert!(jobs.listener_ready());
         jobs.renderer_exited();
-        assert!(
-            !jobs.allow_native_close(),
-            "a lost page cannot interrupt a native write"
-        );
+        let CloseRequest::AfterWork(retry) = jobs.native_close() else {
+            panic!("a lost page cannot interrupt a native write")
+        };
+        assert!(matches!(jobs.native_close(), CloseRequest::AlreadyPending));
+        jobs.page_started();
+        assert!(retry.await.is_err(), "a new page cancels a stale close");
+        assert!(jobs.listener_ready());
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
         assert!(!jobs.try_close());
@@ -156,10 +158,10 @@ fn cancelled_waiters_leave_but_running_work_still_blocks_close() {
 
 #[test]
 fn failed_worker_releases_both_guards_and_keeps_commit_unknown() {
-    let jobs = std::sync::Arc::new(jobs::NativeJobs::new(None));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
+    let jobs = std::sync::Arc::new(jobs::NativeJobs::new(None, runtime.handle()));
     runtime.block_on(async {
         let error = jobs
             .run::<(), _>(|_| panic!("test worker"))
@@ -208,6 +210,85 @@ fn native_action_ids_match_the_cpp_contract() {
     for (name, action) in actions {
         assert_eq!(ids[name], action as u32, "{name}");
     }
+}
+
+#[test]
+fn wire_limit_counts_utf8_bytes_and_json_escapes() {
+    use crate::bridge::encode;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    let mut value = "\n".repeat(32767);
+    assert_eq!(encode(&value).unwrap().len(), 65536);
+    value.push('x');
+    assert_eq!(
+        encode(&value).unwrap_err().native_error,
+        ERROR_INVALID_PARAMETER
+    );
+    assert_eq!(
+        encode(&"汉".repeat(22000)).unwrap_err().native_error,
+        ERROR_INVALID_PARAMETER
+    );
+    let sample: model::Snapshot =
+        serde_json::from_str(include_str!("../fixtures/setup-snapshot.json")).unwrap();
+    assert_eq!(
+        encode(&sample.options).unwrap(),
+        serde_json::to_vec(&sample.options).unwrap()
+    );
+}
+
+// A native event loop may poll futures without entering Tokio. Exercise the
+// actual Windows validator and owned responses without opening a real window.
+#[cfg(not(feature = "test-harness"))]
+#[test]
+fn external_event_loop_can_validate_and_close_without_a_browser() {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    struct Signal(thread::Thread);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    fn run<T>(task: impl Future<Output = T>) -> T {
+        let waker = Waker::from(Arc::new(Signal(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut task = std::pin::pin!(task);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Poll::Ready(result) = task.as_mut().poll(&mut cx) {
+                break result;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "host callback stalled");
+            thread::park_timeout(remaining);
+        }
+    }
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let state = Arc::new(jobs::NativeJobs::new(None, runtime.handle()));
+    let sample: model::Snapshot =
+        serde_json::from_str(include_str!("../fixtures/setup-snapshot.json")).unwrap();
+    let mut opts = sample.options;
+    let result = run(crate::service::validate_setup(&state, opts.clone())).unwrap();
+    assert!(result.valid, "{result:?}");
+    assert!(result
+        .arguments
+        .contains("--proxy-server=socks5://127.0.0.1:7890"));
+    assert!(result.arguments.ends_with(&opts.extra));
+    opts.port = "65536".into();
+    let result = run(crate::service::validate_setup(&state, opts.clone())).unwrap();
+    assert!(!result.valid);
+    assert_eq!(
+        result.native_error,
+        windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER
+    );
+    assert!(state.try_close());
+    let err = run(crate::service::validate_setup(&state, opts)).unwrap_err();
+    assert_eq!(err.native_error, windows_sys::Win32::Foundation::ERROR_BUSY);
 }
 
 #[test]
@@ -285,35 +366,6 @@ fn compatibility_accepts_only_a_single_explicit_switch() {
         assert_eq!(
             bootstrap::is_compatibility(&tail.encode_utf16().collect::<Vec<_>>()),
             expected
-        );
-    }
-}
-
-#[test]
-fn window_navigation_matches_the_build_boundary() {
-    let packaged = !cfg!(debug_assertions);
-    for (url, allowed) in [
-        ("http://tauri.localhost/", packaged),
-        ("http://tauri.localhost/index.html#settings", packaged),
-        (
-            "http://tauri.localhost/prototype.html",
-            packaged && cfg!(feature = "ui-prototype"),
-        ),
-        ("http://tauri.localhost:5174/", false),
-        ("http://tauri.localhost.example.com/", false),
-        ("http://tauri.localhost@127.0.0.1/", false),
-        ("http://user@tauri.localhost/", false),
-        ("http://127.0.0.1:5174/", !packaged),
-        ("http://127.0.0.1:5175/", false),
-        ("http://user@127.0.0.1:5174/", false),
-        ("https://example.com/", false),
-        ("data:text/html,test", false),
-        ("file:///C:/test.html", false),
-    ] {
-        assert_eq!(
-            bootstrap::allows_navigation(&url.parse().unwrap()),
-            allowed,
-            "{url}"
         );
     }
 }

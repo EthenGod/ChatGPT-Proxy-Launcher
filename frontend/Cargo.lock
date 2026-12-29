@@ -338,15 +338,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "chatgpt-launcher-setup-ui"
 version = "1.5.4"
 dependencies = [
- "cc",
- "serde",
+ "launcher-setup-core",
  "serde_json",
  "sha2 0.11.1",
  "tauri",
  "tauri-build",
  "tokio",
- "toml_edit 0.25.19+spec-1.1.0",
- "uuid",
  "webview2-com",
  "windows-sys 0.61.2",
 ]
@@ -1694,6 +1691,21 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
+]
+
+[[package]]
+name = "launcher-setup-core"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "embed-resource",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+ "toml_edit 0.25.19+spec-1.1.0",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

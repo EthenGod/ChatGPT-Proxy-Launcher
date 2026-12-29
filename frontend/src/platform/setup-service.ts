@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core'
 import { nativeRecord, parseOptions, parseSnapshot } from './types'
 import { isAdapted } from '../features/setup/contract'
 import type { DesktopSetupService, SaveResult, Validation, ProgramEntry, ListedProgram, ProgramList, SourceProof, VerificationReport, VerificationStatus, ProgramForm, ProgramResult, UpdateInfo, LocalUpdateResult, ProgramDisplay, Detection } from '../features/setup/contract'
@@ -69,10 +68,20 @@ export function parseSaveResult(value: unknown): SaveResult {
   return { ...(value as SaveResult), options: result.options === null ? null : parseOptions(result.options) }
 }
 
+// Host calls are deliberately named. Only the host may attach a window handle.
+export type SetupCommand =
+  | 'read_setup_state' | 'validate_setup' | 'save_setup' | 'detect_setup_port'
+  | 'choose_setup_directory' | 'add_setup_program' | 'list_setup_programs'
+  | 'configure_chatroute' | 'program_settings' | 'choose_setting_file' | 'set_program_enabled'
+  | 'verify_program_source' | 'verification_settings' | 'open_program_link'
+  | 'query_update' | 'local_update' | 'setup_feedback' | 'open_setup_location' | 'set_setup_preferences'
+
+export type SetupTransport = <T>(command: SetupCommand, args?: Record<string, unknown>) => Promise<T>
+
 /** Keep local operations in order. Source and update checks have their own bounded workers. */
-export function createSetupService(): DesktopSetupService {
+export function createSetupService(invoke: SetupTransport): DesktopSetupService {
   let tail = Promise.resolve()
-  const call = <T,>(command: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> => {
+  const call = <T,>(command: SetupCommand, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> => {
     const job = tail.then(() => {
       if (signal?.aborted) throw signal.reason
       return invoke<T>(command, args)
@@ -152,5 +161,3 @@ export function createSetupService(): DesktopSetupService {
     setPreferences: (dark, language) => call('set_setup_preferences', { dark, language }),
   }
 }
-
-export const setupService = createSetupService()

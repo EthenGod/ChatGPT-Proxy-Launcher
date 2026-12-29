@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 // Numeric IDs are part of the static C ABI in src/SetupBridge.h.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum Action {
+pub(crate) enum Action {
     Validate = 1,
     Detect = 2,
     Save = 3,
