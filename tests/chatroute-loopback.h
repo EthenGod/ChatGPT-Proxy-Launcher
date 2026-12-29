@@ -52,13 +52,16 @@ void CheckRelayScratch() {
     CHECK(!request.bytes && scratch.data()==bulk);
     scratch.sent(response,256);
     CHECK(!response.bytes && scratch.data()==bulk);
-    // A full read interrupts downsizing. A sustained switch to short
-    // messages releases only the shared scratch, never the pending write.
+    // A stack-sized read interrupts the short run. The whole run still
+    // fits in the medium buffer. Never release a pending write.
     for(unsigned i=2;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
     CHECK(scratch.data()==bulk);
     scratch.sent(response,Buffer::small);
+    CHECK(scratch.length()==capacity);
     for(unsigned i=1;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
-    CHECK(scratch.data()==bulk);
+    CHECK(scratch.length()==capacity);
+    scratch.prepare(capacity);
+    bulk=scratch.data();
     CHECK(scratch.retain(request,Buffer::bulk));
     scratch.prepare(Buffer::small);
     for(unsigned i=0;i<Scratch::shrinkAfter;++i)scratch.sent(response,256);
@@ -84,13 +87,45 @@ void CheckRelayScratch() {
     scratch.prepare(download.size);
     CHECK(!scratch.heap.bytes);
 
+    // Sustained medium messages drop one level. A full medium read must
+    // restart that count. The next short packet after idle stays on stack.
+    download.size=capacity;
+    upload.size=4096;
+    scratch.prepare(Buffer::bulk);
+    for(unsigned i=1;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(scratch.length()==Buffer::bulk);
+    download.complete(scratch,upload);
+    for(unsigned i=1;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(scratch.length()==Buffer::bulk);
+    upload.complete(scratch,download);
+    CHECK(scratch.length()==capacity && download.size==0);
+    scratch.prepare(download.size);
+    CHECK(scratch.length()==capacity);
+    // Alternating bursts should not keep reallocating. A real idle period
+    // restores the fast first shrink for the next independent download.
+    scratch.prepare(capacity);
+    for(unsigned i=1;i<Scratch::repeatedShrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(scratch.length()==Buffer::bulk);
+    upload.complete(scratch,download);
+    CHECK(scratch.length()==capacity);
+    scratch.discard();
+    scratch.prepare(Buffer::bulk);
+    for(unsigned i=0;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    CHECK(scratch.length()==capacity);
+    scratch.discard();
+    upload.clearHint();
+    scratch.prepare(upload.size);
+    CHECK(scratch.length()==Buffer::small);
+
     // With backpressure, the same field still describes unsent bytes.
     download.size=Buffer::bulk;
     download.offset=17;
+    upload.size=256;
     scratch.prepare(download.size);
     CHECK(scratch.retain(download.queued,download.size));
     scratch.prepare(Buffer::small);
     for(unsigned i=0;i<Scratch::shrinkAfter;++i)upload.complete(scratch,download);
+    download.clearHint();
     CHECK(!scratch.heap.bytes && download.queued.bytes);
     CHECK(download.size==Buffer::bulk && download.offset==17);
 }
