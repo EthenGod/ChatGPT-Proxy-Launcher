@@ -99,14 +99,26 @@ static int ManifestInputs(const std::wstring& root) {
     }
     std::string original;
     auto rows=chain::ReadRegistryForEdit(root,L"org.example.other",original);
-    REQUIRE(original.empty() && rows.size()==1 && rows[0].json.type==Json::Type::Null && matches(rows[0].entry));
+    // Other entries are validated for dependency and path conflicts. Only
+    // dispatch, verification and editing the entry itself need its payload.
+    REQUIRE(original.empty() && rows.size()==1 && rows[0].error.empty() && rows[0].json.type==Json::Type::Null);
+    const auto metadata=[&](const chain::Entry& e) {
+        return e.enabled && e.id==id && e.version==L"1.0.0" && SamePath(e.manifestPath,manifest) &&
+            SamePath(e.target,Join(root,L"Addon.exe")) && e.arguments.empty() && e.config.object.empty();
+    };
+    REQUIRE(metadata(rows[0].entry));
     rows=chain::ReadRegistryForEdit(root,id,original);
     REQUIRE(original==registration && rows.size()==1 && SameJson(rows[0].json,record));
+    REQUIRE(metadata(chain::ReadRegistrationCandidate(id,manifest,rows[0].json.At(L"overrides"))));
+    REQUIRE(matches(chain::ReadRegisteredEntry(id,manifest,rows[0].json.At(L"overrides"))));
+    REQUIRE(SameJson(rows[0].json,record));
     // A malformed default must still fail even if all arguments would be replaced.
     doc[L"entry"][L"arguments"].array.emplace_back(false);
     Write(manifest,WriteJson(doc),true);
     rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);
     REQUIRE(rows.size()==1 && rows[0].error==L"invalid-string");
+    rows=chain::ReadRegistryForEdit(root,L"org.example.other",original);
+    REQUIRE(original.empty() && rows.size()==1 && rows[0].error==L"invalid-string");
     overrides[L"enabled"]=Json(false);
     Write(path,WriteJson(record),true);
     rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);

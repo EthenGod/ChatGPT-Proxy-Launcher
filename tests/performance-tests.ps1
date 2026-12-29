@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $root 'work'
 $launcher = Join-Path $root 'outputs\ChatGPTProxyLauncher.exe'
+$shortcutProbe = Join-Path $work 'taskbar-tests.exe'
 
 # chain-tests doubles as a child program. Never run it in an inherited protocol session.
 if ($env:CGL_CONTEXT_FILE) { throw 'Run benchmarks outside a companion session.' }
@@ -18,9 +19,8 @@ if ($IncludeWait -and $Group -notin 'All', 'Chain') { throw 'Use -IncludeWait wi
 
 function Measure-ShortcutCheck {
     # Each sample gets a new process. Seed only the registry double, never HKCU.
-    $program = Join-Path $work 'taskbar-tests.exe'
     $fixture = New-Item -ItemType Directory -Path (Join-Path $work ('tb-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))
-    & $program $fixture.FullName $launcher | Out-Null
+    & $shortcutProbe $fixture.FullName $launcher | Out-Null
     if ($LASTEXITCODE) { throw 'Could not prepare the isolated shortcut.' }
     $sample = @(Get-ChildItem -LiteralPath $fixture.FullName -Directory -Filter 'taskbar-tests-*')
     if ($sample.Count -ne 1) { throw 'Expected a single shortcut fixture.' }
@@ -30,17 +30,24 @@ function Measure-ShortcutCheck {
     $cold = @()
     $hit = @()
     $culture = [Globalization.CultureInfo]::InvariantCulture
+    # Start with a full check to learn the digest. Reverse each pair so
+    # neither side always gets a warmer file cache or a busier machine.
+    $digest = '-'
+    $order = @(0, 1)
     for ($i = 0; $i -lt 9; ++$i) {
-        $line = & $program @inputs '-'
-        if ($LASTEXITCODE -or $line -cnotmatch '^first_us=(\d+\.\d+) cycles=\d+ hit=0 com=1 digest=([0-9a-f]{64})$') {
-            throw 'Expected a full Shell check.'
+        foreach ($expected in $order) {
+            $seed = if ($expected) { $digest } else { '-' }
+            $line = & $shortcutProbe @inputs $seed
+            if ($LASTEXITCODE -or $line -cnotmatch '^first_us=(\d+\.\d+) cycles=\d+ hit=([01]) com=([01]) digest=([0-9a-f]{64})\z' -or
+                [int]$Matches[2] -ne $expected -or [int]$Matches[3] -eq $expected) {
+                throw 'Unexpected shortcut cache or Shell call count.'
+            }
+            if ($digest -eq '-') { $digest = $Matches[4] }
+            if ($Matches[4] -cne $digest) { throw 'The shortcut changed during the benchmark.' }
+            $us = [double]::Parse($Matches[1], $culture)
+            if ($expected) { $hit += $us } else { $cold += $us }
         }
-        $cold += [double]::Parse($Matches[1], $culture)
-        $digest = $Matches[2]
-        $line = & $program @inputs $digest
-        if ($LASTEXITCODE -or $line -cnotmatch '^first_us=(\d+\.\d+) cycles=\d+ hit=1 com=0 digest=([0-9a-f]{64})$' -or
-            $Matches[2] -cne $digest) { throw 'Expected a matching shortcut with no Shell fallback.' }
-        $hit += [double]::Parse($Matches[1], $culture)
+        [array]::Reverse($order)
     }
     $coldMs = (($cold | Sort-Object)[4] / 1000).ToString('F3', $culture)
     $hitMs = (($hit | Sort-Object)[4] / 1000).ToString('F3', $culture)
@@ -54,8 +61,9 @@ function Measure-DeploymentCheck([string]$Program, [string]$Directory) {
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $cold = @()
     $control = @()
+    $order = @('--deployment-control', '--deployment-once')
     for ($i = 0; $i -lt 9; ++$i) {
-        foreach ($probe in '--deployment-control', '--deployment-once') {
+        foreach ($probe in $order) {
             $line = & $Program $sample[0].FullName $probe
             if ($LASTEXITCODE -or $line -cnotmatch '^DISCOVERY first_us=(\d+\.\d+)\z') {
                 throw 'Expected a verified managed deployment.'
@@ -63,6 +71,7 @@ function Measure-DeploymentCheck([string]$Program, [string]$Directory) {
             $us = [double]::Parse($Matches[1], $culture)
             if ($probe -eq '--deployment-once') { $cold += $us } else { $control += $us }
         }
+        [array]::Reverse($order)
     }
     $median = (($cold | Sort-Object)[4] / 1000).ToString('F3', $culture)
     $previous = (($control | Sort-Object)[4] / 1000).ToString('F3', $culture)
@@ -98,10 +107,14 @@ $cases = @(
         New-BenchmarkCase Chain chain @($work, '--benchmark')
     }
 )
-foreach ($case in $cases) {
-    if (!(Test-Path -LiteralPath $case.Program -PathType Leaf) -or
-        ($case.Name -in 'Programs', 'Updates' -and !(Test-Path -LiteralPath $launcher -PathType Leaf))) {
-        throw "Missing $($case.Name) fixture. Run tests\test-build.cmd from the repository root."
+$required = @(
+    $cases.Program
+    if ($Group -in 'All', 'Launcher') { $shortcutProbe }
+    if ($Group -in 'All', 'Launcher', 'Programs', 'Updates') { $launcher }
+)
+foreach ($file in ($required | Sort-Object -Unique)) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+        throw "Missing $(Split-Path -Leaf $file). Run tests\test-build.cmd from the repository root."
     }
 }
 Push-Location -LiteralPath $root
