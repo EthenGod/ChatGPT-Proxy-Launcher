@@ -90,7 +90,7 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
     const std::string* expectedRecord) {
     auto data = Json::Object(); committed = false;
     if (operation == L"companion-list") {
-        const auto records = ReadRegistry(paths.defaultDirectory, RegistrationJson::Discard);
+        const auto records = ReadRegistry(paths.defaultDirectory, RegistrationJson::Metadata);
         auto& entries = data[L"entries"] = Json::Array();
         entries.array.reserve(records.size());
         for (const auto& record : records) entries.array.push_back(Summary(record));

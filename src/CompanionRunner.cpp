@@ -158,13 +158,15 @@ bool WaitForJobChange(HANDLE job, ULONGLONG deadline, bool& triedMembers) {
                 if (owners[i] && IsProcessInJob(owners[i].value, job, &member) && member)
                     waits[count++] = owners[i].value;
             }
-            if (count) {
-                const auto now = GetTickCount64();
-                if (now >= deadline) return false;
-                const auto wait = WaitForMultipleObjects(count, waits, TRUE, static_cast<DWORD>(deadline - now));
-                if (wait == WAIT_OBJECT_0) return true;
-                if (wait == WAIT_TIMEOUT) return false;
-            }
+            // Even a nonempty snapshot can go stale before OpenProcess or
+            // IsProcessInJob. Recheck accounting once before falling back
+            // to polling. triedMembers prevents a spin on inaccessible PIDs.
+            if (!count) return true;
+            const auto now = GetTickCount64();
+            if (now >= deadline) return false;
+            const auto wait = WaitForMultipleObjects(count, waits, TRUE, static_cast<DWORD>(deadline - now));
+            if (wait == WAIT_OBJECT_0) return true;
+            if (wait == WAIT_TIMEOUT) return false;
         }
     }
     // Large family, new descendants, race, or unavailable query rights.
@@ -294,13 +296,20 @@ std::string EncodeContext(const Entry& e, const Execution& run, const ReplyIdent
     };
     return automation::WriteBoundedObject(context, rules::JsonBytes, "context-too-large");
 }
-void ReleaseInput(Entry& e) {
-    // Config is a validated object. Clear in place: even constructing an empty
-    // replacement can allocate an iterator proxy in the debug runtime.
-    e.config.object.clear();
-    if (e.arguments.capacity()) {
-        e.arguments.clear();
-        e.arguments.shrink_to_fit();
+// Walk the same topological order as dispatch, assuming each possible
+// predecessor succeeds. A missing or disabled dependency can block a whole
+// branch. Release its inputs before the first readiness wait. Actual outcomes
+// still decide every reported status, and legacy conflict paths stay intact.
+void ReleaseUnusedInputs(std::vector<Record>& records, const std::vector<size_t>& order, const DependencyPlan& plan) {
+    DependencyPlan::Mask possible;
+    for (const auto i : order) {
+        auto& e = records[i].entry;
+        if (plan.enabled[i] && plan.Satisfied(i, possible)) possible.set(i);
+        else ReleaseInput(e);
+        if (!e.dependencies.empty()) {
+            e.dependencies.clear();
+            e.dependencies.shrink_to_fit();
+        }
     }
 }
 std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
@@ -693,12 +702,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             bool reserved = false;
             Execution execution;
             DependencyPlan::Mask success;
-            // No ID or minimum-version lookups remain during dispatch. Free
-            // all dependency text before a potentially long readiness wait.
-            for (auto& row : records) if (!row.entry.dependencies.empty()) {
-                row.entry.dependencies.clear();
-                row.entry.dependencies.shrink_to_fit();
-            }
+            ReleaseUnusedInputs(records, order, dependencies);
             if (options.needResult) items.array.reserve(records.size());
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;

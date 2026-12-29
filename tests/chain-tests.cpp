@@ -20,9 +20,9 @@ static bool rejectJob = false, rejectJobQuery = false;
 static unsigned taskExitReads = 0, jobChecks = 0, stableWaits = 0, memberWaits = 0;
 static unsigned singleWaits = 0, groupWaits = 0, contextWrites = 0;
 static bool rejectMemberList = false;
-enum class Family { Actual, Drained, Unrelated, MemberTimeout, LateAccounting, LateFirst, LateExit };
+enum class Family { Actual, Drained, Unrelated, StillActive, MemberTimeout, LateAccounting, LateFirst, LateExit };
 static Family familySample = Family::Actual;
-static unsigned accountingReads = 0;
+static unsigned accountingReads = 0, fallbackSleeps = 0;
 static ULONGLONG contextDelay = 0;
 enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory, AfterDrain };
 static Handoff handoff = Handoff::Normal;
@@ -68,6 +68,7 @@ static void WINAPI TestTaskFree(void* value) {
 }
 static bool slowContext = false, lateWake = false;
 static void WINAPI TestSleep(DWORD ms) {
+    if (familySample == Family::Unrelated || familySample == Family::StillActive) { ++fallbackSleeps; return; }
     if (lateWake) contextDelay = automation::contract::BudgetDefaultMs - 500;
     else Sleep(ms);
 }
@@ -147,7 +148,8 @@ static BOOL WINAPI TestQueryJob(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID valu
         if (kind == JobObjectBasicAccountingInformation && size >= sizeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)) {
             auto* info = static_cast<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION*>(value);
             ++accountingReads;
-            info->ActiveProcesses = accountingReads == 1 && familySample != Family::LateFirst && familySample != Family::LateExit ? 1 : 0;
+            info->ActiveProcesses = familySample == Family::StillActive ? (accountingReads <= 2 ? 1 : 0) :
+                accountingReads == 1 && familySample != Family::LateFirst && familySample != Family::LateExit ? 1 : 0;
             if (familySample == Family::LateFirst) contextDelay = 3050;
             if (familySample == Family::LateAccounting && accountingReads == 2) contextDelay = 3050;
             return TRUE;
@@ -474,6 +476,34 @@ static int DependencyPlanTests() {
     rows.back().entry.dependencies.push_back({rows.front().id, L""});
     REQUIRE(!chain::SortEntries(rows, order, &plan) && order.empty());
     REQUIRE(chain::SortEntries({}, order, &plan) && plan.referenced.none() && plan.unresolved.none() && plan.enabled.none());
+    // Only the last two rows can run. A version mismatch blocks the next
+    // row and its whole branch, even before any process reports readiness.
+    rows.resize(count);
+    for (size_t i = count; i--;) {
+        auto& r = rows[i];
+        r.id = L"org.example." + std::to_wstring(i);
+        r.entry.version = L"1.0.0";
+        r.entry.target = L"C:\\Fixture\\Example.exe";
+        r.entry.dependencies.clear();
+        if (i + 1 < count) r.entry.dependencies.push_back({rows[i + 1].id, i == count - 3 ? L"2.0.0" : L"1.0.0"});
+        r.entry.arguments.emplace_back(std::wstring(8000, L'a'));
+        r.entry.config[L"padding"] = Json(std::wstring(24000, L'b'));
+    }
+    REQUIRE(chain::SortEntries(rows, order, &plan) && order.front() == count - 1);
+    {
+        memory_fault::Scope noHeap(0);
+        chain::ReleaseUnusedInputs(rows, order, plan);
+        REQUIRE(!memory_fault::calls);
+    }
+    size_t retained = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& e = rows[i].entry;
+        REQUIRE(!e.dependencies.capacity() && e.target == L"C:\\Fixture\\Example.exe");
+        if (i < count - 2) REQUIRE(!e.arguments.capacity() && e.config.object.empty());
+        else retained += e.arguments.at(0).size() + e.config.At(L"padding").String().size();
+    }
+    REQUIRE(retained == 64000);
+    printf("PASS startup queue: %zu entries, %zu UTF-16 payload bytes retained before first wait\n", count, retained * sizeof(wchar_t));
     return 0;
 }
 static int TargetIndexTests() {
@@ -714,7 +744,54 @@ static int MissingHost(const std::wstring& base, const std::wstring& self, bool 
     REQUIRE(reads == chain::deploymentReads && writes == contextWrites);
     return 0;
 }
+// Run from the repository root. Use the shipped manifest verbatim, but
+// replace the executable, clock and registry with isolated test fixtures.
+static int DeferredCheckerBenchmark(const std::wstring& base, const std::wstring& self) {
+    const auto root = Join(base, L"deferred");
+    const auto registry = Join(root, automation::contract::RegistryFolder);
+    const auto manifest = Join(updates::Directory(root), L"companion.json");
+    REQUIRE(CreateDirectoryW(root.c_str(), nullptr) && CreateDirectoryW(registry.c_str(), nullptr));
+    REQUIRE(CreateDirectoryW(updates::Directory(root).c_str(), nullptr));
+    REQUIRE(CopyFileW(self.c_str(), updates::Image(root).c_str(), TRUE));
+    REQUIRE(CopyFileW(L"src\\UpdateProgram.json", manifest.c_str(), TRUE));
+    auto row = Json::Object();
+    row[L"schemaVersion"] = Json::Number(automation::contract::RegistrySchema);
+    row[L"managedBy"] = Json(automation::contract::ManagedBy);
+    row[L"id"] = Json(updates::CheckerId);
+    row[L"manifestPath"] = Json(manifest);
+    row[L"overrides"] = Json::Object();
+    Write(Join(registry, std::wstring(updates::CheckerId) + L".json"), row);
+    chain::RunOptions options;
+    options.root = root;
+    updates::notDue = true;
+    const auto reads = chain::deploymentReads, writes = contextWrites, scans = companions::reserveScans;
+    const auto run = [&] { return chain::Run(options, L"C:\\isolated\\ChatGPT.exe", Legacy); };
+    options.needResult = true;
+    const auto warm = run();
+    REQUIRE(warm.At(L"entries").array.size() == 1);
+    REQUIRE(Last(warm).At(L"status").String() == L"completed" && Last(warm).At(L"attempts").Integer(0, 3) == 0);
+    options.needResult = false;
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    std::array<double, 200> times{};
+    const auto cpu = CpuTime();
+    for (auto& time : times) {
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        REQUIRE(run().object.empty());
+        QueryPerformanceCounter(&end);
+        time = (end.QuadPart - begin.QuadPart) * 1000.0 / frequency.QuadPart;
+    }
+    const double spent = (CpuTime() - cpu) / 10000.0;
+    updates::notDue = false;
+    REQUIRE(reads == chain::deploymentReads && writes == contextWrites && scans == companions::reserveScans);
+    std::sort(times.begin(), times.end());
+    printf("DEFERRED checker %zu runs: p50=%.3f ms p95=%.3f ms total CPU=%.3f ms discoveries=0 writes=0 reserve scans=0\n",
+        times.size(), times[times.size()/2], times[times.size()*95/100-1], spent);
+    return 0;
+}
 static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!DeferredCheckerBenchmark(base, self));
     REQUIRE(!MissingHost(base, self, true));
     REQUIRE(!DependencyBenchmark(base, self));
     REQUIRE(!ConflictBenchmark(1, 1) && !ConflictBenchmark(8, 8));
@@ -754,8 +831,8 @@ static int RegistrationBenchmark(const std::wstring& base, const std::wstring& s
     const auto records = chain::ReadRegistry(item.paths.defaultDirectory);
     REQUIRE(records.size() == 1 && records.front().error.empty());
     REQUIRE(records.front().entry.config.At(L"padding").String().size() == 24000);
-    // Both scans must validate every override. Only the management API needs
-    // to retain disabled inputs. Count payload bytes, not allocator overhead.
+    // All scans must validate every override. Only callers requesting full
+    // effective inputs retain disabled payloads. Exclude allocator overhead.
     const auto folder = Join(item.paths.defaultDirectory, automation::contract::RegistryFolder);
     auto saved = records.front().json;
     saved[L"overrides"][L"enabled"] = Json(false);
@@ -767,7 +844,7 @@ static int RegistrationBenchmark(const std::wstring& base, const std::wstring& s
         saved[L"id"] = Json(id);
         Write(Join(folder, id + L".json"), saved, !i);
     }
-    for (const auto mode : {chain::RegistrationJson::Discard, chain::RegistrationJson::Dispatch}) {
+    for (const auto mode : {chain::RegistrationJson::Discard, chain::RegistrationJson::Dispatch, chain::RegistrationJson::Metadata}) {
         const auto disabled = chain::ReadRegistry(item.paths.defaultDirectory, mode);
         REQUIRE(disabled.size() == count);
         size_t retained = 0;
@@ -776,10 +853,11 @@ static int RegistrationBenchmark(const std::wstring& base, const std::wstring& s
             for (const auto& arg : row.entry.arguments) retained += arg.size();
             if (row.entry.config.Has(L"padding")) retained += row.entry.config.At(L"padding").String().size();
         }
-        const bool dispatch = mode == chain::RegistrationJson::Dispatch;
-        REQUIRE(retained == (dispatch ? 0 : count * 32000));
+        const bool effective = mode == chain::RegistrationJson::Discard;
+        REQUIRE(retained == (effective ? count * 32000 : 0));
         printf("DISABLED %s %zu entries: retained UTF-16 payload bytes=%zu\n",
-            dispatch ? "dispatch" : "effective", count, retained * sizeof(wchar_t));
+            effective ? "effective" : mode == chain::RegistrationJson::Dispatch ? "dispatch" : "metadata",
+            count, retained * sizeof(wchar_t));
     }
     return 0;
 }
@@ -1307,6 +1385,9 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(Last(repair.Run()).At(L"status").String() == L"disabled");
         Case full(base, L"remove-over-limit", self, L"task"); full.Register();
         for (unsigned i = 0; i < 32; ++i) Write(Join(Join(full.paths.defaultDirectory, L"CompanionRegistry"), L"org.example.extra" + std::to_wstring(i) + L".json"), Json::Object());
+        const auto overLimit = full.Run();
+        REQUIRE(overLimit.At(L"entries").array.size() == 1 && Last(overLimit).At(L"code").String() == L"entry-limit");
+        REQUIRE(GetFileAttributesW(Join(full.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
         disableBroken[L"overrides"][L"enabled"] = Json(false);
         auto disabledFull = full.Call(L"companion-configure", disableBroken);
         REQUIRE(disabledFull.At(L"exitCode").Integer(0, 255) == 10 && disabledFull.At(L"committed").Bool());
@@ -1383,12 +1464,12 @@ int wmain(int argc, wchar_t** argv) {
         r = taskChild.Run();
         REQUIRE(taskExitReads == 1 && jobChecks > 0);
         REQUIRE(Last(r).At(L"status").String() == L"timeout-running" && Last(r).At(L"attempts").Integer(1, 3) == 1);
-        for (auto test : {Family::Drained, Family::Unrelated, Family::MemberTimeout, Family::LateAccounting}) {
+        for (auto test : {Family::Drained, Family::Unrelated, Family::StillActive, Family::MemberTimeout, Family::LateAccounting}) {
             Case changed(base, (L"job-race-" + std::to_wstring(static_cast<int>(test))).c_str(), self, L"task", true, 2);
             changed.Register();
             familySample = test;
             rejectMemberList = test == Family::LateAccounting;
-            memberWaits = accountingReads = 0;
+            memberWaits = accountingReads = fallbackSleeps = jobChecks = 0;
             r = changed.Run();
             familySample = Family::Actual;
             rejectMemberList = false;
@@ -1399,7 +1480,11 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(Last(r).At(L"status").String() == L"timeout-running");
                 REQUIRE(Last(r).At(L"code").String() == L"task-left-children");
             } else {
-                REQUIRE(!memberWaits && accountingReads == 2);
+                // A stale PID gets one immediate recheck. A second active
+                // count must sleep, without opening the same PID again.
+                const bool active = test == Family::StillActive;
+                REQUIRE(!memberWaits && accountingReads == (active ? 3u : 2u));
+                REQUIRE(jobChecks == accountingReads + 1 && fallbackSleeps == (active ? 1u : 0u));
                 REQUIRE(Last(r).At(L"status").String() == L"completed");
             }
             REQUIRE(Last(r).At(L"attempts").Integer(1, 3) == 1);
@@ -1500,6 +1585,10 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(disabled[0].entry.arguments.empty() && disabled[0].entry.config.object.empty());
         REQUIRE(disabled[0].path.empty() && disabled[0].entry.manifestPath.empty());
         REQUIRE(disabled[0].id == execution[0].id && disabled[0].entry.id == execution[0].entry.id);
+        const auto listed = task.Call(L"companion-list");
+        const auto& summary = listed.At(L"data").At(L"entries").array.at(0);
+        REQUIRE(summary.At(L"valid").Bool() && !summary.At(L"enabled").Bool() &&
+            summary.At(L"manifestPath").String() == task.manifest);
         companions::reserveScans = 0;
         REQUIRE(Last(task.Run()).At(L"status").String() == L"disabled");
         REQUIRE(companions::reserveScans == 0);
@@ -1595,6 +1684,7 @@ int wmain(int argc, wchar_t** argv) {
             for (size_t i = 1; i < graph.size(); ++i) {
                 REQUIRE(graph[i].error.empty() && graph[i].json.type == Json::Type::Null);
                 REQUIRE(!graph[i].entry.version.empty());
+                REQUIRE(graph[i].entry.arguments.empty() && graph[i].entry.config.object.empty());
             }
             REQUIRE(mixed.Call(L"companion-register").At(L"code").String() == L"launcher-v2-required");
             REQUIRE(CopyFileW(self,Join(mixed.package,L"Other.exe").c_str(),TRUE));
@@ -1657,6 +1747,14 @@ int wmain(int argc, wchar_t** argv) {
             entry[L"path"]=Json(L"Addon.exe");
             REQUIRE(read().directory==form.package);
             form.Save();
+            {
+                const auto candidate = chain::ReadRegistrationCandidate(doc.At(L"id").String(), form.manifest, overrides);
+                REQUIRE(candidate.enabled && candidate.target == Join(form.package, L"Addon.exe"));
+                REQUIRE(candidate.config.object.empty() && candidate.arguments.empty());
+                const auto invalid = automation::ParseJson(R"({"settings":{"text":"--flag"}})");
+                try { (void)chain::ReadRegistrationCandidate(candidate.id, form.manifest, invalid); REQUIRE(false); }
+                catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-companion-settings"); }
+            }
             {
                 chain::ManifestSnapshot snapshot;
                 const auto saved = chain::ReadManifest(form.manifest, overrides, nullptr, &snapshot);
@@ -1754,6 +1852,15 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(completed.type==Json::Type::Object && completed.object.empty());
         REQUIRE(GetFileAttributesW(Join(graph.root,L"ordinary-a-1.json").c_str())!=INVALID_FILE_ATTRIBUTES);
         REQUIRE(GetFileAttributesW(Join(graph.root,L"ordinary-b-1.json").c_str())!=INVALID_FILE_ATTRIBUTES);
+        {
+            const auto blockedPath = Join(Join(graph.paths.defaultDirectory, automation::contract::RegistryFolder), L"org.example.a.json");
+            Handle held(CreateFileW(blockedPath.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+            REQUIRE(held);
+            const auto partial = graph.Run();
+            const auto& blocked = partial.At(L"entries").array;
+            REQUIRE(blocked.size() == 2 && blocked[0].At(L"code").String() == L"read-failed");
+            REQUIRE(blocked[1].At(L"status").String() == L"skipped-dependency");
+        }
         aDoc[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.b\"}]"); Write(aFile, aDoc, true);
         r = graph.Run(); REQUIRE(r.At(L"exitCode").Integer(0, 255) == 10 && Last(r).At(L"code").String() == L"invalid-graph");
         aDoc.object.erase(L"dependsOn"); Write(aFile, aDoc, true);

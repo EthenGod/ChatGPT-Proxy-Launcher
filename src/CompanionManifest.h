@@ -23,6 +23,17 @@ struct Entry {
     DWORD timeout = automation::contract::TimeoutDefaultMs, attempts = 1, delay = automation::contract::RetryDefaultMs;
     std::vector<DWORD> exitCodes; // Populated only for validated exit-code tasks.
 };
+// Once validation is complete and no launch or retry can use the inputs,
+// keep dependency and conflict metadata without retaining private payloads.
+inline void ReleaseInput(Entry& e) {
+    // Clear in place: even constructing an empty replacement can allocate
+    // an iterator proxy in the debug runtime.
+    e.config.object.clear();
+    if (e.arguments.capacity()) {
+        e.arguments.clear();
+        e.arguments.shrink_to_fit();
+    }
+}
 struct Record { std::wstring id, path, error; Entry entry; Json json; };
 // Borrow the validated paths for one directory scan. Ordinal case folding
 // preserves the UTF-16 length. A bit can reject a miss, never establish a hit.
@@ -92,7 +103,8 @@ struct ManifestSnapshot {
 using ManifestSnapshots = std::map<std::wstring, ManifestSnapshot, std::less<>>;
 // Discard still returns all effective inputs. Dispatch also drops data the
 // launcher cannot use, including the private configuration of disabled rows.
-enum class RegistrationJson { Keep, Discard, Dispatch };
+// Metadata is for summaries and dependency edits only, never for execution.
+enum class RegistrationJson { Keep, Discard, Dispatch, Metadata };
 struct DependencyPlan;
 bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
     RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr,
@@ -111,7 +123,8 @@ Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, 
 Entry ReadRegistrationCandidate(const std::wstring& id, const std::wstring& manifest, const Json& overrides);
 std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep,
     ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
-// For RegistryCommand only. The replaced entry is not runnable until revalidated.
+// For RegistryCommand only. Retain the original JSON for the edited row
+// and only validated metadata for the rest. None of these rows is runnable.
 std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original);
 // Masks refer only to the positions in this registry snapshot. The graph
 // owns no strings and stays valid after releasing the dependency lists.

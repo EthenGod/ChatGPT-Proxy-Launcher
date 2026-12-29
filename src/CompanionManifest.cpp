@@ -140,23 +140,22 @@ static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& ov
     Json* disposableManifest, Json* disposableOverrides, bool validateOnly = false);
 // Only transfer values from documents that the scanner is about to discard.
 // Keep the original bytes and parsed document intact for verification snapshots.
-enum class EntryUse { Full, Candidate, Dispatch };
 static Entry LoadEntry(const std::wstring* id, const std::wstring& file, const Json& overrides,
-    ManifestPathFilter canRead, ManifestSnapshot* snapshot, Json* disposableOverrides, EntryUse use = EntryUse::Full) {
+    ManifestPathFilter canRead, ManifestSnapshot* snapshot, Json* disposableOverrides, RegistrationJson use = RegistrationJson::Keep) {
     if (id && overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool()) {
         Entry e;
         e.manifestPath = automation::FullPath(file);
         e.id = *id;
         // Validate all fields. Do not retain a disabled program's private
         // payload while other programs start or wait for readiness.
-        ApplyOverrides(e, overrides, disposableOverrides, use != EntryUse::Full);
+        ApplyOverrides(e, overrides, disposableOverrides, use == RegistrationJson::Metadata || use == RegistrationJson::Dispatch);
         return e;
     }
     auto path = ManifestPath(file, canRead);
     if (snapshot) snapshot->bytes = automation::ReadLockedBytes(path, snapshot->file);
     auto manifest = snapshot ? automation::ParseJson(snapshot->bytes) : automation::ParseJson(automation::ReadBytes(path));
     auto entry = ParseEntry(std::move(path), manifest, overrides, canRead, snapshot ? nullptr : &manifest, disposableOverrides,
-                            use == EntryUse::Candidate);
+                            use == RegistrationJson::Metadata);
     if (snapshot) snapshot->document = std::move(manifest);
     if (id && entry.id != *id) throw Invalid("manifest-id-changed");
     return entry;
@@ -165,7 +164,7 @@ Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, 
     return LoadEntry(&id, manifest, overrides, canRead, snapshot, nullptr);
 }
 Entry ReadRegistrationCandidate(const std::wstring& id, const std::wstring& manifest, const Json& overrides) {
-    return LoadEntry(&id, manifest, overrides, nullptr, nullptr, nullptr, EntryUse::Candidate);
+    return LoadEntry(&id, manifest, overrides, nullptr, nullptr, nullptr, RegistrationJson::Metadata);
 }
 Entry ReadManifest(const std::wstring& file, const Json& overrides, ManifestPathFilter canRead, ManifestSnapshot* snapshot) {
     return LoadEntry(nullptr, file, overrides, canRead, snapshot, nullptr);
@@ -224,10 +223,12 @@ static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& ov
         if (dot && !_wcsicmp(dot, L".js")) kind = companions::Kind::Node;
     }
     if (kind != e.kind) throw Invalid("runtime-file-mismatch");
+    // Declared settings may need both author defaults even for a summary.
+    const bool needDefaults = !validateOnly || j.Has(L"settings");
     if (entry.Has(L"arguments")) {
         // Invalid defaults still fail even when there is an explicit replacement.
         auto* owned = disposableManifest ? &(*disposableManifest)[L"entry"] : nullptr;
-        e.arguments = Arguments(entry, owned, overrides.Has(L"arguments"));
+        e.arguments = Arguments(entry, owned, !needDefaults || overrides.Has(L"arguments"));
     }
     if (entry.Has(L"window")) {
         const auto& window = entry.At(L"window").String();
@@ -278,7 +279,7 @@ static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& ov
         // A replacement cannot conceal an invalid author default.
         const auto& config = j.At(L"config");
         if (config.type != Json::Type::Object) throw Invalid("config-must-be-object");
-        if (!overrides.Has(L"config")) {
+        if (needDefaults && !overrides.Has(L"config")) {
             if (disposableManifest) e.config = std::move((*disposableManifest)[L"config"]);
             else e.config = config;
         }
@@ -288,6 +289,7 @@ static Entry ParseEntry(std::wstring absoluteFile, const Json& j, const Json& ov
     ApplyOverrides(e, overrides, disposableOverrides, validateOnly);
     settings::Resolve(e,j,overrides);
     if ((e.attempts > 1 && !e.safe) || (e.safe && !supports(rules::RetryCapability))) throw Invalid("unsafe-retry");
+    if (validateOnly) ReleaseInput(e);
     return e;
 }
 static std::vector<Record> ScanRegistry(const std::wstring& root, RegistrationJson registration,
@@ -315,7 +317,7 @@ static std::vector<Record> ScanRegistry(const std::wstring& root, RegistrationJs
         if (name.size() > 5 && !_wcsicmp(data.cFileName + name.size() - 5, L".json"))
             r.id = name.substr(0, name.size() - 5);
         const bool replacing = original && replaced == r.id;
-        const bool discard = registration != RegistrationJson::Keep || (original && !replacing);
+        const bool discard = registration != RegistrationJson::Keep && !replacing;
         try {
             if (!ValidId(r.id) || (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) throw Invalid("invalid-registration-file");
             ManifestSnapshot* snapshot = nullptr;
@@ -336,8 +338,7 @@ static std::vector<Record> ScanRegistry(const std::wstring& root, RegistrationJs
             else {
                 const auto& overrides = r.json.At(L"overrides");
                 auto* owned = discard ? &r.json[L"overrides"] : nullptr;
-                r.entry = LoadEntry(&r.id, r.json.At(L"manifestPath").String(), overrides, canRead, snapshot, owned,
-                                    dispatch ? EntryUse::Dispatch : EntryUse::Full);
+                r.entry = LoadEntry(&r.id, r.json.At(L"manifestPath").String(), overrides, canRead, snapshot, owned, registration);
             }
         } catch (const Invalid& ex) { r.error = automation::FromUtf8(ex.what()); }
         catch (const automation::IoError&) { r.error = L"read-failed"; }
@@ -364,7 +365,7 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
 }
 std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original) {
     original.clear();
-    return ScanRegistry(root, RegistrationJson::Keep, nullptr, nullptr, id, &original);
+    return ScanRegistry(root, RegistrationJson::Metadata, nullptr, nullptr, id, &original);
 }
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order, DependencyPlan* plan) {
     order.clear();
