@@ -20,11 +20,18 @@ using automation::Handle;
 namespace rules = automation::contract;
 namespace {
 using rules::Guard;
-std::wstring Random() {
+std::wstring_view RandomId(wchar_t (&out)[64]) {
     BYTE bytes[32]{};
     if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) throw Invalid("random-unavailable");
-    constexpr wchar_t hex[] = L"0123456789abcdef"; std::wstring out; out.reserve(sizeof(bytes) * 2);
-    for (const auto b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; } return out;
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    static_assert(_countof(out) == sizeof(bytes) * 2);
+    auto* next = out;
+    for (const auto b : bytes) { *next++ = hex[b >> 4]; *next++ = hex[b & 15]; }
+    return {out, _countof(out)};
+}
+std::wstring Random() {
+    wchar_t id[64];
+    return std::wstring(RandomId(id));
 }
 std::wstring Sid(HANDLE process) {
     Handle token;
@@ -56,7 +63,7 @@ struct AttemptSecurity {
 struct AttemptFiles {
     std::wstring folder, context, reply;
     bool owned = false;
-    void Create(const std::wstring& token, AttemptSecurity& security, bool signal) {
+    void Create(std::wstring_view token, AttemptSecurity& security, bool signal) {
         wchar_t temp[MAX_PATH]{}; const DWORD n = GetTempPathW(MAX_PATH, temp);
         if (!n || n >= MAX_PATH) throw Invalid("temporary-path-unavailable");
         constexpr wchar_t prefix[] = L"ChatGPTLauncher-chain-";
@@ -326,18 +333,24 @@ std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
 // at root exit. Before retrying an apparently silent exit, check again
 // after the Job drains. An unreadable handoff is not a missing reply.
 std::optional<ReadyReply> ReadReply(const std::wstring& path, const ReplyIdentity& identity, bool exited) {
+    bool readable = false;
     try {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
             const auto error = GetLastError();
             if (error != ERROR_FILE_NOT_FOUND) throw automation::IoError(error);
             return {};
         }
-        return ParseReadyReply(automation::ReadBytes(path, rules::ReplyBytes), identity);
+        const auto bytes = automation::ReadBytes(path, rules::ReplyBytes);
+        readable = true;
+        return ParseReadyReply(bytes, identity);
     } catch (const InvalidHandoff&) {
         throw Invalid("tracking-unknown");
     } catch (const automation::IoError&) {
         if (exited) throw Invalid("tracking-unknown");
     } catch (const Invalid&) {
+        // File validation can reject a redirected or oversized reply before
+        // parsing. After exit that is an unreadable handoff, not silence.
+        if (!readable && exited) throw Invalid("tracking-unknown");
         // Malformed or incomplete replies cannot confirm readiness.
     }
     return {};
@@ -361,11 +374,21 @@ ULONGLONG RetryCutoff(const Entry& e, ULONGLONG end) noexcept {
     const ULONGLONG reserve = e.delay + (e.signal ? rules::StabilityMs : 0);
     return end > reserve ? end - reserve : 0;
 }
-AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG globalDeadline,
-                      bool checker, PendingChecker* pending) {
-    const auto began = GetTickCount64();
+AttemptResult Attempt(Entry& e, const std::wstring& program, Execution& run, unsigned attempt, ULONGLONG globalDeadline,
+                      bool checker, PendingChecker* pending, ULONGLONG began = GetTickCount64()) {
     auto deadline = std::min(globalDeadline, began + e.timeout);
-    const auto token = Random(), attemptId = Random();
+    const auto budgetSpent = [&](ULONGLONG now) {
+        if (checker) return now + CheckerReserveMs >= deadline;
+        return now >= deadline || (e.signal && now + rules::StabilityMs >= globalDeadline);
+    };
+    const auto skip = [&]() -> AttemptResult {
+        if (checker) return {L"completed", L"", false, true, true};
+        return {L"skipped-budget", L"budget-exhausted", false, true};
+    };
+    // Discovery can use up the last slot before we even create a context.
+    if (budgetSpent(GetTickCount64())) return skip();
+    wchar_t tokenText[64], attemptText[64];
+    const auto token = RandomId(tokenText), attemptId = RandomId(attemptText);
     AttemptFiles local;
     auto& files=pending?pending->files:local;
     files.Create(token, run.security, e.signal);
@@ -373,7 +396,9 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
     // Context and serialization buffers are no longer needed while waiting for the child.
     {
         wchar_t utc[40];
-        const auto expires = DeadlineUtc(static_cast<DWORD>(deadline > began ? deadline - began : 0), utc);
+        const auto now = GetTickCount64();
+        if (budgetSpent(now)) return skip();
+        const auto expires = DeadlineUtc(static_cast<DWORD>(deadline - now), utc);
         const auto bytes = EncodeContext(e, run, identity, attempt, expires, files.reply);
         // The child only needs a complete, closed file for this attempt. Its
         // context is discarded afterwards and does not need to survive power loss.
@@ -387,12 +412,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
     // Only process tracking survives creation. Release command/environment storage and the
     // initial thread handle before a potentially long readiness wait.
     {
-        const auto* program = &e.target;
-        if (e.kind != companions::Kind::Exe) {
-            program = e.host.empty() ? &run.hosts.Get(e.kind) : &e.host;
-            if (program->empty()) return {L"failed", L"runtime-missing", false, true};
-        }
-        auto command = CommandLine(e, *program);
+        auto command = CommandLine(e, program);
         // No retry can use these inputs again on the last permitted attempt.
         if (!e.safe || attempt == e.attempts) ReleaseInput(e);
         automation::CheckEntryPaths(e.target, e.directory);
@@ -417,13 +437,9 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             {companions::BatchPath, e.target, e.kind == companions::Kind::Batch}
         });
         PROCESS_INFORMATION pi{};
-        const auto now = GetTickCount64();
-        // Pin verification, deployment discovery or slow temporary storage may
-        // consume the remaining time after the initial schedule check.
-        if (checker && now + CheckerReserveMs >= deadline) return {L"completed", L"", false, true, true};
-        if (now >= deadline || (e.signal && now + rules::StabilityMs >= globalDeadline))
-            return {L"skipped-budget", L"budget-exhausted", false, true};
-        if (!CreateProcessW(program->c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
+        // Path checks and environment preparation can also consume the budget.
+        if (budgetSpent(GetTickCount64())) return skip();
+        if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
             const DWORD error = GetLastError(); return {L"failed", L"create-process-" + std::to_wstring(error), Transient(error), true};
         }
         Handle thread(pi.hThread);
@@ -446,6 +462,20 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         return {L"timeout-running", code.empty() ? L"ready-timeout" : code};
     };
     ULONGLONG observedAt = 0;
+    if (!e.signal) {
+        // No reply or stability watch for an exit-code task. Wait on the
+        // process just once, then use the Job count for any remaining children.
+        const auto now = GetTickCount64();
+        if (now >= deadline) return timeout();
+        const auto wait = WaitForSingleObject(process.value, static_cast<DWORD>(deadline - now));
+        if (wait == WAIT_TIMEOUT) return timeout();
+        if (wait != WAIT_OBJECT_0) return {L"tracking-unknown", L"process-query-failed"};
+        exited = true;
+        DWORD exitCode = 0;
+        if (!GetExitCodeProcess(process.value, &exitCode)) return {L"tracking-unknown", L"exit-query-failed"};
+        taskSucceeded = std::find(e.exitCodes.begin(), e.exitCodes.end(), exitCode) != e.exitCodes.end();
+        if (!taskSucceeded) { failed = true; code = L"exit-code-" + std::to_wstring(exitCode); }
+    }
     for (;;) {
         // Process termination is permanent. The Job may still contain children.
         if (!exited) {
@@ -453,12 +483,6 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             if (processWait != WAIT_TIMEOUT && processWait != WAIT_OBJECT_0)
                 return {L"tracking-unknown", L"process-query-failed", false, false};
             exited = processWait == WAIT_OBJECT_0;
-            if (exited && !e.signal) {
-                DWORD exitCode = 0;
-                if (!GetExitCodeProcess(process.value, &exitCode)) return {L"tracking-unknown", L"exit-query-failed", false, false};
-                taskSucceeded = std::find(e.exitCodes.begin(), e.exitCodes.end(), exitCode) != e.exitCodes.end();
-                if (!taskSucceeded) { failed = true; code = L"exit-code-" + std::to_wstring(exitCode); }
-            }
         }
         if (e.signal && !acknowledged && !failed && (exited || changed)) {
             if (auto reply = ReadReply(files.reply, identity, exited)) {
@@ -652,7 +676,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         DependencyPlan dependencies;
         if (policyError.empty()) {
             try {
-                if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Discard, nullptr, nullptr, &dependencies))
+                if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Dispatch, nullptr, nullptr, &dependencies))
                     policyError = L"invalid-graph";
             }
             catch (const Invalid& ex) { policyError = automation::FromUtf8(ex.what()); }
@@ -710,13 +734,35 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     else if (builtIn && !trusted) record(L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {
+                        // HostCache owns the selected interpreter for this dispatch.
+                        // An unavailable runtime needs neither discovery nor a private
+                        // context. Explicit hosts are still checked before each launch.
+                        const auto* program = &e.target;
+                        ULONGLONG lookupMs = 0;
+                        if (e.kind != companions::Kind::Exe) {
+                            const auto lookup = GetTickCount64();
+                            try { program = e.host.empty() ? &execution.hosts.Get(e.kind) : &e.host; }
+                            catch (...) { record(L"failed", L"launch-error", 1, GetTickCount64() - lookup); continue; }
+                            const auto now = GetTickCount64();
+                            lookupMs = now - lookup;
+                            if (program->empty()) { record(L"failed", L"runtime-missing", 1, lookupMs); continue; }
+                            if (lookupMs >= e.timeout || now + (e.signal ? rules::StabilityMs : 0) >= deadline) {
+                                record(L"skipped-budget", L"budget-exhausted", 1, lookupMs); continue;
+                            }
+                        }
                         execution.Prepare(options);
                         const bool overlap = trusted && !dependencies.referenced[i];
                         if (overlap) pending.index=items.array.size();
-                        const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
+                        // Preserve the original attempt budget, including host lookup
+                        // but excluding discovery shared by all programs.
+                        const auto began = GetTickCount64() - lookupMs;
+                        AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
                             ++tries;
-                            try { outcome = Attempt(e, execution, attempt, deadline, trusted, overlap ? &pending : nullptr); }
+                            try {
+                                outcome = Attempt(e, *program, execution, attempt, deadline, trusted,
+                                    overlap ? &pending : nullptr, attempt == 1 ? began : GetTickCount64());
+                            }
                             catch (const Invalid& ex) { outcome = {std::string_view(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
                             if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts ||

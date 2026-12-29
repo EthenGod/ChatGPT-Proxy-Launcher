@@ -90,7 +90,9 @@ struct ManifestSnapshot {
     Json document;     // Private to this pass. Verification can canonicalize it after parsing the entry.
 };
 using ManifestSnapshots = std::map<std::wstring, ManifestSnapshot, std::less<>>;
-enum class RegistrationJson { Keep, Discard };
+// Discard still returns all effective inputs. Dispatch also drops data the
+// launcher cannot use, including the private configuration of disabled rows.
+enum class RegistrationJson { Keep, Discard, Dispatch };
 struct DependencyPlan;
 bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
     RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr,
@@ -104,6 +106,9 @@ Entry ParseManifest(std::wstring absoluteFile, const Json& manifest, const Json&
 void ValidateOverrides(const Json& overrides);
 // Disabled registrations remain manageable even when their package is unavailable.
 Entry ReadRegisteredEntry(const std::wstring& id, const std::wstring& manifest, const Json& overrides, ManifestPathFilter canRead = nullptr, ManifestSnapshot* snapshot = nullptr);
+// Only for RegistryCommand's dependency and conflict checks. Validates the
+// overrides without copying their config/arguments into a runnable entry.
+Entry ReadRegistrationCandidate(const std::wstring& id, const std::wstring& manifest, const Json& overrides);
 std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson registration = RegistrationJson::Keep,
     ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
 // For RegistryCommand only. The replaced entry is not runnable until revalidated.

@@ -3,8 +3,10 @@
 
 // Simulate a slow environment snapshot without sleeping or depending on enumeration order.
 static thread_local ULONGLONG dispatchClock = 0, environmentReadyAt = 0;
+static thread_local unsigned environmentReads = 0;
 static ULONGLONG WINAPI TestDispatchClock() { return dispatchClock ? dispatchClock : GetTickCount64(); }
 static LPWCH WINAPI TestDispatchEnvironment() {
+    ++environmentReads;
     if (environmentReadyAt) dispatchClock = environmentReadyAt;
     return GetEnvironmentStringsW();
 }
@@ -162,8 +164,12 @@ static int MoreFormats(const std::wstring& root, PCWSTR self, bool liveWsh) {
     REQUIRE(found(setup::Join(bin,L"python.exe"), L"\"" + python + L"\" " + longArgs, root));
     REQUIRE(SetEnvironmentVariableW(L"PATH", L".;relative")); // Runtime removed after deployment.
     invocations.clear();
+    environmentReads = 0;
+    companions::RunFolder(folder, self, Record);
+    REQUIRE(invocations.empty() && !environmentReads);
     REQUIRE(Touch(setup::Join(folder, L"survives.exe").c_str()));
     companions::RunFolder(folder, self, Record);
+    REQUIRE(environmentReads == 1);
     REQUIRE(invocations.size() == 1 && invocations.front().host == setup::Join(folder, L"survives.exe"));
     puts("PASS Python/PYW, Node CJS/MJS and Java JAR: isolated PATH discovery, command lines, missing runtime, preserved link parameters.");
 
@@ -230,6 +236,17 @@ static int IsolatedEnvironment(const std::wstring& root) {
                              L"C:\\很长的批处理 & %PATH% (script).cmd", L"C:\\c.cmd"}) {
         const auto expected = native::Environment({{companions::Guard, L"1"}, {companions::BatchPath, path}});
         REQUIRE(batch.For(path) == expected);
+    }
+    // Only exercise the buffer here. Never submit the synthetic paths to cmd.
+    companions::BatchEnvironment rotating;
+    const auto* original = rotating.For(L"").data();
+    REQUIRE(original == rotating.For(L"C:\\short.cmd").data());
+    const std::wstring longPath(8192, L'测'), maximum(32767, L'x');
+    for (PCWSTR path : {L"C:\\short.cmd", L"", longPath.c_str(), maximum.c_str(), L"",
+                        maximum.c_str(), L"C:\\a.bat", longPath.c_str(), L""}) {
+        const auto expected = native::Environment({{companions::Guard, L"1"}, {companions::BatchPath, path}});
+        const auto& actual = rotating.For(path);
+        REQUIRE(actual == expected && actual.size() >= 2 && !actual.back() && !actual[actual.size() - 2]);
     }
     try { companions::RunFolder(folder, L"ChatGPT.exe", NestedDispatch); REQUIRE(false); }
     catch (const std::bad_alloc&) {}

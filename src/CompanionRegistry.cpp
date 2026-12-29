@@ -145,12 +145,12 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
     } else {
         if (operation == L"companion-configure") {
             if (!exists) throw Invalid("not-registered");
-            candidate = ReadRegisteredEntry(id, current->json.At(L"manifestPath").String(), *overrides);
+            candidate = ReadRegistrationCandidate(id, current->json.At(L"manifestPath").String(), *overrides);
         } else if (exists) {
             if (!replace && !automation::SamePath(candidate.manifestPath, current->json.At(L"manifestPath").String())) throw automation::IoError(ERROR_ALREADY_EXISTS);
             if (!current->json.Has(L"overrides")) throw Invalid("missing-field");
             registered = std::move(current->json[L"overrides"]);
-            candidate = ReadRegisteredEntry(id, candidate.manifestPath, registered);
+            candidate = ReadRegistrationCandidate(id, candidate.manifestPath, registered);
         }
         if (candidate.id != id) throw Invalid("manifest-id-changed");
         if (!exists && records.size() >= rules::Entries) throw Invalid("entry-limit");
@@ -166,7 +166,6 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         // graph changes here. The original bytes stay available for AtomicRecord.
         auto& proposed = exists ? *current : records.emplace_back();
         proposed.id = id;
-        proposed.path = path;
         proposed.error.clear();
         proposed.entry = std::move(candidate);
         replacement = &proposed.entry;
