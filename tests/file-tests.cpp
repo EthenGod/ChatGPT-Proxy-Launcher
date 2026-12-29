@@ -90,6 +90,27 @@ int wmain(int argc, wchar_t** argv) {
             fileIdError = ERROR_SUCCESS;
         }
         const auto changed = root + L"\\changed.json"; Write(changed, "foreign");
+        // Common checks must still work while the C++ allocator is failing.
+        // In particular, this path is used during exception unwinding.
+        if (changed.size() < 512) {
+            memory_fault::Scope deny(0);
+            REQUIRE(automation::CheckPlainPath(root) & FILE_ATTRIBUTE_DIRECTORY);
+            REQUIRE(automation::CheckPathUnderRoot(changed, root) != INVALID_FILE_ATTRIBUTES);
+            automation::CheckEntryPaths(changed, root);
+            REQUIRE(!memory_fault::calls);
+        }
+        // Exercise both sides of the inline capacity without accessing long paths.
+        for (const size_t length : {size_t(511), size_t(512), size_t(513), size_t(2048)}) {
+            auto sample = root.substr(0, 3);
+            while (sample.size() + 80 < length) sample.append(79, L'a').push_back(L'\\');
+            sample.append(length - sample.size(), L'b');
+            REQUIRE(automation::FullPath(sample) == sample);
+            REQUIRE(automation::FullPath(sample + L"\\") == sample);
+            bool rejected = false;
+            try { automation::FullPath(sample + L"\\NuL.dat"); }
+            catch (const automation::Invalid&) { rejected = true; }
+            REQUIRE(rejected);
+        }
         REQUIRE(automation::CheckPlainPath(root) & FILE_ATTRIBUTE_DIRECTORY);
         REQUIRE(automation::CheckPlainPath(changed) == GetFileAttributesW(changed.c_str()));
         REQUIRE(automation::CheckPathUnderRoot(changed, root) != INVALID_FILE_ATTRIBUTES);

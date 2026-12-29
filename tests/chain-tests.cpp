@@ -935,7 +935,8 @@ int wmain(int argc, wchar_t** argv) {
             chain::cleanupDeletes = 0;
             {
                 chain::AttemptSecurity security;
-                chain::AttemptFiles files;
+                std::optional<chain::AttemptFiles> attempt(std::in_place);
+                auto& files = *attempt;
                 files.Create(chain::Random(), security, signal);
                 path = files.folder;
                 REQUIRE(files.reply.empty() == !signal);
@@ -944,6 +945,9 @@ int wmain(int argc, wchar_t** argv) {
                     Write(Join(path, L"reply.json"), Json::Object());
                     Write(Join(path, L"reply.json.tmp"), Json::Object());
                 }
+                memory_fault::Scope deny(0);
+                attempt.reset();
+                REQUIRE(!memory_fault::calls);
             }
             REQUIRE(chain::cleanupDeletes == (signal || stray ? 3u : 1u));
             REQUIRE(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND);
