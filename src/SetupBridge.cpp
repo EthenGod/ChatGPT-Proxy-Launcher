@@ -28,7 +28,6 @@
 #include <cstring>
 #include <memory>
 #include <new>
-#include <set>
 
 namespace {
 using automation::Json;
@@ -143,32 +142,32 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
         if (wanted(item.first)) snapshots.try_emplace(item.first);
     if (!catalog.url.empty()) for (const auto& item : rules)
         if (wanted(item.first)) snapshots.try_emplace(item.first);
-    if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots)) dispatchable = false;
+    chain::DependencyPlan dependencies;
+    if (!chain::ReadRegistryOrder(root, records, order, chain::RegistrationJson::Keep, localDrive, &snapshots,
+        checks ? nullptr : &dependencies)) dispatchable = false;
     if (!dispatchable) list.incomplete = true;
-    std::set<std::wstring_view> blocked;
+    chain::DependencyPlan::Mask available;
     if (!checks && dispatchable) for (const auto index : order) {
-        const auto& record = records[index];
-        if (!record.error.empty() || !record.entry.enabled) continue;
-        for (const auto& dependency : record.entry.dependencies) {
-            const auto dep = std::find_if(records.begin(), records.end(),
-                [&](const auto& r) { return r.id == dependency.id; });
-            // The list deliberately skips unverified drives. Readiness there is unknown.
-            if (dep != records.end() && dep->error == L"manifest-drive-unavailable") continue;
-            if (dep == records.end() || !dep->error.empty() || !dep->entry.enabled || blocked.count(dep->id)
-                || (!dependency.minimumVersion.empty() && chain::CompareVersion(dep->entry.version, dependency.minimumVersion) < 0)) {
-                blocked.insert(record.id);
-                break;
-            }
-        }
+        // A drive intentionally skipped by the UI is unknown, not a reason
+        // to mark its dependents blocked. The launcher still requires success.
+        if (records[index].error == L"manifest-drive-unavailable" ||
+            (dependencies.enabled[index] && dependencies.Satisfied(index, available))) available.set(index);
     }
-    for (auto& record : records) {
+    for (size_t position = 0; position < records.size(); ++position) {
+        auto& record = records[position];
         if (!wanted(record.id)) continue;
-        if (record.error == L"manifest-drive-unavailable") {
+        // Registrations are sorted by ID. On a case-sensitive volume both
+        // name.json and name.JSON can exist. Never use an ambiguous ID for
+        // a row key, settings, a verification snapshot or a project link.
+        const bool ambiguous = (position && records[position - 1].id == record.id) ||
+            (position + 1 < records.size() && records[position + 1].id == record.id);
+        if (ambiguous) list.incomplete = true;
+        if (!ambiguous && record.error == L"manifest-drive-unavailable") {
             list.incomplete = true;
             if (!checks) list.Add(record.id, record.id, record.json.At(L"manifestPath").String(), L"", L"unavailable");
             continue;
         }
-        if (!record.error.empty()) {
+        if (ambiguous || !record.error.empty()) {
             if (!checks) list.Add(record.path, record.id.empty() ? L".json" : record.id, record.path, L"", L"invalid");
             continue;
         }
@@ -246,7 +245,7 @@ void ListRegistered(const std::wstring& root, ProgramList& list, std::vector<std
             arguments += automation::Quote(argument);
         }
         const auto status = !entry.enabled ? L"adapted-disabled" : !dispatchable ? L"invalid"
-            : blocked.count(record.id) ? L"dependency-blocked" : L"adapted";
+            : available[position] ? L"adapted" : L"dependency-blocked";
         const auto index = list.entries.array.size();
         list.Add(record.id, entry.name, entry.target, arguments, status, std::move(source),
             setup::programs::RegistrationRevision(record.json), verification, key);

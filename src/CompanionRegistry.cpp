@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "CompanionManifest.h"
 #include "DeploymentDiscovery.h"
+#include "JsonFields.h"
 #include <shlobj.h>
 #include <algorithm>
 
@@ -44,13 +45,16 @@ void RemoveRecord(const std::wstring& path, const std::string& previous) {
 }
 void CheckLegacy(const setup::Paths& paths, const Entry& e) {
     const auto folder = Join(paths.defaultDirectory, companions::Folder);
-    WIN32_FIND_DATAW d{}; HANDLE h = FindFirstFileW(Join(folder, L"*").c_str(), &d);
+    WIN32_FIND_DATAW d{};
+    auto file = Join(folder, L"*");
+    HANDLE h = FindFirstFileExW(file.c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, nullptr, 0);
     if (h == INVALID_HANDLE_VALUE) return;
     struct Find { HANDLE h; ~Find() { FindClose(h); } } find{h};
     setup::LinkReader links;
     do {
         if (d.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-        const auto file = Join(folder, d.cFileName);
+        file.resize(folder.size() + 1);
+        file.append(d.cFileName);
         if (automation::SamePath(file, e.target)) throw Invalid("legacy-entry-conflict");
         if (companions::FileKind(file.c_str()) == companions::Kind::Link) {
             setup::Link link;
@@ -70,6 +74,16 @@ Record ReadOwned(const std::wstring& path, const std::wstring& id, std::string& 
     Record r; r.path = path; r.id = id; bytes = automation::ReadBytes(path);
     r.json = automation::ParseJson(bytes); OwnedRecord(r); return r;
 }
+// Use the same sorted fields and byte limit as an ordinary JSON object.
+// Borrow the validated overrides only for this synchronous write.
+std::string EncodeRecord(const Entry& entry, const Json& overrides) {
+    const auto schema = Json::Number(rules::RegistrySchema);
+    const automation::JsonField fields[] = {
+        {L"id", entry.id}, {L"managedBy", rules::ManagedBy}, {L"manifestPath", entry.manifestPath},
+        {L"overrides", std::cref(overrides)}, {L"schemaVersion", std::cref(schema)}
+    };
+    return automation::WriteBoundedObject(fields, rules::JsonBytes, "registration-too-large");
+}
 }
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& inputId, const Json& request, bool replace, bool& committed, Json& warnings,
@@ -82,17 +96,19 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         for (const auto& record : records) entries.array.push_back(Summary(record));
         return data;
     }
-    std::wstring id = inputId; Entry candidate; Json overrides = Json::Object();
+    std::wstring id = inputId; Entry candidate;
+    Json registered = Json::Object();
+    const Json* overrides = &registered;
     if (operation == L"companion-register") { candidate = ReadManifest(manifest); id = candidate.id; }
     else if (operation == L"companion-configure") {
         request.Fields({L"schemaVersion", L"id", L"overrides"});
         if (request.At(L"schemaVersion").Integer(0, MAXDWORD) != rules::SetupApi) throw Invalid("unsupported-schema-version");
-        id = request.At(L"id").String(128); overrides = request.At(L"overrides");
-        ValidateOverrides(overrides);
+        id = request.At(L"id").String(128); overrides = &request.At(L"overrides");
+        ValidateOverrides(*overrides);
     }
     if (!ValidId(id)) throw Invalid("invalid-id");
     const auto path = Join(Join(paths.defaultDirectory, rules::RegistryFolder), id + L".json");
-    const bool disabling = operation == L"companion-configure" && overrides.Has(L"enabled") && !overrides.At(L"enabled").Bool();
+    const bool disabling = operation == L"companion-configure" && overrides->Has(L"enabled") && !overrides->At(L"enabled").Bool();
     const bool recovery = disabling || operation == L"companion-remove";
     std::vector<Record> records;
     std::string original;
@@ -129,12 +145,12 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
     } else {
         if (operation == L"companion-configure") {
             if (!exists) throw Invalid("not-registered");
-            candidate = ReadRegisteredEntry(id, current->json.At(L"manifestPath").String(), overrides);
+            candidate = ReadRegisteredEntry(id, current->json.At(L"manifestPath").String(), *overrides);
         } else if (exists) {
             if (!replace && !automation::SamePath(candidate.manifestPath, current->json.At(L"manifestPath").String())) throw automation::IoError(ERROR_ALREADY_EXISTS);
             if (!current->json.Has(L"overrides")) throw Invalid("missing-field");
-            overrides = std::move(current->json[L"overrides"]);
-            candidate = ReadRegisteredEntry(id, candidate.manifestPath, overrides);
+            registered = std::move(current->json[L"overrides"]);
+            candidate = ReadRegisteredEntry(id, candidate.manifestPath, registered);
         }
         if (candidate.id != id) throw Invalid("manifest-id-changed");
         if (!exists && records.size() >= rules::Entries) throw Invalid("entry-limit");
@@ -154,20 +170,14 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
         proposed.error.clear();
         proposed.entry = std::move(candidate);
         replacement = &proposed.entry;
-        proposed.json = Json::Object();
-        proposed.json[L"schemaVersion"] = Json::Number(rules::RegistrySchema);
-        proposed.json[L"managedBy"] = Json(rules::ManagedBy);
-        proposed.json[L"id"] = Json(id);
-        proposed.json[L"manifestPath"] = Json(replacement->manifestPath);
-        proposed.json[L"overrides"] = std::move(overrides);
-        std::vector<size_t> order;
-        if (replacement->enabled && !SortEntries(records, order)) throw Invalid("invalid-graph");
-        if (replacement->enabled) for (const auto& dep : replacement->dependencies) {
-            const auto found = std::find_if(records.begin(), records.end(), [&](const Record& r) { return r.id == dep.id; });
-            if (found == records.end() || !found->error.empty() || !found->entry.enabled
-                || (!dep.minimumVersion.empty() && CompareVersion(found->entry.version, dep.minimumVersion) < 0)) throw Invalid("dependency-unavailable");
+        proposed.json = Json{};
+        if (replacement->enabled) {
+            std::vector<size_t> order;
+            DependencyPlan plan;
+            if (!SortEntries(records, order, &plan)) throw Invalid("invalid-graph");
+            if (!plan.Satisfied(static_cast<size_t>(&proposed - records.data()), plan.enabled)) throw Invalid("dependency-unavailable");
         }
-        const auto bytes = automation::WriteBoundedJson(proposed.json, rules::JsonBytes, "registration-too-large");
+        const auto bytes = EncodeRecord(*replacement, *overrides);
         if (!exists || bytes != previous) { AtomicRecord(path, bytes, exists ? &previous : nullptr); committed = true; }
     }
     for (const auto& r : records) {

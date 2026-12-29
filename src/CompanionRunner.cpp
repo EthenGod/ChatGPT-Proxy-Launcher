@@ -54,26 +54,40 @@ struct AttemptSecurity {
     }
 };
 struct AttemptFiles {
-    std::wstring folder, context, reply, replyTemp;
+    std::wstring folder, context, reply;
     bool owned = false;
-    void Create(const std::wstring& token, AttemptSecurity& security) {
+    void Create(const std::wstring& token, AttemptSecurity& security, bool signal) {
         wchar_t temp[MAX_PATH]{}; const DWORD n = GetTempPathW(MAX_PATH, temp);
         if (!n || n >= MAX_PATH) throw Invalid("temporary-path-unavailable");
-        folder = Join(temp, L"ChatGPTLauncher-chain-");
-        folder.append(token);
+        constexpr wchar_t prefix[] = L"ChatGPTLauncher-chain-";
+        folder.reserve(n + _countof(prefix) + token.size());
+        folder.assign(temp, n);
+        if (folder.back() != L'\\') folder.push_back(L'\\');
+        folder.append(prefix).append(token);
         automation::CheckPlainPath(folder);
-        context = Join(folder, L"context.json");
-        reply = Join(folder, L"reply.json");
-        replyTemp.reserve(reply.size() + 4);
-        replyTemp.append(reply).append(L".tmp");
+        // Reuse the context buffer for both known cleanup paths after exit.
+        context.reserve(folder.size() + _countof(L"\\reply.json.tmp"));
+        context.append(folder).append(L"\\context.json");
+        if (signal) reply = Join(folder, L"reply.json");
         SECURITY_ATTRIBUTES sa{sizeof(sa), security.Get(), FALSE};
         if (!CreateDirectoryW(folder.c_str(), &sa)) throw automation::IoError(GetLastError());
         owned = true;
     }
     ~AttemptFiles() {
         if (!owned) return;
-        try { automation::CheckPlainPath(folder); } catch (...) { return; }
-        DeleteFileW(context.c_str()); DeleteFileW(reply.c_str()); DeleteFileW(replyTemp.c_str()); RemoveDirectoryW(folder.c_str());
+        try {
+            automation::CheckPlainPath(folder);
+            DeleteFileW(context.c_str());
+            // Exit-code tasks have no reply. Avoid probing two missing files
+            // on every run, but still handle a stray reply from a faulty child.
+            if (reply.empty() && RemoveDirectoryW(folder.c_str())) return;
+            context.resize(folder.size() + 1);
+            context.append(L"reply.json");
+            DeleteFileW(context.c_str());
+            context.append(L".tmp");
+            DeleteFileW(context.c_str());
+            RemoveDirectoryW(folder.c_str());
+        } catch (...) {}
     }
 };
 struct Watch {
@@ -354,7 +368,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
     const auto token = Random(), attemptId = Random();
     AttemptFiles local;
     auto& files=pending?pending->files:local;
-    files.Create(token, run.security);
+    files.Create(token, run.security, e.signal);
     const ReplyIdentity identity{run.runId, attemptId, token};
     // Context and serialization buffers are no longer needed while waiting for the child.
     {
@@ -635,8 +649,12 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         const auto endOfChain = GetTickCount64() + policy.budget;
         auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
+        DependencyPlan dependencies;
         if (policyError.empty()) {
-            try { if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Discard)) policyError = L"invalid-graph"; }
+            try {
+                if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Discard, nullptr, nullptr, &dependencies))
+                    policyError = L"invalid-graph";
+            }
             catch (const Invalid& ex) { policyError = automation::FromUtf8(ex.what()); }
             catch (...) { policyError = L"registry-read-failed"; }
         }
@@ -647,7 +665,13 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             auto deadline = endOfChain;
             bool reserved = false;
             Execution execution;
-            std::array<bool, rules::Entries> success{};
+            DependencyPlan::Mask success;
+            // No ID or minimum-version lookups remain during dispatch. Free
+            // all dependency text before a potentially long readiness wait.
+            for (auto& row : records) if (!row.entry.dependencies.empty()) {
+                row.entry.dependencies.clear();
+                row.entry.dependencies.shrink_to_fit();
+            }
             if (options.needResult) items.array.reserve(records.size());
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;
@@ -656,20 +680,12 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     ReleaseInput(e);
                     success[i] = rules::DependencyReady(status);
                     if (options.needResult || !rules::ItemSucceeded(status))
-                        items.array.push_back(Item(r.id, status, code, tries, elapsed));
+                        items.array.push_back(Item(std::move(r.id), status, code, tries, elapsed));
                 };
                 if (!r.error.empty()) record(L"failed", r.error);
                 else if (!e.enabled) record(L"disabled");
                 else {
-                    bool dependencies = true;
-                    for (const auto& d : e.dependencies) {
-                        const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
-                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) {
-                            dependencies = false;
-                            break;
-                        }
-                    }
-                    if (!dependencies) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
+                    if (!dependencies.Ready(i, success)) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
                     const auto image = e.id == updates::CheckerId ? updates::Image(options.root) : std::wstring{};
                     const bool builtIn = !image.empty() && automation::SamePath(e.target, image);
                     if (builtIn) {
@@ -695,10 +711,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {
                         execution.Prepare(options);
-                        const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
-                            return std::any_of(other.entry.dependencies.begin(),other.entry.dependencies.end(),
-                                [&](const Dependency& dep){ return dep.id==e.id; });
-                        });
+                        const bool overlap = trusted && !dependencies.referenced[i];
                         if (overlap) pending.index=items.array.size();
                         const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
@@ -726,6 +739,9 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             companions::RunFolder(legacy, chat, legacyStart, &observer, endOfChain);
         } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
         if (pending.process) {
+            // The folder observer no longer borrows registered paths.
+            records.clear();
+            records.shrink_to_fit();
             if (auto item = pending.Collect(options.needResult))
                 items.array.insert(items.array.begin() + pending.index, std::move(*item));
         }

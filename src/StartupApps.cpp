@@ -166,9 +166,10 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
                 || FAILED(persist->Load(path.c_str(), STGM_READ))
                 || !ReadShortcut(shortcut.Get(), shortcutText, exe, args, directory)) { broken(); continue; }
             if (FAILED(shortcut->GetShowCmd(&show))) show = -1;
-            kind = FileKind(exe);
-        }
-        if (!_wcsicmp(exe, chat) || !ValidTarget(exe, args, directory ? directory : L"")) continue;
+            kind = TargetKind(exe, args, directory ? directory : L"");
+            if (kind == Kind::Unknown) continue;
+        } else if (wcspbrk(file.cFileName, L"\"\r\n") || !AllowedLeaf(file.cFileName, args, kind)) continue;
+        if (!_wcsicmp(exe, chat)) continue;
         if (observer && !observer->Allow(fromShortcut ? std::wstring_view(exe) : std::wstring_view(path))) {
             observer->Report(path.c_str(), ERROR_ALREADY_EXISTS);
             continue;

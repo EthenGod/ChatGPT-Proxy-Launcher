@@ -210,6 +210,24 @@ static bool TestPinned(const std::wstring&,automation::Handle&) { return approve
 }
 namespace chain {
 static unsigned deploymentReads=0;
+enum class Duplicate { None, Active, Disabled };
+static Duplicate duplicateId = Duplicate::None;
+static bool TestReadRegistryOrder(const std::wstring& root, std::vector<Record>& rows, std::vector<size_t>& order,
+    RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots, DependencyPlan* plan) {
+    if (duplicateId == Duplicate::None)
+        return ReadRegistryOrder(root, rows, order, registration, canRead, snapshots, plan);
+    rows = ReadRegistry(root, registration, canRead, snapshots);
+    if (rows.size() == 1) {
+        rows.push_back(rows.front());
+        rows.back().entry.enabled = duplicateId == Duplicate::Active;
+    }
+    return SortEntries(rows, order, plan);
+}
+static unsigned cleanupDeletes = 0;
+static BOOL WINAPI TestCleanupDelete(PCWSTR path) {
+    ++cleanupDeletes;
+    return DeleteFileW(path);
+}
 static automation::Json CountDeployment(const std::wstring& root) {
     ++deploymentReads;
     return DeploymentInfo(root);
@@ -223,6 +241,8 @@ static bool CountEntries(const std::wstring& folder, ULONGLONG deadline) {
 }
 }
 #define HasEntries CountEntries
+#define ReadRegistryOrder TestReadRegistryOrder
+#define DeleteFileW TestCleanupDelete
 #define DeploymentInfo CountDeployment
 #define CheckDue FakeCheckDue
 #define Pinned TestPinned
@@ -247,6 +267,8 @@ static bool CountEntries(const std::wstring& folder, ULONGLONG deadline) {
 #undef UserLock
 #undef DeploymentInfo
 #undef HasEntries
+#undef ReadRegistryOrder
+#undef DeleteFileW
 #undef CheckDue
 #undef Pinned
 #undef SHGetKnownFolderPath
@@ -380,6 +402,61 @@ static const Json& Last(const Json& report) { return report.At(L"entries").array
 static ULONGLONG CpuTime() {
     FILETIME born{}, end{}, kernel{}, user{}; GetProcessTimes(GetCurrentProcess(), &born, &end, &kernel, &user);
     return (static_cast<ULONGLONG>(kernel.dwHighDateTime) << 32) + kernel.dwLowDateTime + (static_cast<ULONGLONG>(user.dwHighDateTime) << 32) + user.dwLowDateTime;
+}
+static int DependencyPlanTests() {
+    // Keep the fast ASCII check aligned with the general path validator.
+    for (const auto stem : {L"con", L"prn", L"aux", L"nul", L"com", L"lpt", L"org", L"platform", L"con-app"}) {
+        for (const auto suffix : {L"", L"0", L"1", L"2", L"9", L"10", L"1-api"}) {
+            const auto id = std::wstring(stem) + suffix + L".project.component";
+            bool expected = true;
+            try { (void)automation::FullPath(L"C:\\" + id + L".json"); }
+            catch (const Invalid&) { expected = false; }
+            memory_fault::Scope noHeap(0);
+            REQUIRE(chain::ValidId(id) == expected);
+        }
+    }
+    for (const auto invalid : {L"", L"single", L"bad..id", L"bad.-id", L"bad.id-", L"bad.Name", L"com¹.test", L"a/b.c", L"1.a"})
+        REQUIRE(!chain::ValidId(invalid));
+    REQUIRE(chain::ValidId(L"a." + std::wstring(126, L'b')) && !chain::ValidId(L"a." + std::wstring(127, L'b')));
+    // Registration appends a new row to a sorted snapshot. Do not assume
+    // sorted IDs. Exercise the last bit and require every prior success.
+    constexpr size_t count = automation::contract::Entries;
+    std::vector<chain::Record> rows(count);
+    for (size_t i = 0; i < count; ++i) {
+        rows[i].id = L"org.example." + std::to_wstring(count + 100 - i);
+        rows[i].entry.version = L"1.2.3";
+        if (i) rows.front().entry.dependencies.push_back({rows[i].id, L"1.2.3"});
+    }
+    std::vector<size_t> order;
+    chain::DependencyPlan plan;
+    REQUIRE(chain::SortEntries(rows, order, &plan));
+    REQUIRE(order.size() == count && order.back() == 0 && order.front() == count - 1);
+    REQUIRE(plan.referenced.count() == count - 1 && !plan.referenced[0]);
+    chain::DependencyPlan::Mask successes;
+    successes.set();
+    REQUIRE(plan.Ready(0, successes));
+    for (size_t i = 1; i < count; ++i) {
+        successes.reset(i);
+        REQUIRE(!plan.Ready(0, successes));
+        successes.set(i);
+    }
+    rows.back().entry.version = L"1.2.2";
+    REQUIRE(chain::SortEntries(rows, order, &plan) && !plan.Ready(0, successes));
+    rows.back().entry.version.clear();
+    rows.back().entry.enabled = false;
+    REQUIRE(chain::SortEntries(rows, order, &plan) && !plan.Ready(0, successes));
+    rows.back().entry.enabled = true;
+    rows.back().error = L"manifest-drive-unavailable";
+    REQUIRE(chain::SortEntries(rows, order, &plan) && !plan.Ready(0, successes));
+    REQUIRE(plan.Satisfied(0, successes) && !plan.Satisfied(0, plan.enabled));
+    rows.back().error = L"invalid-entry";
+    REQUIRE(chain::SortEntries(rows, order, &plan) && !plan.Ready(0, successes));
+    rows.pop_back();
+    REQUIRE(chain::SortEntries(rows, order, &plan) && !plan.Ready(0, successes));
+    rows.back().entry.dependencies.push_back({rows.front().id, L""});
+    REQUIRE(!chain::SortEntries(rows, order, &plan) && order.empty());
+    REQUIRE(chain::SortEntries({}, order, &plan) && plan.referenced.none() && plan.unresolved.none() && plan.enabled.none());
+    return 0;
 }
 static int TargetIndexTests() {
     std::array<std::wstring, automation::contract::Entries> paths;
@@ -517,7 +594,66 @@ static int OrdinaryBenchmark(const std::wstring& base, bool batch) {
     legacyCalls = 0;
     return 0;
 }
+// Every entry needs all earlier entries. Exercise the protocol limit with
+// real files and path checks, without launching any child processes.
+static int DependencyBenchmark(const std::wstring& base, const std::wstring& self) {
+    Case fixture(base, L"dense-graph", self, L"task");
+    fixture.Register();
+    auto saved = chain::ReadRegistry(fixture.paths.defaultDirectory).front().json;
+    auto& deps = fixture.document[L"dependsOn"] = Json::Array();
+    const auto folder = Join(fixture.paths.defaultDirectory, automation::contract::RegistryFolder);
+    constexpr size_t count = automation::contract::Entries;
+    std::array<std::wstring, count> ids;
+    ids.front() = saved.At(L"id").String();
+    for (size_t i = 1; i < count; ++i) {
+        ids[i] = ids.front() + std::to_wstring(i + 100);
+        auto& dep = deps.array.emplace_back(Json::Object());
+        dep[L"id"] = Json(ids[i - 1]);
+        dep[L"minimumVersion"] = Json(L"1.0.0");
+        const auto file = Join(fixture.package, ids[i] + L".json");
+        fixture.document[L"id"] = Json(ids[i]);
+        Write(file, fixture.document);
+        saved[L"id"] = Json(ids[i]);
+        saved[L"manifestPath"] = Json(file);
+        Write(Join(folder, ids[i] + L".json"), saved);
+    }
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    for (bool files : {false, true}) {
+        std::array<double, 15> samples{};
+        size_t calls = 0, bytes = 0;
+        for (auto& elapsed : samples) {
+            LARGE_INTEGER start{}, finish{};
+            QueryPerformanceCounter(&start);
+            {
+                memory_fault::Scope scope;
+                if (files) {
+                    std::vector<chain::Record> records;
+                    std::vector<size_t> order;
+                    REQUIRE(chain::ReadRegistryOrder(fixture.paths.defaultDirectory, records, order, chain::RegistrationJson::Discard));
+                    REQUIRE(records.size() == count && order.size() == count);
+                    for (size_t i = 0; i < count; ++i) {
+                        const auto& r = records[order[i]];
+                        REQUIRE(r.error.empty() && r.id == ids[i] && r.entry.dependencies.size() == i);
+                    }
+                } else {
+                    for (size_t i = 1; i < count; ++i)
+                        for (size_t j = 0; j < i; ++j) REQUIRE(chain::ValidId(ids[j]));
+                }
+                calls = memory_fault::calls;
+                bytes = memory_fault::bytes;
+            }
+            QueryPerformanceCounter(&finish);
+            elapsed = (finish.QuadPart - start.QuadPart) * 1e6 / frequency.QuadPart;
+        }
+        std::sort(samples.begin(), samples.end());
+        printf("DEPENDENCIES %s %zu entries: p50=%.3f us, %zu allocations, %zu bytes\n",
+            files ? "read + sort" : "ID checks only", count, samples[samples.size()/2], calls, bytes);
+    }
+    return 0;
+}
 static int RegistrationBenchmark(const std::wstring& base, const std::wstring& self) {
+    REQUIRE(!DependencyBenchmark(base, self));
     REQUIRE(!ConflictBenchmark(1, 1) && !ConflictBenchmark(8, 8));
     REQUIRE(!ConflictBenchmark(32, 256) && !ConflictBenchmark(32, 256, PathSample::SameLength));
     REQUIRE(!ConflictBenchmark(32, 256, PathSample::AllHit) && !ConflictBenchmark(32, 256, PathSample::AllMiss));
@@ -793,6 +929,25 @@ int wmain(int argc, wchar_t** argv) {
         if (benchmark) { const auto code = Benchmark(base, self); CoUninitialize(); return code; }
         REQUIRE(!CheckContextEncoding(contextBenchmark));
         if (contextBenchmark) { const auto code = ContextBenchmark(base, self); CoUninitialize(); return code; }
+        REQUIRE(!DependencyPlanTests());
+        for (const bool signal : {false, true}) for (const bool stray : {false, true}) {
+            std::wstring path;
+            chain::cleanupDeletes = 0;
+            {
+                chain::AttemptSecurity security;
+                chain::AttemptFiles files;
+                files.Create(chain::Random(), security, signal);
+                path = files.folder;
+                REQUIRE(files.reply.empty() == !signal);
+                Write(files.context, Json::Object());
+                if (stray) {
+                    Write(Join(path, L"reply.json"), Json::Object());
+                    Write(Join(path, L"reply.json.tmp"), Json::Object());
+                }
+            }
+            REQUIRE(chain::cleanupDeletes == (signal || stray ? 3u : 1u));
+            REQUIRE(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND);
+        }
         {
             const std::wstring maximum = L"2147483647.2147483647.2147483647";
             const std::wstring zero = L"0.0.0";
@@ -1215,6 +1370,7 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(pending.size() == 1 && !pending.front().error.empty() && !bytes.empty());
             const auto& file = pending.front().path;
             REQUIRE(bytes == automation::ReadBytes(file));
+            REQUIRE(bytes == automation::WriteJson(pending.front().json));
             auto request = automation::ParseJson(R"({"schemaVersion":1,"id":"org.example.addon","overrides":{"config":{}}})");
             auto warnings = Json::Array();
             bool committed = false;
@@ -1234,9 +1390,14 @@ int wmain(int argc, wchar_t** argv) {
             catch (const Invalid& ex) { REQUIRE(std::string_view(ex.what()) == "invalid-version"); }
             REQUIRE(!committed && automation::ReadBytes(file) == bytes);
             edit.document[L"version"] = Json(L"1.2.3"); edit.Save();
+            request[L"overrides"][L"config"][L"text"] = Json(L"引号 \"\\\n");
+            const auto untouched = automation::WriteJson(request);
             save(bytes);
             const auto checked = chain::ReadRegistry(edit.paths.defaultDirectory);
             REQUIRE(committed && checked.size() == 1 && checked.front().error.empty() && checked.front().entry.version == L"1.2.3");
+            REQUIRE(automation::WriteJson(request) == untouched);
+            REQUIRE(automation::SameJson(checked.front().json.At(L"overrides"), request.At(L"overrides")));
+            REQUIRE(automation::ReadBytes(file) == automation::WriteJson(checked.front().json));
         }
         Case unsafe(base, L"unsafe", self, L"task", false, 2); REQUIRE(unsafe.Call(L"companion-register").At(L"exitCode").Integer(0, 255) == 20);
         unsafe.document[L"retry"][L"maxAttempts"] = Json::Number(1); unsafe.document[L"entry"][L"path"] = Json(L"..\\outside.exe"); unsafe.Save();
@@ -1404,6 +1565,25 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(legacyCalls==1 && Last(r).At(L"status").String()==L"started-unverified" && r.At(L"entries").array.front().At(L"attempts").Integer(0,3)==0);
         legacyCalls=0;
         Case graph(base, L"graph", self, L"task"); graph.document[L"id"] = Json(L"org.example.a"); graph.Save(); graph.Register();
+        {
+            // Model case-sensitive id.json and id.JSON without changing Windows settings.
+            Case aliases(base, L"alias-ids", self, L"task");
+            aliases.Register();
+            REQUIRE(CopyFileW(self, Join(aliases.package, L"Other.exe").c_str(), TRUE));
+            REQUIRE(setup::AddCompanionProgram(aliases.paths, Join(aliases.package, L"Other.exe")));
+            chain::duplicateId = chain::Duplicate::Active;
+            const auto ambiguous = aliases.Run();
+            REQUIRE(ambiguous.At(L"entries").array.size() == 2 && legacyCalls == 1);
+            REQUIRE(ambiguous.At(L"entries").array.front().At(L"code").String() == L"invalid-graph");
+            REQUIRE(Last(ambiguous).At(L"status").String() == L"started-unverified");
+            REQUIRE(GetFileAttributesW(Join(aliases.root, L"capture-1.json").c_str()) == INVALID_FILE_ATTRIBUTES);
+            chain::duplicateId = chain::Duplicate::Disabled;
+            const auto valid = aliases.Run();
+            chain::duplicateId = chain::Duplicate::None;
+            REQUIRE(valid.At(L"exitCode").Integer(0, 255) == 0 && legacyCalls == 2);
+            REQUIRE(valid.At(L"entries").array.size() == 3 && valid.At(L"entries").array[1].At(L"status").String() == L"disabled");
+            legacyCalls = 0;
+        }
         const auto aFile = graph.manifest; auto aDoc = graph.document;
         graph.manifest = Join(graph.package, L"b.json"); graph.document[L"id"] = Json(L"org.example.b"); graph.document[L"config"][L"capture"] = Json(Join(graph.root, L"capture-b"));
         graph.document[L"dependsOn"] = automation::ParseJson("[{\"id\":\"org.example.a\",\"minimumVersion\":\"1.0.0\"}]"); graph.Save(); graph.Register();

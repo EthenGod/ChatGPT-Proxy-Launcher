@@ -5,6 +5,7 @@
 #include "StartupApps.h"
 #include <algorithm>
 #include <array>
+#include <bitset>
 
 namespace chain {
 using automation::Json;
@@ -20,7 +21,7 @@ struct Entry {
     Json config = Json::Object();
     bool enabled = true, signal = true, safe = false, hidden = false;
     DWORD timeout = automation::contract::TimeoutDefaultMs, attempts = 1, delay = automation::contract::RetryDefaultMs;
-    std::vector<DWORD> exitCodes{0};
+    std::vector<DWORD> exitCodes; // Populated only for validated exit-code tasks.
 };
 struct Record { std::wstring id, path, error; Entry entry; Json json; };
 // Borrow the validated paths for one directory scan. Ordinal case folding
@@ -90,8 +91,10 @@ struct ManifestSnapshot {
 };
 using ManifestSnapshots = std::map<std::wstring, ManifestSnapshot, std::less<>>;
 enum class RegistrationJson { Keep, Discard };
+struct DependencyPlan;
 bool ReadRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
-    RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
+    RegistrationJson registration, ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr,
+    DependencyPlan* plan = nullptr);
 std::wstring Join(std::wstring_view directory, std::wstring_view leaf);
 bool ValidId(const std::wstring& id);
 int CompareVersion(const std::wstring& left, const std::wstring& right);
@@ -105,7 +108,21 @@ std::vector<Record> ReadRegistry(const std::wstring& root, RegistrationJson regi
     ManifestPathFilter canRead = nullptr, ManifestSnapshots* snapshots = nullptr);
 // For RegistryCommand only. The replaced entry is not runnable until revalidated.
 std::vector<Record> ReadRegistryForEdit(const std::wstring& root, std::wstring_view id, std::string& original);
-bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order);
+// Masks refer only to the positions in this registry snapshot. The graph
+// owns no strings and stays valid after releasing the dependency lists.
+struct DependencyPlan {
+    using Mask = std::bitset<automation::contract::Entries>;
+    std::array<Mask, automation::contract::Entries> needs{};
+    Mask unresolved, enabled, referenced;
+    // A filtered drive is unknown in the UI, never available to the dispatcher.
+    bool Satisfied(size_t i, Mask candidates) const noexcept {
+        return !unresolved[i] && (needs[i] & candidates) == needs[i];
+    }
+    bool Ready(size_t i, Mask successful) const noexcept {
+        return Satisfied(i, enabled & successful);
+    }
+};
+bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order, DependencyPlan* plan = nullptr);
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings,
     const std::string* expectedRecord = nullptr);

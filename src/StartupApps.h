@@ -30,13 +30,21 @@ inline bool LocalPath(PCWSTR path) {
     return path && ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z'))
         && path[1] == L':' && path[2] == L'\\' && !wcschr(path, L'"') && !wcspbrk(path, L"\r\n");
 }
-inline bool ValidTarget(PCWSTR path, PCWSTR args, PCWSTR cwd) {
-    if (!LocalPath(path) || (*cwd && !LocalPath(cwd))) return false;
-    PCWSTR leaf = wcsrchr(path, L'\\') + 1;
-    if (!_wcsicmp(leaf, L"ChatGPTProxyLauncher.exe") || !_wcsicmp(leaf, L"ChatGPTLauncherSetup.exe")
-        || !_wcsicmp(leaf, L"ChatGPTLauncherNotice.exe")) return false;
-    const auto kind = FileKind(path);
+// A direct directory entry already has a checked local parent and a known
+// file kind. Shortcut targets and caller-supplied paths need the full check.
+inline bool AllowedLeaf(PCWSTR leaf, PCWSTR args, Kind kind) {
+    if (kind == Kind::Exe) return _wcsicmp(leaf, L"ChatGPTProxyLauncher.exe") &&
+        _wcsicmp(leaf, L"ChatGPTLauncherSetup.exe") && _wcsicmp(leaf, L"ChatGPTLauncherNotice.exe");
     return kind != Kind::Unknown && kind != Kind::Link && (kind != Kind::Batch || !*args);
+}
+inline Kind TargetKind(PCWSTR path, PCWSTR args, PCWSTR cwd) {
+    if (!LocalPath(path) || (*cwd && !LocalPath(cwd))) return Kind::Unknown;
+    PCWSTR leaf = wcsrchr(path, L'\\') + 1;
+    const auto kind = FileKind(leaf);
+    return AllowedLeaf(leaf, args, kind) ? kind : Kind::Unknown;
+}
+inline bool ValidTarget(PCWSTR path, PCWSTR args, PCWSTR cwd) {
+    return TargetKind(path, args, cwd) != Kind::Unknown;
 }
 // Only inspect explicit local PATH entries. Do not search the current directory, use file
 // associations, trigger WindowsApps installation aliases, or modify the user's environment.
