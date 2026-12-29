@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <cstddef>
 #include <string_view>
+#include <utility>
 
 namespace packaged {
 inline constexpr wchar_t Family[] = L"OpenAI.Codex_2p2nqsd0c76g0";
@@ -16,18 +17,23 @@ inline constexpr wchar_t MainApp[] = L"OpenAI.Codex_2p2nqsd0c76g0!App";
 
 // Only interpret the known v3 desktop AppExecLink layout. A different layout
 // must go through Windows activation instead of being treated as a verified EXE.
-struct AliasData {
+template<size_t Capacity>
+struct AliasBlock {
     DWORD tag;
     WORD length, reserved;
     DWORD version;
-    wchar_t fields[(MAXIMUM_REPARSE_DATA_BUFFER_SIZE - 12) / sizeof(wchar_t)];
+    wchar_t fields[(Capacity - 12) / sizeof(wchar_t)];
 };
+using AliasData = AliasBlock<MAXIMUM_REPARSE_DATA_BUFFER_SIZE>;
+using SmallAlias = AliasBlock<1024>;
 static_assert(sizeof(AliasData) == MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+static_assert(sizeof(SmallAlias) == 1024);
 
-inline bool MatchesAlias(const AliasData& data, DWORD bytes, PCWSTR executable) noexcept {
-    constexpr size_t header = offsetof(AliasData, fields);
+template<size_t Capacity>
+inline bool MatchesAlias(const AliasBlock<Capacity>& data, DWORD bytes, PCWSTR executable) noexcept {
+    constexpr size_t header = offsetof(AliasBlock<Capacity>, fields);
     if (bytes < header || bytes > sizeof(data) || data.tag != IO_REPARSE_TAG_APPEXECLINK || data.version != 3 ||
-        data.length != bytes - offsetof(AliasData, version) || (bytes - header) % sizeof(wchar_t)) return false;
+        data.length != bytes - offsetof(AliasBlock<Capacity>, version) || (bytes - header) % sizeof(wchar_t)) return false;
     std::wstring_view fields(data.fields, (bytes - header) / sizeof(wchar_t));
     for (PCWSTR expected : {Family, MainApp, executable, L"0"}) { // 0 = desktop application
         const auto end = fields.find(L'\0');
@@ -40,6 +46,7 @@ inline bool MatchesAlias(const AliasData& data, DWORD bytes, PCWSTR executable) 
 
 // Keep the checked file open without write/delete sharing until CreateProcessW returns.
 inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
+    file.Reset();
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &raw);
     native::TaskPtr<wchar_t> folder(raw);
@@ -51,20 +58,35 @@ inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
     path.reserve(local + _countof(directory) - 1 + _countof(Family) + _countof(alias) - 1);
     path.append(raw, local).append(directory);
     const size_t root = path.size();
-    // DeviceIoControl supplies the bytes. MatchesAlias only reads the
-    // returned range, even when the second probe reuses the first buffer.
-    const std::unique_ptr<AliasData> data(new AliasData);
+    // The four normal fields fit in 1 KiB. Never parse a partial driver
+    // response. Retry larger data on the same locked handle.
+    SmallAlias localData;
+    std::unique_ptr<AliasData> large;
     for (const bool scoped : {true, false}) {
         path.resize(root);
         if (scoped) path.append(Family).push_back(L'\\');
         path.append(alias);
-        file.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        automation::Handle probe(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        if (!file) continue;
-        DWORD bytes = 0;
-        if (DeviceIoControl(file.value, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.get(),
-            static_cast<DWORD>(sizeof(AliasData)), &bytes, nullptr) && MatchesAlias(*data, bytes, executable)) return path;
-        file.Reset();
+        if (!probe) continue;
+        const auto read = [&](auto& data) -> DWORD {
+            DWORD bytes = 0;
+            if (!DeviceIoControl(probe.value, FSCTL_GET_REPARSE_POINT, nullptr, 0, &data,
+                static_cast<DWORD>(sizeof(data)), &bytes, nullptr)) {
+                const auto error = GetLastError();
+                return error ? error : ERROR_INVALID_REPARSE_DATA;
+            }
+            return MatchesAlias(data, bytes, executable) ? ERROR_SUCCESS : ERROR_INVALID_REPARSE_DATA;
+        };
+        DWORD status = large ? read(*large) : read(localData);
+        if (!large && (status == ERROR_MORE_DATA || status == ERROR_INSUFFICIENT_BUFFER)) {
+            large.reset(new AliasData);
+            status = read(*large);
+        }
+        if (status == ERROR_SUCCESS) {
+            file.Reset(std::exchange(probe.value, INVALID_HANDLE_VALUE));
+            return path;
+        }
     }
     return {};
 }

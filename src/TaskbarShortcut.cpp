@@ -5,12 +5,15 @@
 #include "AutomationIO.h"
 #include "NativeMemory.h"
 #include <appmodel.h>
+#include <bcrypt.h>
 #include <shlobj.h>
 #include <propkey.h>
 #include <wrl/client.h>
 #include <string>
 #include <string_view>
 #include <vector>
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace taskbar {
 constexpr wchar_t AppId[] = L"com.openai.codex";
@@ -151,6 +154,88 @@ bool StableLocation(IShellLinkW* link, const std::wstring& launcher) {
 }
 HRESULT LastErrorHr() { return HRESULT_FROM_WIN32(GetLastError()); }
 
+// A new launcher process would otherwise initialize Shell COM on every
+// unchanged link. This disposable hint can only skip maintenance. Never use it
+// to select an executable, authorize writes or accept an unverified backup.
+struct StableHint {
+    static constexpr wchar_t Key[] = L"Software\\ChatGPTLauncher.TaskbarSession";
+    static constexpr wchar_t Value[] = L"Stable.v1";
+    static constexpr PCWSTR Roots[] = {L"USERPROFILE", L"LOCALAPPDATA", L"APPDATA"};
+    BYTE digest[32];
+    bool ready = false;
+
+    bool Matches(HANDLE file, const BY_HANDLE_FILE_INFORMATION& info, std::wstring_view path,
+        std::wstring_view launcher, std::wstring_view application) noexcept {
+        // Bound the entire observation. Long paths, big files and all read
+        // failures retain the original Shell check. Read only known path roots.
+        wchar_t block[4096];
+        static_assert((3 + _countof(Roots)) * MAX_PATH < _countof(block));
+        size_t used = 0;
+        for (const auto part : {path, launcher, application}) {
+            if (part.size() >= MAX_PATH || !LocalPath(part) || part.find(L'%') != part.npos) return false;
+            CopyMemory(block + used, part.data(), part.size() * sizeof(wchar_t));
+            used += part.size();
+            block[used++] = 0;
+        }
+        for (const auto root : Roots) {
+            const DWORD count = GetEnvironmentVariableW(root, block + used, MAX_PATH);
+            if (!count || count >= MAX_PATH || wcschr(block + used, L'%')) return false;
+            used += count + 1;
+        }
+        const DWORD prefix = static_cast<DWORD>(used * sizeof(wchar_t));
+        const DWORD size = info.nFileSizeLow;
+        DWORD read = 0;
+        if (!size || info.nFileSizeHigh || size > sizeof(block) - prefix ||
+            !ReadFile(file, block + used, size, &read, nullptr) || read != size ||
+            BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<BYTE*>(block), prefix + size,
+                digest, sizeof(digest)) < 0) return false;
+        BYTE saved[sizeof(digest)];
+        DWORD bytes = sizeof(saved);
+        const auto status = RegGetValueW(HKEY_CURRENT_USER, Key, Value, RRF_RT_REG_BINARY, nullptr, saved, &bytes);
+        const bool present = status == ERROR_SUCCESS && bytes == sizeof(saved);
+        ready = present || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+        return present && !memcmp(saved, digest, sizeof(saved));
+    }
+    static bool KnownIcon(std::wstring_view text) noexcept {
+        if (text.empty() || text.front() != L'%') return false;
+        const auto end = text.find(L'%', 1);
+        if (end == text.npos || end + 2 >= text.size() || text[end + 1] != L'\\' ||
+            text.find(L'%', end + 1) != text.npos) return false;
+        for (const auto root : Roots) if (Same(text.substr(1, end - 1), root)) return true;
+        return false;
+    }
+    static bool StaticLocation(IShellLinkW* link) noexcept {
+        ComPtr<IShellLinkDataList> data;
+        DWORD flags = 0;
+        constexpr DWORD required = SLDF_HAS_ID_LIST | SLDF_HAS_LINK_INFO | SLDF_HAS_WORKINGDIR |
+            SLDF_HAS_ICONLOCATION | SLDF_UNICODE;
+        constexpr DWORD allowed = required | SLDF_HAS_NAME | SLDF_HAS_RELPATH | SLDF_HAS_ARGS | SLDF_HAS_EXP_ICON_SZ;
+        if (FAILED(link->QueryInterface(IID_PPV_ARGS(&data))) || data->GetFlags(&flags) != S_OK ||
+            (flags & required) != required || (flags & ~allowed)) return false;
+        // Shell often stores an absolute icon under %USERPROFILE%. Only
+        // accept the known roots already included in this observation.
+        if (!(flags & SLDF_HAS_EXP_ICON_SZ)) return true;
+        void* raw = nullptr;
+        const auto hr = data->CopyDataBlock(EXP_SZ_ICON_SIG, &raw);
+        native::LocalPtr<EXP_SZ_LINK> icon(static_cast<EXP_SZ_LINK*>(raw));
+        if (hr != S_OK || !icon || LocalSize(icon.get()) < sizeof(EXP_SZ_LINK) ||
+            icon->cbSize != sizeof(EXP_SZ_LINK) || icon->dwSignature != EXP_SZ_ICON_SIG)
+            return false;
+        const size_t n = wcsnlen_s(icon->swzTarget, MAX_PATH);
+        return n < MAX_PATH && KnownIcon({icon->swzTarget, n});
+    }
+    void Remember(IShellLinkW* link) const noexcept {
+        if (!ready || !StaticLocation(link)) return;
+        // Request a volatile key on creation. Existing keys keep their
+        // lifetime, so correctness never relies on expiry at logoff.
+        HKEY key{};
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, Key, 0, nullptr, REG_OPTION_VOLATILE, KEY_SET_VALUE,
+            nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+        RegSetValueExW(key, Value, 0, REG_BINARY, digest, sizeof(digest));
+        RegCloseKey(key);
+    }
+};
+
 // Paths supplied explicitly so all repair tests use isolated directories.
 // S_OK: repaired; S_FALSE: unchanged/skipped; failure: original link left intact.
 template<class GetBackupPath>
@@ -167,10 +252,12 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     original.h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (original.h == INVALID_HANDLE_VALUE) return loadFailure(LastErrorHr());
-    FILE_ATTRIBUTE_TAG_INFO info{};
-    if (!GetFileInformationByHandleEx(original.h, FileAttributeTagInfo, &info, sizeof(info)))
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(original.h, &info))
         return loadFailure(LastErrorHr());
-    if (!automation::PlainFileAvailable(info.FileAttributes)) return S_FALSE;
+    if (!automation::PlainFileAvailable(info.dwFileAttributes)) return S_FALSE;
+    StableHint stableHint;
+    if (stableHint.Matches(original.h, info, path, launcher, application)) return S_FALSE;
     Apartment apartment;
     if (FAILED(apartment.hr)) return loadFailure(apartment.hr);
     ComPtr<IShellLinkW> link;
@@ -178,7 +265,11 @@ HRESULT RepairLink(const std::wstring& path, const std::wstring& launcher,
     HRESULT hr = Load(path, link, persist);
     if (FAILED(hr)) return loadFailure(hr);
     if (!CorrectId(link.Get())) return S_FALSE;
-    if (StableLocation(link.Get(), launcher) || !PlainFile(launcher)) return S_FALSE;
+    if (StableLocation(link.Get(), launcher)) {
+        stableHint.Remember(link.Get());
+        return S_FALSE;
+    }
+    if (!PlainFile(launcher)) return S_FALSE;
     Values before;
     // One scratch buffer serves the original, the staged link and any existing backup.
     std::vector<wchar_t> text(Capacity);
