@@ -1,0 +1,10 @@
+src\ChatGPTLauncherSetup.cpp
+src\SetupUiServices.cpp
+src\SetupCore.cpp
+src\SetupArguments.cpp
+src\CodexEnv.cpp
+src\StartupIntegration.cpp
+src\ProxyDetection.cpp
+src\CodexClose.cpp
+src\SetupCommandLine.cpp
+src\CompanionRegistry.cpp

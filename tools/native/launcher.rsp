@@ -1,0 +1,6 @@
+src\ChatGPTProxyLauncher.cpp
+src\TaskbarShortcut.cpp
+src\StartupApps.cpp
+src\CompanionProtocol.cpp
+src\CompanionRunner.cpp
+src\LauncherAutomation.cpp

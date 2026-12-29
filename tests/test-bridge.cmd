@@ -14,11 +14,15 @@ set "launcher=work\ui-native\ChatGPTProxyLauncher.exe"
 :native_ready
 call tools\msvc-env.cmd
 if not "%errorlevel%"=="0" exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /c /Fo:work\ src\SetupBridge.cpp src\SetupProgramIcons.cpp
+cl /nologo @tools\msvc-common.rsp /O1 /MT /c /Fo:work\ @tools\native\bridge.rsp
 if not "%errorlevel%"=="0" exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /DSETUP_UI_EMBEDDED /c /Fo:work\SetupNative.obj src\ChatGPTLauncherSetup.cpp
 if not "%errorlevel%"=="0" exit /b %errorlevel%
-set "BRIDGE_OBJECTS=work\SetupProgramIcons.obj work\SetupNative.obj %nativeObjects%\SetupUiServices.obj %nativeObjects%\ProxyDetection.obj %nativeObjects%\CodexClose.obj %nativeObjects%\SetupCore.obj %nativeObjects%\SetupArguments.obj %nativeObjects%\CodexEnv.obj %nativeObjects%\AutomationJson.obj %nativeObjects%\AutomationIO.obj %nativeObjects%\DeploymentDiscovery.obj %nativeObjects%\SetupCommandLine.obj %nativeObjects%\CompanionManifest.obj %nativeObjects%\CompanionRegistry.obj %nativeObjects%\StartupIntegration.obj %nativeObjects%\Localization.obj %nativeObjects%\SetupResources.res"
+rem The compatibility entry point needs SETUP_UI_EMBEDDED; keep its standalone object out.
+setlocal EnableDelayedExpansion
+set "BRIDGE_OBJECTS=work\SetupProgramIcons.obj work\SetupNative.obj %nativeObjects%\SetupResources.res"
+for /f %%F in (tools\native\shared.rsp tools\native\setup.rsp) do if not "%%~nF"=="ChatGPTLauncherSetup" set "BRIDGE_OBJECTS=!BRIDGE_OBJECTS! %nativeObjects%\%%~nF.obj"
+endlocal & set "BRIDGE_OBJECTS=%BRIDGE_OBJECTS%"
 set "BRIDGE_LIBS=kernel32.lib user32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib windowscodecs.lib crypt32.lib advapi32.lib xmllite.lib version.lib gdi32.lib gdiplus.lib comctl32.lib uxtheme.lib dwmapi.lib iphlpapi.lib ws2_32.lib runtimeobject.lib"
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\setup-bridge-tests.obj /Fe:work\setup-bridge-tests.exe tests\setup-bridge-tests.cpp work\SetupBridge.obj %BRIDGE_OBJECTS% /link /LTCG /MANIFEST:NO /SUBSYSTEM:CONSOLE %BRIDGE_LIBS%
 if not "%errorlevel%"=="0" exit /b %errorlevel%

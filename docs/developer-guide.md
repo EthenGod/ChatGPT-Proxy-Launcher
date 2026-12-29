@@ -189,6 +189,7 @@ Send-CglReply -Context $context -Status ready
 | [tests/frontend/](../tests/frontend/) | 组件和界面交互测试 |
 | [tests/rust/](../tests/rust/) | Rust 桥接契约和内嵌资源测试 |
 | [tools/](../tools/) | 原生构建、翻译生成、核验和打包工具 |
+| [tools/native/](../tools/native/) | 启动器、配置器和静态分析共用的 C++ 编译清单 |
 | [.github/](../.github/) | GitHub 仓库配置 |
 | [.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) | 问题反馈和功能建议表单 |
 | [.github/workflows/](../.github/workflows/) | 正式发布后通知发行索引的可选工作流 |
@@ -214,5 +215,6 @@ Send-CglReply -Context $context -Status ready
 | 迁移配置器界面 | [迁移边界与验收](ui-refactor.md#更换配置器外壳与控件)。用 `frontend/desktop.ps1 -Command core` 单测不依赖界面的 [Rust 服务](../frontend/setup-core/src/service.rs)。用 `-Command host-contract` 跑[独立宿主测试](../tests/rust/setup_host_contract.rs)。 |
 | 修改配置器的原生行为 | [entry.rs](../frontend/setup-core/src/entry.rs) 分流后台命令、兼容界面和默认窗口。[main.rs](../frontend/src-tauri/src/main.rs) 负责 Tauri 窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/setup-core/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
 | 修改部署和保存 | [SetupCommandLine.cpp](../src/SetupCommandLine.cpp) 解析后台请求。后台和图形界面共用 [SetupCore.cpp](../src/SetupCore.cpp) 的预检、写入和回滚逻辑。 |
+| 增加 C++ 源文件 | 在 [tools/native/](../tools/native/) 选一个清单。`shared` 由启动器和配置器共用，`launcher` 和 `setup` 分别供两者使用，`bridge` 连接界面。通知和更新程序单独构建。同步[源码包清单](../tools/release-sources.ps1)，[交付测试](../tests/delivery-tests.ps1)会检查重复和遗漏。 |
 | 修改下载、构建或打包流程 | [setup.ps1](../setup.ps1) 下载并调用配置器。[build.cmd](../build.cmd) 调用 [desktop.ps1](../frontend/desktop.ps1) 构建程序。[release.cmd](../release.cmd) 是生成本地发布附件的入口。 |
 | 运行检查 | [test-build.cmd](../tests/test-build.cmd) 运行隔离回归，[analyze.cmd](../tests/analyze.cmd) 运行静态分析。单独核对文档链接和示例用 [documentation-tests.ps1](../tests/documentation-tests.ps1)。 |

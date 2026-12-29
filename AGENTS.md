@@ -30,7 +30,7 @@
 - 用户可见名称为 `ChatGPT Launcher`。新旧快捷方式名在 `SetupCore.h`，读取、迁移和回滚在 `SetupCore.cpp`；EXE 文件名、配置根目录和协议标记保持兼容。测试须显式传入隔离的新旧路径。
 - `src/SetupArguments.cpp` 只处理启动参数的生成、解析和校验；`src/CodexEnv.cpp` 只合并 `.env` 字节。文件读写、所有权检查与回滚统一留在 `src/SetupCore.cpp`。
 - 根目录运行 `cmd /c build.cmd` 生成 `outputs/` 中配套的配置器、启动器和通知程序。完整构建需要 C++ 工具、Windows SDK、Node.js、Rust MSVC 和 `frontend` 的锁定依赖。静态分析及测试还会用到 Clippy 和 rustfmt。`build.cmd native` 生成 `work/ui-native/` 中的旧 GUI，`build.cmd launcher` 构建正式启动器和通知程序。两个原生入口只需 C++ 工具和 Windows SDK。三个入口共用构建锁，持锁后调用 `tools/build-native.cmd`。内层脚本回调 `build.cmd` 会等待自己持有的锁。并发回归入口为 `tests/build-lock-tests.ps1`。
-- `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。
+- `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 统一启动器、两种配置器、测试和静态分析的 C++ 标准、警告和字符集。`tools/native/` 按编译目标列出源文件，MSVC 和 Rust 共用。新增源文件也要更新 `tools/release-sources.ps1`。
 - `locales/zh-CN.json` 是用户文本基准，`locales/languages.json` 登记语言。`tools/locales.ps1` 校验后生成内置文本和 `setup.ps1` 的下载文案。`src/Localization.*` 负责原生匹配和查找。`frontend/vite.config.ts` 只打包已登记的语言。`frontend/src/i18n/messageKeys.ts` 统一前端打包和键名类型，排除原生错误、自启报告、通知和下载专用文本。保留共用的 `download.cancel`。`frontend/src/i18n/` 提供菜单项和文本回退。翻译指南见 `docs/translating.md`，测试为 `tests/localization-tests.*`。不要翻译机器接口字段、代码、固定文件名和管理标记。
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 核对三语页面、开发文档链接、章节锚点和 PowerShell/JSON 示例。新增文件要更新 `tools/release-sources.ps1`。目录变化时同步[项目地图](docs/developer-guide.md#项目地图)，保留可点击的目录链接。
 - `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。`tests/GuardedInput.h` 为 JSON 和代理解析测试提供两端不可访问的内存页。线程和内存审查见 `docs/memory-thread-review.md`。

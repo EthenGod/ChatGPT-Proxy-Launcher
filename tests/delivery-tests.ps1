@@ -9,6 +9,18 @@ function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA25
 
 $names = @(& (Join-Path $projectRoot 'tools/release-sources.ps1') -ProjectRoot $projectRoot)
 
+# Separate notice/update builds have their own switches. All other units belong to one group.
+$units = foreach ($group in 'shared','launcher','setup','bridge') {
+    $list = "tools/native/$group.rsp"
+    Require ($names -ccontains $list) "Missing build list: $list"
+    foreach ($line in [IO.File]::ReadAllLines((Join-Path $projectRoot $list))) {
+        Require ($line -cmatch '^src\\[A-Za-z0-9_]+\.cpp$') "Invalid source path in $list"
+        $line.Replace('\','/')
+    }
+}
+$expectedUnits = @($names -cmatch '^src/.*\.cpp$' -cnotmatch '/(LauncherNotice|NoticeWindow|LauncherUpdate)\.cpp$')
+Require (!(Compare-Object $expectedUnits $units -CaseSensitive)) 'Native source missing or duplicated across build lists'
+
 $metadata=Get-Content -LiteralPath (Join-Path $projectRoot 'work/ui-build.json') -Raw | ConvertFrom-Json
 Require ($metadata.kind -eq 'build' -and !$metadata.testHarness -and !$metadata.prototype) 'Production output came from a test build'
 $assets=Join-Path $projectRoot $metadata.assetsDirectory

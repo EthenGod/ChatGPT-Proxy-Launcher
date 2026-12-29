@@ -166,7 +166,7 @@
 - 启动器每次重新读取当前用户的应用包。常见包列表和基本身份可直接读入栈缓冲区。容量不足时按 Windows 返回的大小分配。商店更新导致的包列表增长、路径失效和资源包过滤由 `tests/launcher-tests.cpp` 验证。
 
 - 配置器的文本规则分为 `SetupArguments.cpp` 和 `CodexEnv.cpp`。两者不读写用户文件，不执行系统操作。文件所有权、原子替换和回滚由 `SetupCore.cpp` 统一负责。新增模块须同时进入构建、测试链接、静态分析和发布源码清单。
-- `build.cmd`、测试和静态分析共用 `tools/msvc-env.cmd`。MSVC 公共参数放在 `tools/msvc-common.rsp`，每行一个，Rust 的原生构建也读取该文件。优先复用 x64 开发者终端，否则使用 `vswhere` 定位工具链，不在各入口分别写死安装路径。
+- `tools/msvc-env.cmd` 定位 x64 工具链。`tools/msvc-common.rsp` 每行一个编译选项。`tools/native/*.rsp` 每行一个相对项目根目录的 C++ 文件，使用反斜杠。原生入口和 Rust 宿主共用清单。桥接测试要单独编译带 `SETUP_UI_EMBEDDED` 的 `ChatGPTLauncherSetup.cpp`，不能链接带独立入口的对象。
 - 批处理入口先在 `setlocal` 范围清除同名 `ERRORLEVEL` 环境变量。命令结束后在下一行判断退出码是否非零。`if errorlevel 1` 会漏掉原生崩溃和 PowerShell 缺少脚本产生的负数。用 [构建入口测试](tests/build-lock-tests.ps1)检查失败能否阻止下一步。不要改写正在执行的批处理文件。
 - `tests/analyze.cmd` 把 C++ 分析对象写入 `work/analysis/`，随后的桌面检查会重建原生启动器。验证交付时先运行静态分析，再运行 `tests/test-build.cmd`，最后核对同次构建的程序。带 ChatRoute 时，分析、构建和单独重跑 `tests/ui-stage1-tests.ps1` 要传入同一 `CHATGPT_CHATROUTE_PACKAGE`。否则测试会把资源 104 当成意外内容。测量不同版本时，隔离每一套源文件和对象文件，避免把两版实现链接到一起。见[复测入口](docs/performance-review.md#复测入口)。
 - `frontend/desktop.ps1` 为完整构建、`build.cmd launcher` 和 `build.cmd native` 取得同一把锁，覆盖编译、内嵌、复制和写入哈希。`tests/build-lock-tests.ps1` 检查三个入口是否持锁。并发验收同时核对正式包和隔离包的实际 EXE。
