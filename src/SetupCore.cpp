@@ -419,7 +419,8 @@ Result Restore(const std::wstring& path, const Snapshot& snapshot, bool replace 
     if (DeleteFileW(path.c_str()) || IsMissing(GetLastError())) return {};
     return Fail(GetLastError(), l10n::Format("error.files.undo", {{"path", path}}));
 }
-Result WriteLink(const std::wstring& path, const Link& value, bool replace = true) {
+enum class LinkUse { Shortcut, Settings };
+Result WriteLink(const std::wstring& path, const Link& value, bool replace = true, LinkUse use = LinkUse::Shortcut) {
     ComPtr<IShellLinkW> link;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link));
     if (FAILED(hr)) return Hr(hr, l10n::Text("error.link.create"));
@@ -436,6 +437,7 @@ Result WriteLink(const std::wstring& path, const Link& value, bool replace = tru
         || FAILED(hr = link->SetDescription(value.description.c_str()))
         || FAILED(hr = link->SetIconLocation(value.target.c_str(), 0))
         || FAILED(hr = link->SetShowCmd(SW_SHOWNORMAL))) return Hr(hr, l10n::Text("error.link.properties"));
+    if (use == LinkUse::Settings) automation::PreferFixedSettingsPath(*link.Get());
     ComPtr<IPersistFile> persist;
     if (FAILED(hr = link->QueryInterface(IID_PPV_ARGS(&persist)))) return Hr(hr, l10n::Text("error.link.save"));
     TempFile temp;
@@ -1060,7 +1062,8 @@ static Result ApplyFiles(const Paths& paths, const Options& options, Payload pay
                 return rollback(Fail(ERROR_CRC,l10n::Text("error.deployment.verify")));
         }
         if (!programsOnly) {
-            result = WriteLink(paths.settingsLink, value, oldSettings.exists); if (!result) return rollback(std::move(result));
+            result = WriteLink(paths.settingsLink, value, oldSettings.exists, LinkUse::Settings);
+            if (!result) return rollback(std::move(result));
             settingsChanged = true;
             if (options.startup) {
                 result = WriteLink(paths.startupLink, value, oldStartup.exists); if (!result) return rollback(std::move(result));

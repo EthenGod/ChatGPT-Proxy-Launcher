@@ -220,12 +220,29 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(result.At(L"data").At(L"state").String() == L"managed");
         const auto discoveryPath = Join(p.defaultDirectory, contract::DiscoveryFile);
         const auto validDiscovery = ReadBytes(discoveryPath);
-        for (unsigned test = 0; test < 4; ++test) {
+        auto limit = ParseJson(validDiscovery);
+        auto& versions = limit[L"chainProtocolVersions"].array;
+        auto& names = limit[L"capabilities"].array;
+        versions.clear(); names.clear();
+        for (unsigned i = 0; i < contract::Capabilities; ++i) {
+            versions.emplace_back(Json::Number(MAXDWORD - i));
+            names.emplace_back(L"fixture-capability-" + std::to_wstring(i));
+        }
+        Write(discoveryPath, WriteJson(limit), true);
+        REQUIRE(ReadDeploymentInfo(p.defaultDirectory, p.settingsLink).At(L"state").String() == L"managed");
+        for (unsigned test = 0; test < 8; ++test) {
             auto bad = ParseJson(validDiscovery);
             if (test == 0) bad[L"capabilities"] = Json(L"not-an-array");
             if (test == 1) bad[L"setupApiVersions"].array.push_back(Json::Number(1));
             if (test == 2) bad[L"launcherVersion"] = Json(L"");
             if (test == 3) bad[L"unexpected"] = Json(true);
+            if (test >= 4) {
+                bad = limit;
+                if (test == 4) bad[L"capabilities"].array.back() = names.front();
+                if (test == 5) bad[L"chainProtocolVersions"].array.back() = versions.front();
+                if (test == 6) bad[L"capabilities"].array.emplace_back(L"one-too-many");
+                if (test == 7) bad[L"chainProtocolVersions"].array.emplace_back(Json::Number(1));
+            }
             Write(discoveryPath, WriteJson(bad), true);
             const auto queried = RunAutomation(Command(L"info", Json::Object()), p, payload, Disable, true);
             REQUIRE(queried.At(L"data").At(L"state").String() == L"invalid");

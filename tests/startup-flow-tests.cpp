@@ -123,7 +123,8 @@ void NewFile(const std::wstring& path, const std::string& content = {}) {
     Check(!!file);
     if (!content.empty()) automation::WriteBytes(file.value, content);
 }
-void SaveLink(PCWSTR marker) {
+constexpr wchar_t ControlLink[] = L"Previous settings.lnk";
+void SaveLink(PCWSTR marker, bool previous = false) {
     // These are ordinary files under the fixture root, never shell folders.
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
@@ -131,8 +132,11 @@ void SaveLink(PCWSTR marker) {
     Microsoft::WRL::ComPtr<IPersistFile> file;
     Check(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))));
     Check(SUCCEEDED(link->SetPath(managedLauncher.c_str())) && SUCCEEDED(link->SetDescription(marker)));
+    Check(SUCCEEDED(link->SetWorkingDirectory(home.c_str())) && SUCCEEDED(link->SetIconLocation(managedLauncher.c_str(), 0)));
+    Check(SUCCEEDED(link->SetArguments(L"--title=\"中文 空格\"")));
+    if (!previous) automation::PreferFixedSettingsPath(*link.Get());
     Check(SUCCEEDED(link.As(&file)));
-    Check(SUCCEEDED(file->Save(chain::Join(home, automation::contract::SettingsLink).c_str(), TRUE)));
+    Check(SUCCEEDED(file->Save(chain::Join(home, previous ? ControlLink : automation::contract::SettingsLink).c_str(), TRUE)));
 }
 void MakeManaged() {
     // Both test entry points run from the repository root after build.cmd.
@@ -143,6 +147,8 @@ void MakeManaged() {
     Check(!version.empty());
     NewFile(chain::Join(home, automation::contract::DiscoveryFile),
         automation::WriteJson(automation::MakeDiscoveryRecord(managedLauncher, version)));
+    SaveLink(setup::Marker, true);
+    Check(automation::ReadDeploymentInfo(home, chain::Join(home, ControlLink)).At(L"state").String() == L"managed");
     SaveLink(setup::Marker);
 }
 void Configure(const std::wstring& signal) {
@@ -225,12 +231,16 @@ void Measure(HANDLE signal, bool registered, bool benchmark, PCWSTR state = L"st
 int wmain(int argc, wchar_t** argv) try {
     // Repeat in fresh processes against a completed flow fixture to separate
     // first-use Shell cost from the warm in-process dispatch measurements.
-    if (argc == 3 && !wcscmp(argv[2], L"--deployment-once")) {
+    if (argc == 3 && (!wcscmp(argv[2], L"--deployment-once") || !wcscmp(argv[2], L"--deployment-control"))) {
         LARGE_INTEGER frequency{};
         QueryPerformanceFrequency(&frequency);
         const auto root = automation::FullPath(argv[1]);
         Check(root.compare(root.find_last_of(L'\\') + 1, 5, L"flow-") == 0);
-        Check(chain::TimedDiscovery(root).At(L"state").String() == L"managed");
+        const auto name = !wcscmp(argv[2], L"--deployment-control") ? ControlLink : automation::contract::SettingsLink;
+        QueryPerformanceCounter(&dispatch.beforeDiscovery);
+        const auto info = automation::ReadDeploymentInfo(root, chain::Join(root, name));
+        QueryPerformanceCounter(&dispatch.afterDiscovery);
+        Check(info.At(L"state").String() == L"managed");
         printf("DISCOVERY first_us=%.3f\n", (dispatch.afterDiscovery.QuadPart - dispatch.beforeDiscovery.QuadPart)
             * 1e6 / frequency.QuadPart);
         return 0;

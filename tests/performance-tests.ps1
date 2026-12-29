@@ -52,15 +52,21 @@ function Measure-DeploymentCheck([string]$Program, [string]$Directory) {
     $sample = @(Get-ChildItem -LiteralPath $Directory -Directory -Filter 'flow-*')
     if ($sample.Count -ne 1) { throw 'Expected a single managed deployment fixture.' }
     $culture = [Globalization.CultureInfo]::InvariantCulture
-    $cold = for ($i = 0; $i -lt 9; ++$i) {
-        $line = & $Program $sample[0].FullName '--deployment-once'
-        if ($LASTEXITCODE -or $line -cnotmatch '^DISCOVERY first_us=(\d+\.\d+)\z') {
-            throw 'Expected a verified managed deployment.'
+    $cold = @()
+    $control = @()
+    for ($i = 0; $i -lt 9; ++$i) {
+        foreach ($probe in '--deployment-control', '--deployment-once') {
+            $line = & $Program $sample[0].FullName $probe
+            if ($LASTEXITCODE -or $line -cnotmatch '^DISCOVERY first_us=(\d+\.\d+)\z') {
+                throw 'Expected a verified managed deployment.'
+            }
+            $us = [double]::Parse($Matches[1], $culture)
+            if ($probe -eq '--deployment-once') { $cold += $us } else { $control += $us }
         }
-        [double]::Parse($Matches[1], $culture)
     }
     $median = (($cold | Sort-Object)[4] / 1000).ToString('F3', $culture)
-    Write-Output "DISCOVERY samples=9 first_p50_ms=$median (new process per sample)"
+    $previous = (($control | Sort-Object)[4] / 1000).ToString('F3', $culture)
+    Write-Output "DISCOVERY samples=9 first_p50_ms=$median previous_link_p50_ms=$previous (new process per sample)"
 }
 
 function New-BenchmarkCase([string]$Area, [string]$Suite, [string[]]$Arguments) {

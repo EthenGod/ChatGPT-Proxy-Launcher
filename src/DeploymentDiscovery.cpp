@@ -4,20 +4,32 @@
 #include "SetupCore.h"
 #include <shlobj.h>
 #include <wrl/client.h>
-#include <set>
+#include <algorithm>
 
 namespace automation {
 namespace {
 using Microsoft::WRL::ComPtr;
 bool Missing(DWORD error) { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND; }
-std::wstring Join(const std::wstring& root, const std::wstring& leaf) {
+std::wstring Join(const std::wstring& root, std::wstring_view leaf) {
     if (root.empty()) throw Invalid("empty-directory");
-    return root + (root.back() == L'\\' ? L"" : L"\\") + leaf;
+    std::wstring path;
+    path.reserve(root.size() + leaf.size() + 1);
+    path.append(root);
+    if (root.back() != L'\\') path.push_back(L'\\');
+    path.append(leaf);
+    return path;
 }
+// The wire limit is 16. Keep the validated scalars and borrowed names
+// locally instead of allocating a tree and copying every capability name.
 void Versions(const Json& list) {
     if (list.type != Json::Type::Array || list.array.size() > contract::Capabilities) throw Invalid("invalid-api-versions");
-    std::set<long long> seen;
-    for (const auto& value : list.array) if (!seen.insert(value.Integer(1, MAXDWORD)).second) throw Invalid("duplicate-api-version");
+    long long seen[contract::Capabilities]{};
+    auto end = seen;
+    for (const auto& value : list.array) {
+        const auto version = value.Integer(1, MAXDWORD);
+        if (std::find(seen, end, version) != end) throw Invalid("duplicate-api-version");
+        *end++ = version;
+    }
 }
 void ValidateDiscovery(const Json& record, const std::wstring& path, const std::wstring& version) {
     record.Fields({L"schemaVersion", L"managedBy", L"launcherPath", L"launcherVersion", L"setupApiVersions", L"chainProtocolVersions", L"capabilities"});
@@ -28,13 +40,24 @@ void ValidateDiscovery(const Json& record, const std::wstring& path, const std::
     Versions(record.At(L"setupApiVersions")); Versions(record.At(L"chainProtocolVersions"));
     const auto& list = record.At(L"capabilities");
     if (list.type != Json::Type::Array || list.array.size() > contract::Capabilities) throw Invalid("invalid-capabilities");
-    std::set<std::wstring> seen;
+    std::wstring_view seen[contract::Capabilities];
+    auto end = seen;
     for (const auto& value : list.array) {
-        const auto& name = value.String(64);
+        const std::wstring_view name = value.String(64);
         if (name.empty() || name[0] < L'a' || name[0] > L'z' || name.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789-") != name.npos
-            || !seen.insert(name).second) throw Invalid("invalid-capability");
+            || std::find(seen, end, name) != end) throw Invalid("invalid-capability");
+        *end++ = name;
     }
 }
+}
+void PreferFixedSettingsPath(IShellLinkW& link) noexcept {
+    // Discovery must match the original absolute path in discovery.json.
+    // Avoid rebuilding the target relative to a redirected known folder.
+    // Older Shell implementations can keep their default serialization.
+    ComPtr<IShellLinkDataList> data;
+    DWORD flags = 0;
+    if (SUCCEEDED(link.QueryInterface(IID_PPV_ARGS(&data))) && SUCCEEDED(data->GetFlags(&flags)))
+        data->SetFlags(flags | SLDF_DISABLE_KNOWNFOLDER_RELATIVE_TRACKING);
 }
 std::wstring ReadAppVersion(const std::wstring& path, bool includeReleaseLabel) {
     DWORD ignored = 0;
@@ -59,6 +82,7 @@ std::wstring ReadAppVersion(const std::wstring& path, bool includeReleaseLabel) 
 }
 Json CapabilityList(bool launcherOnly) {
     auto list = Json::Array();
+    list.array.reserve(_countof(contract::CapabilityTable));
     for (const auto& cap : contract::CapabilityTable) if (!launcherOnly || cap.launcher) list.array.emplace_back(cap.name);
     return list;
 }
@@ -98,18 +122,21 @@ Json ReadDeploymentInfo(const std::wstring& root, const std::wstring& settings) 
         if (status != S_OK || (extended.empty() ? path[_countof(path) - 1] : extended.back())
             || FAILED(link->GetDescription(marker, _countof(marker))) || marker[_countof(marker) - 1]
             || wcscmp(marker, setup::Marker)) throw Invalid("foreign-settings");
-        const auto target = FullPath(extended.empty() ? path : extended.data());
+        auto target = FullPath(extended.empty() ? path : extended.data());
         const auto attr = CheckPlainPath(target);
-        if (!SamePath(Join(ParentPath(target), setup::LauncherName), target)) throw Invalid("invalid-target");
-        result[L"launcherPath"] = Json(target);
+        const auto leaf = target.find_last_of(L'\\') + 1;
+        if (CompareStringOrdinal(target.c_str() + leaf, -1, setup::LauncherName, -1, TRUE) != CSTR_EQUAL)
+            throw Invalid("invalid-target");
+        result[L"launcherPath"] = Json(std::move(target));
+        const auto& executable = result.At(L"launcherPath").String();
         if (attr == INVALID_FILE_ATTRIBUTES) { result[L"state"] = Json(L"missing"); return result; }
         if (attr & FILE_ATTRIBUTE_DIRECTORY) throw Invalid("invalid-target");
-        const auto version = ReadAppVersion(target); result[L"launcherVersion"] = Json(version); result[L"state"] = Json(L"legacy");
+        const auto version = ReadAppVersion(executable); result[L"launcherVersion"] = Json(version); result[L"state"] = Json(L"legacy");
         const auto discovery = Join(root, contract::DiscoveryFile);
         if (GetFileAttributesW(discovery.c_str()) == INVALID_FILE_ATTRIBUTES) {
             const DWORD error = GetLastError(); if (!Missing(error)) throw IoError(error); return result;
         }
-        auto record = ParseJson(ReadBytes(discovery)); ValidateDiscovery(record, target, version);
+        auto record = ParseJson(ReadBytes(discovery)); ValidateDiscovery(record, executable, version);
         result[L"discovery"] = std::move(record); result[L"state"] = Json(L"managed");
     } catch (const IoError&) { result[L"state"] = Json(L"unknown"); }
     catch (const Invalid&) { result[L"state"] = Json(L"invalid"); }
