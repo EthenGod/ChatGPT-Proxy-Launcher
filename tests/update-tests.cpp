@@ -144,19 +144,45 @@ int DeadlineChecks() {
     std::map<std::wstring,ULONGLONG> state;
     const auto save=[&](PCWSTR name,ULONGLONG value) { state[name]=value; };
     const auto read=[&](PCWSTR name) { return state.at(name); };
-    CheckAttempt::Timeout(now,save);
+    ULONGLONG rate=0;
+    auto saveRate=[&](ULONGLONG value) { rate=value; };
+    const auto timeout=[&](ULONGLONG time) { CheckAttempt::Failure(time,0,0,true,save,saveRate); };
+    timeout(now);
     TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
     state.clear();
-    attempt.Finish(schedule,6000,now,save);
+    attempt.Finish(schedule,6000,now,save,timeout);
     TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
     state[schedule.last]=now-86400;
     state[L"Last"]=now-400;
-    attempt.Finish(schedule,6100,now,save);
+    attempt.Finish(schedule,6100,now,save,timeout);
     TEST(read(schedule.last)==now-86400 && read(L"Last")==now-400);
     TEST(!updates::Scheduled(schedule,now+299,read) && updates::Scheduled(schedule,now+300,read));
-    attempt.Finish(schedule,5999,now+300,save);
+    attempt.Finish(schedule,5999,now+300,save,timeout);
     TEST(read(schedule.last)==now+300 && read(L"Last")==now+300 && !read(L"Retry") && !read(L"Failures"));
     TEST(!updates::Scheduled(schedule,now+300,read) && updates::Scheduled(schedule,now+300+86400,read));
+    TEST(!rate);
+    for (const auto until : {0ULL,1ULL,now+3600,static_cast<ULONGLONG>(LLONG_MAX)}) {
+        char buffer[40];
+        auto value=automation::Json::Object(); value[L"until"]=automation::Json::Number(until);
+        const auto encoded=automation::WriteJson(value);
+        memory_fault::Scope fail(0);
+        TEST(updates::RateBytes(until,buffer)==encoded && !updates::api::Transport::RetryMs() && !memory_fault::calls);
+    }
+    // The timer, a delayed success and an exception following a rate-limited
+    // peer must never cut that peer's retry window short. No real registry.
+    state[schedule.last]=now-86400;
+    CheckAttempt::Failure(now,0,3599001,true,save,saveRate);
+    TEST(rate==now+3600 && read(L"Retry")==rate && read(L"Failures")==1);
+    TEST(!updates::Scheduled(schedule,rate-1,read) && updates::Scheduled(schedule,rate,read));
+    TEST(read(schedule.last)==now-86400 && read(L"Last")==now+300);
+    CheckAttempt::Failure(now,4,1000,true,save,saveRate);
+    TEST(rate==now+1 && read(L"Retry")==now+960 && read(L"Failures")==5);
+    CheckAttempt::Failure(now,0,0,false,save,saveRate);
+    TEST(read(L"Retry")==now+60 && read(L"Failures")==1);
+    CheckAttempt::Failure(now,ULLONG_MAX,0,true,save,saveRate);
+    TEST(read(L"Retry")==now+3840 && read(L"Failures")==7);
+    CheckAttempt::Failure(now,0,ULLONG_MAX,false,save,saveRate);
+    TEST(rate==now+86400 && read(L"Retry")==rate);
 
     // Use real timer delivery, cancellation and callback draining without
     // running the updater's process exit, network or registry code.

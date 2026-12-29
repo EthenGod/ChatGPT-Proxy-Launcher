@@ -103,11 +103,16 @@ void NotifyAvailable(const Recommendation& choice,ULONGLONG now) {
         if (Toast(choice) && !choice.important) SetTime(delivered.c_str(),now);
     } catch (...) { /* A disabled or unavailable notifier is not a network failure. */ }
 }
+void CheckFailed(ULONGLONG now,bool expired) noexcept {
+    CheckAttempt::Failure(now,ReadTime(L"Failures"),api::Transport::RetryMs(),expired,SetTime,SetRate);
+}
+void CheckTimedOut(ULONGLONG now) noexcept { CheckFailed(now,true); }
 int CheckInstalled() {
     const CheckAttempt attempt{GetTickCount64()};
     Require(Env(L"CGL_ENTRY_ID")==CheckerId && Env(L"CGL_CHAIN_PROTOCOL")==L"1");
     automation::UserLock instance;
-    if (instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0)) return 0;
+    const auto lock=instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0);
+    if (lock) return lock==ERROR_BUSY ? 0 : 2;
     // Keep just the validated schedule and version while waiting for the network.
     Schedule schedule{};
     ULONGLONG now=0;
@@ -118,6 +123,7 @@ int CheckInstalled() {
         Require(!file.empty() && companions::LocalPath(file.c_str()));
         automation::Handle context;
         const auto payload=automation::ParseJson(automation::ReadLockedBytes(file,context));
+        context.Reset(); // The launcher may already be reclaiming a timed-out context.
         Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
             payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
         schedule=ParseSchedule(payload.At(L"input").At(L"config"));
@@ -126,11 +132,11 @@ int CheckInstalled() {
         const auto until=RateUntil();
         if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
         const auto remaining=attempt.Remaining(GetTickCount64());
-        if (!remaining) { CheckAttempt::Timeout(Now(),SetTime); return 0; }
+        if (!remaining) { CheckTimedOut(Now()); return 0; }
         // Cover version I/O, WinHTTP resolution and notification startup. All
         // three can stall beyond the per-request network timeout.
         timer.emplace([](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) noexcept {
-            CheckAttempt::Timeout(Now(),SetTime);
+            CheckTimedOut(Now());
             ExitProcess(0);
         },nullptr,remaining);
         if (!*timer) return 2;
@@ -145,17 +151,10 @@ int CheckInstalled() {
         // Drain the callback before either result is recorded and while the
         // instance lock is still held. Never mark a stalled notification done.
         timer.reset();
-        attempt.Finish(schedule,GetTickCount64(),Now(),SetTime);
+        attempt.Finish(schedule,GetTickCount64(),Now(),SetTime,CheckTimedOut);
     } catch (...) {
         timer.reset();
-        const auto failures=(std::min)(ReadTime(L"Failures"),6ULL);
-        const auto limit=(api::Transport::RetryMs()+999)/1000;
-        if (limit) {
-            auto data=Json::Object(); data[L"until"]=Json::Number(Now()+limit);
-            Write(L"Rate",data);
-        }
-        const auto delay=(std::max)(60ULL<<failures,limit);
-        SetTime(L"Retry",Now()+delay); SetTime(L"Failures",failures+1);
+        CheckFailed(Now(),!attempt.Remaining(GetTickCount64()));
     }
     return 0;
 }

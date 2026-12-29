@@ -2,6 +2,7 @@
 #pragma once
 #include "AutomationIO.h"
 #include "FileSha256.h"
+#include <charconv>
 #include <iterator>
 
 namespace updates {
@@ -43,6 +44,24 @@ inline ULONGLONG Time(const Json& data,PCWSTR key) noexcept {
     catch (...) { return 0; }
 }
 inline ULONGLONG RateUntil() { return Time(Read(L"Rate"),L"until"); }
+// Same wire format as Write("Rate", ...). The deadline callback must not
+// construct a JSON tree or depend on the heap of the stalled operation.
+inline std::string_view RateBytes(ULONGLONG until, char (&bytes)[40]) noexcept {
+    constexpr char prefix[]="{\"until\":";
+    constexpr auto start=sizeof(prefix)-1;
+    static_assert(start+20+2<=sizeof(bytes));
+    CopyMemory(bytes,prefix,start);
+    auto end=std::to_chars(bytes+start,bytes+sizeof(bytes)-2,until).ptr;
+    *end++='}';
+    *end++='\n';
+    return {bytes,static_cast<size_t>(end-bytes)};
+}
+inline bool SetRate(ULONGLONG until) noexcept {
+    char buffer[40];
+    const auto bytes=RateBytes(until,buffer);
+    return RegSetKeyValueW(HKEY_CURRENT_USER,SettingsKey,L"Rate",REG_BINARY,
+        bytes.data(),static_cast<DWORD>(bytes.size()))==ERROR_SUCCESS;
+}
 inline bool Backoff(ULONGLONG now,ULONGLONG until,ULONGLONG maximum=86400) {
     return until>now && until-now<=maximum;
 }
@@ -91,14 +110,21 @@ struct CheckAttempt {
         const auto elapsed = tick - started;
         return elapsed < Budget ? Budget - static_cast<DWORD>(elapsed) : 0;
     }
-    template<class Save>
-    static void Timeout(ULONGLONG now, Save save) {
-        save(L"Retry", now + 300);
-        save(L"Failures", 1);
+    // A parallel request can already have received a rate limit before
+    // another request times out. Never shorten that limit to five minutes.
+    template<class Save, class SaveRate>
+    static void Failure(ULONGLONG now, ULONGLONG previous, ULONGLONG retryMs, bool expired, Save save, SaveRate saveRate) {
+        const auto failures=(std::min)(previous,6ULL);
+        const auto limit=((std::min)(retryMs,86400000ULL)+999)/1000;
+        auto delay=(std::max)(60ULL<<failures,limit);
+        if (expired) delay=(std::max)(delay,300ULL);
+        save(L"Retry",now+delay);
+        save(L"Failures",failures+1);
+        if (limit) saveRate(now+limit);
     }
-    template<class Save>
-    void Finish(const Schedule& schedule, ULONGLONG tick, ULONGLONG now, Save save) const {
-        if (!Remaining(tick)) return Timeout(now, save);
+    template<class Save, class Timeout>
+    void Finish(const Schedule& schedule, ULONGLONG tick, ULONGLONG now, Save save, Timeout timeout) const {
+        if (!Remaining(tick)) return timeout(now);
         save(schedule.last, now);
         save(L"Last", now);
         save(L"Retry", 0);

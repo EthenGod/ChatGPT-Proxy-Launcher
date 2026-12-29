@@ -101,11 +101,7 @@ inline Json Query(const Json& request,const std::atomic<bool>* stop=nullptr) {
         result[L"status"]=Json(candidate.tag.empty()?L"ok":candidate.important?L"important":L"available");
     } catch (...) {
         const auto delay=api::Transport::RetryMs();
-        if (delay) {
-            auto data=Json::Object();
-            data[L"until"]=Json::Number(Now()+(delay+999)/1000);
-            Write(L"Rate",data);
-        }
+        if (delay) SetRate(Now()+(delay+999)/1000);
         result[L"status"]=Json(delay?L"limit":L"failed");
     }
     return result;
