@@ -50,7 +50,7 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\launcher-tests.obj /Fe:work\l
 if errorlevel 1 exit /b %errorlevel%
 work\launcher-tests.exe "%CD%\work\launcher-tests"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\startup-flow-tests.obj /Fe:work\startup-flow-tests.exe tests\startup-flow-tests.cpp work\AutomationJson.obj work\AutomationIO.obj work\DeploymentDiscovery.obj work\CompanionManifest.obj work\LauncherAutomation.obj work\Localization.obj work\CompanionRunner.obj work\CompanionProtocol.obj work\StartupApps.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib advapi32.lib version.lib user32.lib comctl32.lib bcrypt.lib ws2_32.lib
+cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\startup-flow-tests.obj /Fe:work\startup-flow-tests.exe tests\startup-flow-tests.cpp work\AutomationJson.obj work\AutomationIO.obj work\DeploymentDiscovery.obj work\CompanionManifest.obj work\LauncherAutomation.obj work\Localization.obj work\CompanionProtocol.obj work\StartupApps.obj /link /LTCG /SUBSYSTEM:CONSOLE kernel32.lib shell32.lib ole32.lib uuid.lib advapi32.lib version.lib user32.lib comctl32.lib bcrypt.lib ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%
 work\startup-flow-tests.exe "%CD%\work"
 if errorlevel 1 exit /b %errorlevel%
