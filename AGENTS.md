@@ -35,7 +35,7 @@
 - 用户文档的 `.en.md`、`.ja.md` 与中文同步，顶部提供语言链接。`tests/documentation-tests.ps1` 核对三语页面、开发文档链接、章节锚点和 PowerShell/JSON 示例。新增文件要更新 `tools/release-sources.ps1`。目录变化时同步[项目地图](docs/developer-guide.md#项目地图)，保留可点击的目录链接。
 - `src/NativeMemory.h` 管理 Windows 分配的内存。COM 接口使用 Windows SDK 的 `Microsoft::WRL::ComPtr`。`tests/memory-tests.cpp` 用分配失败替身检查释放。`tests/GuardedInput.h` 为 JSON 和代理解析测试提供两端不可访问的内存页。线程和内存审查见 `docs/memory-thread-review.md`。
 - 测试：根目录运行 `cmd /c tests\test-build.cmd`；包含 C++、C ABI、前端、Rust、后台对照及交付检查，只启动隔离测试子进程，不启动 ChatGPT。`tests/delivery-tests.ps1` 检查源码清单、正式 feature、EXE 配对、静态运行库及可选的本地 ZIP；GUI 生命周期另用 `tests/ui-prototype-tests.ps1 -Functional`。
-- 静态分析用 `cmd /c tests\analyze.cmd`。完整构建测试后，运行 `tests/performance-tests.ps1` 复测启动、调度、代理检测、编码和配置器。按模块单测和窗口实测见[性能复测入口](docs/performance-review.md#复测入口)。
+- 静态分析用 `cmd /c tests\analyze.cmd`。完整构建测试后，运行 `tests/performance-tests.ps1` 复测启动、调度、代理检测、编码和配置器。按模块单测和窗口实测见[性能复测入口](docs/performance-review.md#复测入口)。分段实测见[启动和后台开销](docs/performance-startup.md)。
 - `src/ReleaseVersion.h` 比较完整版本。`src/UpdateCheck.h` 校验发布，`tools/release-level.json` 指定本版更新级别。`src/UpdateResources.rc` 和 Tauri 构建脚本把它写入资源 116。远程级别按发布标签解析出的提交号读取。隔离样本见 `tests/update-tests.cpp`。
 - `setup.ps1` 是 PowerShell 下载入口。`-Channel` 选择正式版或含测试版，`-Branch` 限制标签所在的提交历史，`-Tag` 固定版本；选择逻辑测试在 `tests/release-channel-tests.ps1`。后台模式转发部署、查询和四项 `companion-*` 操作；`tests/download-tests.ps1` 和 `tests/headless-download-tests.ps1` 替换网络和启动操作，验证参数、下载与校验。
 - `tests/preview-download.ps1` 用本机限速数据预览真实下载进度条，不访问 GitHub 或启动配置器。

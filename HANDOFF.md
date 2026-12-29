@@ -157,17 +157,18 @@
 - Cargo 追踪生成头文件的修改时间。`tools/locales.ps1` 先逐字节比较。相同时保留文件，变化时在同一目录写完整文件再替换。保留 UTF-8 无 BOM 和 CRLF。不要因为“内容相同”就忽略重解析点。
 - 先跑 `tests\test-build.cmd` 再用 [performance-tests.ps1](tests/performance-tests.ps1) 单独计时。不要把编译、窗口打开、测试等待算进单次调用。环境块复测要把覆盖参数的构造也算上。新旧版本用同一份样本、相同的优化参数交替运行。
 - 用 `tests/performance-tests.ps1 -Group Launcher` 复测启动入口。新旧版都要使用同一份 `startup-flow-tests.cpp`。包和系统修改用替身，客户端和附加程序由 Windows 实际创建。分别看调用创建进程前后的时间。不要把测试子进程耗时当成 Codex 首屏时间。
-- 修改注册时才用 `ReadRegistryForEdit` 和 `ReadRegistrationCandidate`。写入前核对原始字节、新清单和依赖。候选项只用于校验，不可启动。只有启动器用 `RegistrationJson::Dispatch`。它验证所有覆盖项，随后释放停用项的参数、配置和显示信息。配置器和核验路径仍需完整数据。
+- `ReadRegistryForEdit` 和 `ReadRegistrationCandidate` 只用于编辑前校验。非目标项和候选项只保留核对依赖与冲突所需的元数据。写入前复核目标原始字节、新清单和依赖。派发、核验和设置读取仍需生效配置。只有启动器用 `RegistrationJson::Dispatch`。停用项和已确定受阻的分支在等待前释放参数和配置。
 
-- MSVC 的空 `std::map` 也会申请内存。自动化 JSON 只给非空对象建表。修改 `Json` 的内存布局后，重编所有使用它的目标，包括单独打包的 ChatRoute。链式启动只允许一次性上下文省去强制刷盘。正式结果、设置和备份保留原写入保护。见[启动准备复测](docs/performance-review.md#附加程序启动准备与设置解析)。
+- MSVC 的空 `std::map` 也会申请内存。自动化 JSON 只给非空对象建表。修改 `Json` 的内存布局后，重编所有使用它的目标，包括单独打包的 ChatRoute。链式启动的一次性上下文和 ChatRoute 单次回执可省去强制刷盘。回执完整写入并关闭后，在同目录改名，不能覆盖已有文件。正式结果、设置和备份保留原写入保护。见[启动准备复测](docs/performance-review.md#附加程序启动准备与设置解析)。
 
-- 附加程序运行时只需生效配置、依赖和读取结果。每读完一条记录即可释放原始注册 JSON。设置页和管理命令还要读取原始覆盖项。复测时将客户端窗口就绪、首次附加程序分发和等待期间的私有内存分开记录。见[启动阶段和私有内存](docs/performance-review.md#2026-11-20-启动阶段和私有内存)。
+- 复测时分开记录客户端窗口就绪、首次附加程序分发和等待期间的私有内存。见[启动阶段和私有内存](docs/performance-review.md#2026-11-20-启动阶段和私有内存)。
 
 - 启动器每次重新读取当前用户的应用包。常见包列表和基本身份可直接读入栈缓冲区。容量不足时按 Windows 返回的大小分配。商店更新导致的包列表增长、路径失效和资源包过滤由 `tests/launcher-tests.cpp` 验证。
 
 - 配置器的文本规则分为 `SetupArguments.cpp` 和 `CodexEnv.cpp`。两者不读写用户文件，不执行系统操作。文件所有权、原子替换和回滚由 `SetupCore.cpp` 统一负责。新增模块须同时进入构建、测试链接、静态分析和发布源码清单。
 - `build.cmd`、测试和静态分析共用 `tools/msvc-env.cmd`。MSVC 公共参数放在 `tools/msvc-common.rsp`，每行一个，Rust 的原生构建也读取该文件。优先复用 x64 开发者终端，否则使用 `vswhere` 定位工具链，不在各入口分别写死安装路径。
-- `tests/analyze.cmd` 把 C++ 分析对象写入 `work/analysis/`，随后的桌面检查会重建原生启动器。验证交付时先运行静态分析，再运行 `tests/test-build.cmd`，最后核对同次构建的三个 EXE。性能复测方法见 `docs/performance-review.md`。
+- 批处理入口先在 `setlocal` 范围清除同名 `ERRORLEVEL` 环境变量。命令结束后在下一行判断退出码是否非零。`if errorlevel 1` 会漏掉原生崩溃和 PowerShell 缺少脚本产生的负数。用 [构建入口测试](tests/build-lock-tests.ps1)检查失败能否阻止下一步。不要改写正在执行的批处理文件。
+- `tests/analyze.cmd` 把 C++ 分析对象写入 `work/analysis/`，随后的桌面检查会重建原生启动器。验证交付时先运行静态分析，再运行 `tests/test-build.cmd`，最后核对同次构建的程序。带 ChatRoute 时，分析、构建和单独重跑 `tests/ui-stage1-tests.ps1` 要传入同一 `CHATGPT_CHATROUTE_PACKAGE`。否则测试会把资源 104 当成意外内容。测量不同版本时，隔离每一套源文件和对象文件，避免把两版实现链接到一起。见[复测入口](docs/performance-review.md#复测入口)。
 - `frontend/desktop.ps1` 为完整构建、`build.cmd launcher` 和 `build.cmd native` 取得同一把锁，覆盖编译、内嵌、复制和写入哈希。`tests/build-lock-tests.ps1` 检查三个入口是否持锁。并发验收同时核对正式包和隔离包的实际 EXE。
 - 启动器测试为每轮结果和子进程捕获新建独立目录。Windows 会复用进程号。仅按进程号命名会与旧结果冲突，也可能提前读到上轮捕获。
 - 代理进程快照和路径缓存只属于一次检测。重复查询和失败查询都复用结果，下次点击须重新获取；不能跨次保留 PID。v2rayN 的安装根目录可能就是本地配置目录，应先去重。
@@ -268,7 +269,7 @@
 - [ChatRoute 资源复测](docs/chatroute.md#资源开销与复测)用同一份探针交替运行两个版本的 `packet-tests.exe`。分别记录握手、已连接的确认耗时和进程退出。UDP 工作线程共享一次性停止事件，退出前必须先通知再等待线程。接收缓冲在取消重叠读取后仍需保留到操作完成。
 - TCP 的 `FD_CLOSE` 可能和多段未读数据一起到达。保留关闭状态，继续读取到文件尾。写入返回 `WSAEWOULDBLOCK` 后保留未发部分，等目标套接字的 `FD_WRITE`。反向仍须可读写。用 `--stress` 复测一端停读、反向回复和半关闭。用 `--bench-io` 分开测握手取消和单向传输，用 `--bench-tcp` 看空闲、往返和句柄数。
 - [音视频回环](docs/chatroute.md#复测音视频和-quic)要和独立 ICE 探针分开选依赖。单独 ICE 可用 `aioice 0.10.2`。配合 `aiortc 1.14.0` 跑合成媒体时，新旧转发程序都出现过超时。先用文档指定的 `aiortc 1.17.2` 和 `aioice 0.15.1` 复测，再判断是否是转发回归。
-- ChatRoute 的就绪和停止事件只负责唤醒。不能通过信号直接判定转发就绪。保留工作进程、心跳和代理复核。按上次心跳的剩余有效时间等待，不能每次醒来都从头计算超时。用 `chain-tests.exe` 的 `--chatroute` 场景检查提前发信号、超时和停止。区分完整停止命令耗时和 TCP 线程取消耗时。
+- ChatRoute 的就绪和停止事件只负责唤醒。不能通过信号直接判定转发就绪。代理探测结束后再查原进程句柄和心跳。进程退出后的短时间内，旧心跳仍可能有效。按上次心跳的剩余有效时间等待，不能每次醒来都从头计算超时。用 `chain-tests.exe` 的 `--chatroute` 场景检查提前发信号、超时和停止。区分完整停止命令耗时和 TCP 线程取消耗时。
 - ChatRoute 只按存活进程复用确定的文件核验结果。进程号和端口都可能复用。TCP 查表只在同次接收内用于初筛，接管前逐条复核。UDP 每次收发都查。用 `packet-tests.exe --bench-tcp-owner` 区分单条、批量和复核，用 `--bench-mixed-owner` 测 IPv4 和 IPv6 交替到达，用 `--bench-owner` 分开测 UDP 查表和进程匹配。新构建不能沿用旧包的验证标记。
 - WinDivert 的 TCP 校验有效标志只对当前包生效。只有原校验有效、地址对调且只改端口时可增量更新。卸载计算、分片或扩展头保留完整计算。用 `packet-tests.exe --bench-packet` 分开复测两种地址族和不同长度，不把单包结果换算成应用延迟。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。

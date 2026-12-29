@@ -89,6 +89,7 @@ $files = @(
     'docs/maintainability-review.md'
     'docs/memory-thread-review.md'
     'docs/performance-review.md'
+    'docs/performance-startup.md'
     'docs/proxy-coverage.en.md'
     'docs/proxy-coverage.ja.md'
     'docs/proxy-coverage.md'
