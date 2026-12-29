@@ -326,6 +326,11 @@ static int CheckRedirectedImport(PCWSTR root) {
     const auto paths = BridgeTestPaths(root);
     const auto attributes = GetFileAttributesW(paths.defaultDirectory.c_str());
     REQUIRE(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+    // The parent must be refused even when the leaf is absent on the other side.
+    bool refused = false;
+    try { (void)automation::CheckPlainPath(setup::Join(paths.defaultDirectory, L"missing.json")); }
+    catch (const automation::Invalid& error) { refused = std::string_view(error.what()) == "redirected-path"; }
+    REQUIRE(refused);
     const auto source = setup::Join(root, L"sample.exe");
     REQUIRE(GetFileAttributesW(source.c_str()) != INVALID_FILE_ATTRIBUTES);
     auto pick = Json::Object(); pick[L"testSelection"] = Json(source);

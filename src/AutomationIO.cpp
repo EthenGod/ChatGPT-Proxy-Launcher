@@ -39,6 +39,45 @@ std::wstring Quote(const std::wstring& value) {
 bool SamePath(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 std::wstring ParentPath(const std::wstring& path) { const auto n = path.find_last_of(L'\\'); return path.substr(0, n == 2 ? 3 : n); }
 namespace {
+// Check every parent on every walk. Cache only the address of the API in
+// kernel32, never a path, a file identity or the result of an earlier check.
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+using StatByName = decltype(&GetFileInformationByName);
+StatByName LookupStatByName() noexcept {
+    const auto kernel = GetModuleHandleW(L"kernel32.dll");
+    const auto address = kernel ? GetProcAddress(kernel, "GetFileInformationByName") : nullptr;
+    StatByName query{};
+    static_assert(sizeof(query) == sizeof(address));
+    std::memcpy(&query, &address, sizeof(query));
+    return query;
+}
+DWORD ParentAttributes(PCWSTR path, StatByName query) noexcept {
+    if (query) {
+        FILE_STAT_BASIC_INFORMATION info{};
+        if (query(path, FileStatBasicByNameInfo, &info, sizeof(info))) {
+            if (info.ReparseTag) return (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) | FILE_ATTRIBUTE_REPARSE_POINT;
+            if (info.FileAttributes && info.FileAttributes != INVALID_FILE_ATTRIBUTES) return info.FileAttributes;
+        } else {
+            const auto error = GetLastError();
+            // A missing parent does not by itself end a walk. Confirm it
+            // through the original API before continuing to the next prefix.
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND &&
+                error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED &&
+                error != ERROR_CALL_NOT_IMPLEMENTED && error != ERROR_INVALID_PARAMETER)
+                return INVALID_FILE_ATTRIBUTES;
+        }
+    }
+    return GetFileAttributesW(path);
+}
+#endif
+DWORD ParentAttributes(PCWSTR path) noexcept {
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+    static const auto query = LookupStatByName();
+    return ParentAttributes(path, query);
+#else
+    return GetFileAttributesW(path);
+#endif
+}
 // Most callers only inspect a path. Keep the normalized text alive on the
 // same stack frame, including while checking each parent during cleanup.
 class NormalizedPath {
@@ -95,8 +134,9 @@ public:
             const auto end = full.find(L'\\', p);
             // Temporarily terminate each prefix instead of allocating a copy for every ancestor.
             if (end != full.npos) data[end] = L'\0';
-            const DWORD a = GetFileAttributesW(data);
-            const DWORD error = GetLastError();
+            // Keep the original leaf query, including missing-file and placeholder semantics.
+            const DWORD a = end == full.npos ? GetFileAttributesW(data) : ParentAttributes(data);
+            const DWORD error = a == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
             if (end != full.npos) data[end] = L'\\';
             if (a == INVALID_FILE_ATTRIBUTES) {
                 if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) throw IoError(error);
@@ -156,7 +196,7 @@ void CheckEntryPaths(const std::wstring& target, const std::wstring& directory) 
         file.compare(0, folder.size(), folder) == 0;
     const auto attrs = targetPath.Check();
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("entry-missing");
-    const auto dir = ancestor ? GetFileAttributesW(folder.data()) : directoryPath.Check();
+    const auto dir = ancestor ? ParentAttributes(folder.data()) : directoryPath.Check();
     if (dir == INVALID_FILE_ATTRIBUTES || !(dir & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("working-directory-missing");
     if (dir & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
 }

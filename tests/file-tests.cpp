@@ -66,6 +66,20 @@ static DWORD Remove(const std::wstring& path, std::string_view expected) {
     try { automation::RemoveUnchangedFile(path, expected); return 0; }
     catch (const automation::IoError& error) { return error.code; }
 }
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+static DWORD statError = 0, statTag = 0, statAttributes = FILE_ATTRIBUTE_DIRECTORY;
+static BOOL WINAPI TestStat(PCWSTR, FILE_INFO_BY_NAME_CLASS kind, PVOID buffer, ULONG size) {
+    if (kind != FileStatBasicByNameInfo || size != sizeof(FILE_STAT_BASIC_INFORMATION)) {
+        SetLastError(ERROR_BAD_LENGTH);
+        return FALSE;
+    }
+    if (statError) { SetLastError(statError); return FALSE; }
+    auto& info = *static_cast<FILE_STAT_BASIC_INFORMATION*>(buffer);
+    info.FileAttributes = statAttributes;
+    info.ReparseTag = statTag;
+    return TRUE;
+}
+#endif
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) return 2;
     try {
@@ -90,6 +104,32 @@ int wmain(int argc, wchar_t** argv) {
             fileIdError = ERROR_SUCCESS;
         }
         const auto changed = root + L"\\changed.json"; Write(changed, "foreign");
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+        // The binding can be missing or a filesystem can reject the information class.
+        const auto path = root.c_str();
+        const auto ordinary = GetFileAttributesW(path);
+        REQUIRE(automation::ParentAttributes(path, nullptr) == ordinary);
+        REQUIRE(automation::ParentAttributes(path) == ordinary);
+        for (const DWORD error : {ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED,
+                                  ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND}) {
+            statError = error;
+            REQUIRE(automation::ParentAttributes(path, TestStat) == ordinary);
+        }
+        for (const DWORD error : {ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION}) {
+            statError = error;
+            REQUIRE(automation::ParentAttributes(path, TestStat) == INVALID_FILE_ATTRIBUTES && GetLastError() == error);
+        }
+        statError = 0;
+        for (const auto tag : {IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK}) {
+            statTag = tag;
+            REQUIRE(automation::ParentAttributes(path, TestStat) == (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+        }
+        statTag = 0;
+        statAttributes = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY;
+        REQUIRE(automation::ParentAttributes(path, TestStat) == statAttributes);
+        statAttributes = 0;
+        REQUIRE(automation::ParentAttributes(path, TestStat) == ordinary);
+#endif
         // Common checks must still work while the C++ allocator is failing.
         // In particular, this path is used during exception unwinding.
         if (changed.size() < 512) {
