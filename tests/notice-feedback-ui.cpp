@@ -335,6 +335,24 @@ static bool CheckPreview(HWND window, Frame& frame, hosting::DesktopWindowXamlSo
     host.Content(nullptr);
     return true;
 }
+static bool CheckQuit(bool expected) {
+    // PostQuitMessage is delivered when older window messages have drained.
+    // Use a bounded pump so a missing quit fails instead of hanging the test.
+    MSG msg{};
+    const auto start=GetTickCount64();
+    bool quit=false;
+    while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+        if (msg.message==WM_QUIT) {
+            if (quit || msg.wParam) return false;
+            quit=true;
+        } else {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (GetTickCount64()-start>1000) return false;
+    }
+    return quit==expected;
+}
 static bool Exercise() {
     auto manager=hosting::WindowsXamlManager::InitializeForCurrentThread();
     WNDCLASSW cls{};
@@ -353,11 +371,26 @@ static bool Exercise() {
         l10n::Select(tag);
         frame.light=!frame.light;
         if (!CheckPreview(window,frame,host)) { ok=false; break; }
+        // No transition or deferred hint may keep waking the host after
+        // Display releases its XAML callbacks.
+        for (auto timer : {MotionTimer,HintTimer,FeedbackTimer,ScrollTimer})
+            if (KillTimer(window,timer)) ok=false;
     }
     SetWindowLongPtrW(window,GWLP_USERDATA,0);
     if (frame.target) frame.target.Close();
     host.Close();
     DestroyWindow(window);
+    // Normal cleanup must not inject a second quit into a later message loop.
+    if (!CheckQuit(false)) ok=false;
+    // Simulate losing the hidden host without WM_CLOSE. No XAML island or
+    // active timer remains to wake a thread blocked in GetMessageW.
+    HWND lost=CreateWindowExW(0,ClassName,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);
+    if (!lost) ok=false;
+    else {
+        Frame binding{};
+        SetWindowLongPtrW(lost,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(&binding));
+        if (!DestroyWindow(lost) || !CheckQuit(true)) ok=false;
+    }
     UnregisterClassW(ClassName,cls.hInstance);
     manager.Close();
     return ok;

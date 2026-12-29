@@ -233,6 +233,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         if (!frame || !PostMessageW(hwnd,BeginExit,0,0)) PostQuitMessage(0);
         return 0;
+    case WM_NCDESTROY:
+        // Normal teardown clears the binding before destroying the host. If
+        // the host disappeared first, no animation tick can finish the loop.
+        if (frame) {
+            SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+            PostQuitMessage(0);
+        }
+        break;
     }
     return DefWindowProcW(hwnd,message,wp,lp);
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Same document code as setup. No WebView, async runtime or filesystem writes.
 #![allow(dead_code)]
-include!("../src-tauri/src/mcp_document.rs");
-include!("../src-tauri/src/mcp_repair.rs");
+include!("../setup-core/src/mcp_document.rs");
+include!("../setup-core/src/mcp_repair.rs");
 
 use std::ffi::c_void;
 

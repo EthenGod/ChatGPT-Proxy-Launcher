@@ -49,11 +49,12 @@ inline bool Configure(bool enabled) noexcept {
     return RegSetKeyValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,Preference,REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
 inline constexpr const char* Stages[]={"find","start","activation","chain","result","options"};
-inline std::string Line(const Report& report,Delivery delivery={}) {
+inline std::string Line(const Report& report,Delivery delivery={},const PayloadRows* index=nullptr) {
     const auto stage=static_cast<unsigned>(report.stage);
     const auto event=static_cast<unsigned>(delivery.event);
-    if (event>=std::size(Events) || stage>=std::size(Stages) || report.items.size()>Limit/MinRowSize ||
-        report.items.size()>report.total) return {};
+    const auto count=index ? index->size() : report.items.size();
+    if (event>=std::size(Events) || stage>=std::size(Stages) || count>Limit/MinRowSize ||
+        count>report.total || (index && !report.items.empty())) return {};
     SYSTEMTIME time{};
     GetSystemTime(&time);
     char buf[384];
@@ -62,20 +63,20 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
         "\"event\":\"%s\",\"eventError\":%lu,\"resultError\":%u,\"total\":%u,\"omitted\":%u,\"items\":[",
         time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,
         delivery.Diagnostic() ? "notice" : Stages[stage],report.error,Events[event],delivery.error,
-        report.resultError,report.total,report.total-static_cast<unsigned>(report.items.size()));
+        report.resultError,report.total,report.total-static_cast<unsigned>(count));
     if (length<=0) return {};
     std::string line;
-    line.reserve(length+report.items.size()*112+4);
+    line.reserve(length+count*112+4);
     line.append(buf,length);
     auto appendNumber=[&](uint32_t value) {
         const auto digits=std::to_chars(buf,buf+sizeof(buf),value);
         line.append(buf,digits.ptr);
     };
-    bool first=true;
-    for (const auto& item : report.items) {
+    for (size_t i=0;i<count;++i) {
+        const auto item=index ? (*index)[i] : report.items[i].Fields();
         const auto& rule=MatchFailure(item);
         // Only the ASCII identifiers from the catalog can enter the journal.
-        if (!first) line+=',';
+        if (i) line+=',';
         line.append("{\"reason\":\"").append(rule.topic).append("\",\"code\":\"");
         for (auto c : rule.code) {
             if (c>127) return {};
@@ -93,7 +94,6 @@ inline std::string Line(const Report& report,Delivery delivery={}) {
             appendNumber(*exit);
         }
         line+='}';
-        first=false;
     }
     line+="]}\r\n";
     return line;
@@ -145,8 +145,10 @@ struct Slot {
         complete=c=='\n';
         return true;
     }
-    bool Write(std::string_view bytes,DWORD at) const {
-        if (bytes.empty() || at>Budget || bytes.size()>Budget-at || !Seek(at)) return false;
+    // The private synchronous handle is already at the end of the validated
+    // tail, or at the start of a new/just-truncated slot. Only seek on rollback.
+    bool WriteHere(std::string_view bytes,DWORD at) const {
+        if (bytes.empty() || at>Budget || bytes.size()>Budget-at) return false;
         DWORD written=0;
         if (WriteFile(file.value,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) &&
             written==bytes.size()) return true;
@@ -154,24 +156,39 @@ struct Slot {
         return false;
     }
 };
-inline bool Append(const std::wstring& local,const Report& report,Delivery delivery={}) noexcept try {
-    const auto line=Line(report,delivery);
+inline bool Append(std::wstring_view local,const Report& report,Delivery delivery={},const PayloadRows* index=nullptr) noexcept try {
+    const auto line=Line(report,delivery,index);
     if (line.empty() || line.size()>MaxRecord || local.size()<3 || local[1]!=L':' || local[2]!=L'\\') return false;
-    const auto dir=local+L"\\ChatGPTLauncher.Notice";
-    if (!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
-    automation::Handle folder(CreateFileW(dir.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
-        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    constexpr std::wstring_view directory=L"\\ChatGPTLauncher.Notice";
+    constexpr std::wstring_view first=L"\\failures-0.jsonl", second=L"\\failures-1.jsonl";
+    std::wstring path;
+    path.reserve(local.size()+directory.size()+(std::max)(first.size(),second.size()));
+    path.append(local).append(directory);
+    const auto openFolder=[&] {
+        return CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    };
+    automation::Handle folder(openFolder());
+    if (!folder) {
+        const auto error=GetLastError();
+        if (error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND) return false;
+        if (!CreateDirectoryW(path.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
+        folder.Reset(openFolder());
+    }
     BY_HANDLE_FILE_INFORMATION info{};
     if (!folder || !GetFileInformationByHandle(folder.value,&info) ||
         !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) return false;
     Slot a,b;
-    if (!a.Open(dir+L"\\failures-0.jsonl") || !b.Open(dir+L"\\failures-1.jsonl")) return false;
+    const auto root=path.size();
+    if (!a.Open(path.append(first))) return false;
+    path.resize(root);
+    if (!b.Open(path.append(second))) return false;
     auto& current=a.generation>b.generation ? a : b;
     if (current.size) {
         // Read failure is not evidence of a torn tail. Never rotate on an I/O error.
         bool complete=false;
         if (!current.CheckTail(complete)) return false;
-        if (complete && current.size+line.size()<=Budget) return current.Write(line,current.size);
+        if (complete && current.size+line.size()<=Budget) return current.WriteHere(line,current.size);
     }
     if (current.generation==MAXDWORD) return false;
     auto& other=a.generation>b.generation ? b : a;
@@ -180,20 +197,17 @@ inline bool Append(const std::wstring& local,const Report& report,Delivery deliv
     const DWORD next=current.generation ? current.generation+1 : 1000000000;
     if (sprintf_s(header,"%s%lu}\r\n",Prefix,next)!=static_cast<int>(HeaderSize)) return false;
     if (other.size && (!other.Seek(0) || !SetEndOfFile(other.file.value))) return false;
-    return other.Write(header,0) && other.Write(line,static_cast<DWORD>(HeaderSize));
+    return other.WriteHere(header,0) && other.WriteHere(line,static_cast<DWORD>(HeaderSize));
 } catch (...) { return false; }
 
-// Keep all application writes behind the same preference check. After successful
-// toast delivery only a chain summary still needs its items materialized.
-inline bool Record(const Report& report,Delivery delivery={},std::wstring_view payload={}) noexcept try {
+// All writes remain behind the preference check, including indexed summaries.
+inline bool Record(const Report& report,Delivery delivery={},const PayloadRows* index=nullptr) noexcept try {
     if (!Enabled()) return false;
-    Report full;
-    const bool expand=report.total && report.items.empty();
-    if (expand && !Decode(payload,full)) return false;
+    if (report.total && report.items.empty() && (!index || !index->size())) return false;
     PWSTR raw=nullptr;
     const auto hr=SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&raw);
     native::TaskPtr<wchar_t> local(raw);
-    return SUCCEEDED(hr) && local && Append(local.get(),expand ? full : report,delivery);
+    return SUCCEEDED(hr) && local && Append(local.get(),report,delivery,index);
 } catch (...) { return false; }
 inline void Diagnostic(Event event,DWORD error) noexcept {
     Record(Report{},{event,error});

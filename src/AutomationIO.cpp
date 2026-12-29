@@ -38,43 +38,115 @@ std::wstring Quote(const std::wstring& value) {
 }
 bool SamePath(const std::wstring& a, const std::wstring& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL; }
 std::wstring ParentPath(const std::wstring& path) { const auto n = path.find_last_of(L'\\'); return path.substr(0, n == 2 ? 3 : n); }
-std::wstring FullPath(const std::wstring& input) {
-    if (input.size() < 3 || input.size() >= 32767 || !((input[0] >= L'A' && input[0] <= L'Z') || (input[0] >= L'a' && input[0] <= L'z')) || input[1] != L':' || input[2] != L'\\'
-        || input.find_first_of(L"\"<>|?*\r\n\t/") != input.npos || input.find(L'\0') != input.npos
-        || input.find(L':', 2) != input.npos || std::any_of(input.begin(), input.end(), [](wchar_t c) { return c < 32; })) throw Invalid("invalid-local-path");
-    // Most paths fit on the stack. Allocate a larger buffer only when Windows requests it.
-    wchar_t buffer[MAX_PATH];
-    const DWORD needed = GetFullPathNameW(input.c_str(), _countof(buffer), buffer, nullptr);
-    if (!needed || needed > 32768) throw Invalid("invalid-local-path");
-    std::wstring full;
-    if (needed < _countof(buffer)) full.assign(buffer, needed);
-    else {
-        full.resize(needed);
-        const DWORD written = GetFullPathNameW(input.c_str(), needed, full.data(), nullptr);
-        if (!written || written >= needed) throw Invalid("invalid-local-path");
-        full.resize(written);
-    }
-    while (full.size() > 3 && full.back() == L'\\') full.pop_back();
-    for (size_t start = 3; start < full.size();) {
-        const auto end = full.find(L'\\', start);
-        const auto part = std::wstring_view(full).substr(start, end == full.npos ? end : end - start);
-        auto stem = part.substr(0, part.find(L'.'));
-        wchar_t deviceName[4];
-        if (stem.size() == 3 || stem.size() == 4) {
-            for (size_t i = 0; i < stem.size(); ++i) deviceName[i] = static_cast<wchar_t>(towupper(stem[i]));
-            stem = std::wstring_view(deviceName, stem.size());
-        }
-        if (part.empty() || part.back() == L'.' || part.back() == L' '
-            || stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL"
-            || (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT")
-                && ((stem[3] >= L'1' && stem[3] <= L'9') || stem[3] == L'\u00b9' || stem[3] == L'\u00b2' || stem[3] == L'\u00b3')))
-            throw Invalid("invalid-path-component");
-        if (end == full.npos) break;
-        start = end + 1;
-    }
-    return full;
-}
 namespace {
+// Check every parent on every walk. Cache only the address of the API in
+// kernel32, never a path, a file identity or the result of an earlier check.
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+using StatByName = decltype(&GetFileInformationByName);
+StatByName LookupStatByName() noexcept {
+    const auto kernel = GetModuleHandleW(L"kernel32.dll");
+    const auto address = kernel ? GetProcAddress(kernel, "GetFileInformationByName") : nullptr;
+    StatByName query{};
+    static_assert(sizeof(query) == sizeof(address));
+    std::memcpy(&query, &address, sizeof(query));
+    return query;
+}
+DWORD ParentAttributes(PCWSTR path, StatByName query) noexcept {
+    if (query) {
+        FILE_STAT_BASIC_INFORMATION info{};
+        if (query(path, FileStatBasicByNameInfo, &info, sizeof(info))) {
+            if (info.ReparseTag) return (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) | FILE_ATTRIBUTE_REPARSE_POINT;
+            if (info.FileAttributes && info.FileAttributes != INVALID_FILE_ATTRIBUTES) return info.FileAttributes;
+        } else {
+            const auto error = GetLastError();
+            // A missing parent does not by itself end a walk. Confirm it
+            // through the original API before continuing to the next prefix.
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND &&
+                error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED &&
+                error != ERROR_CALL_NOT_IMPLEMENTED && error != ERROR_INVALID_PARAMETER)
+                return INVALID_FILE_ATTRIBUTES;
+        }
+    }
+    return GetFileAttributesW(path);
+}
+#endif
+DWORD ParentAttributes(PCWSTR path) noexcept {
+#if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
+    static const auto query = LookupStatByName();
+    return ParentAttributes(path, query);
+#else
+    return GetFileAttributesW(path);
+#endif
+}
+// Most callers only inspect a path. Keep the normalized text alive on the
+// same stack frame, including while checking each parent during cleanup.
+class NormalizedPath {
+    wchar_t local[512];
+    std::wstring overflow;
+    size_t length;
+    PWSTR Data() noexcept { return overflow.empty() ? local : overflow.data(); }
+public:
+    explicit NormalizedPath(const std::wstring& input) {
+        if (input.size() < 3 || input.size() >= 32767 || !((input[0] >= L'A' && input[0] <= L'Z') || (input[0] >= L'a' && input[0] <= L'z')) || input[1] != L':' || input[2] != L'\\'
+            || input.find_first_of(L"\"<>|?*\r\n\t/") != input.npos || input.find(L'\0') != input.npos
+            || input.find(L':', 2) != input.npos || std::any_of(input.begin(), input.end(), [](wchar_t c) { return c < 32; })) throw Invalid("invalid-local-path");
+        DWORD written = GetFullPathNameW(input.c_str(), _countof(local), local, nullptr);
+        if (!written || written > 32768) throw Invalid("invalid-local-path");
+        if (written >= _countof(local)) {
+            const DWORD capacity = written;
+            overflow.resize(capacity);
+            written = GetFullPathNameW(input.c_str(), capacity, overflow.data(), nullptr);
+            if (!written || written >= capacity) throw Invalid("invalid-local-path");
+        }
+        auto* path = Data();
+        length = written;
+        while (length > 3 && path[length - 1] == L'\\') --length;
+        path[length] = L'\0';
+        const auto full = View();
+        for (size_t start = 3; start < full.size();) {
+            const auto end = full.find(L'\\', start);
+            const auto part = full.substr(start, end == full.npos ? end : end - start);
+            auto stem = part.substr(0, part.find(L'.'));
+            wchar_t deviceName[4];
+            if (stem.size() == 3 || stem.size() == 4) {
+                for (size_t i = 0; i < stem.size(); ++i) deviceName[i] = static_cast<wchar_t>(towupper(stem[i]));
+                stem = std::wstring_view(deviceName, stem.size());
+            }
+            if (part.empty() || part.back() == L'.' || part.back() == L' '
+                || stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL"
+                || (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT")
+                    && ((stem[3] >= L'1' && stem[3] <= L'9') || stem[3] == L'\u00b9' || stem[3] == L'\u00b2' || stem[3] == L'\u00b3')))
+                throw Invalid("invalid-path-component");
+            if (end == full.npos) break;
+            start = end + 1;
+        }
+    }
+    std::wstring_view View() & noexcept { return {Data(), length}; }
+    std::wstring Take() && {
+        if (overflow.empty()) return std::wstring(local, length);
+        overflow.resize(length);
+        return std::move(overflow);
+    }
+    DWORD Check() {
+        auto* data = Data();
+        const auto full = View();
+        for (size_t p = 3;;) {
+            const auto end = full.find(L'\\', p);
+            // Temporarily terminate each prefix instead of allocating a copy for every ancestor.
+            if (end != full.npos) data[end] = L'\0';
+            // Keep the original leaf query, including missing-file and placeholder semantics.
+            const DWORD a = end == full.npos ? GetFileAttributesW(data) : ParentAttributes(data);
+            const DWORD error = a == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+            if (end != full.npos) data[end] = L'\\';
+            if (a == INVALID_FILE_ATTRIBUTES) {
+                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) throw IoError(error);
+            } else if (a & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
+            if (end == full.npos) return a;
+            if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) throw IoError(ERROR_DIRECTORY);
+            p = end + 1;
+        }
+    }
+};
 Handle OpenDirectory(const std::wstring& path) {
     return Handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -112,50 +184,36 @@ bool SameRootDirectory(const std::wstring& root, const std::wstring& candidate) 
     const auto name = NormalizedHandlePath(first.value);
     return !name.empty() && name == NormalizedHandlePath(second.value);
 }
-DWORD CheckPlainComponents(std::wstring full) {
-    for (size_t p = 3;;) {
-        const auto end = full.find(L'\\', p);
-        // Temporarily terminate each prefix instead of allocating a copy for every ancestor.
-        if (end != full.npos) full[end] = L'\0';
-        const DWORD a = GetFileAttributesW(full.c_str());
-        const DWORD error = GetLastError();
-        if (end != full.npos) full[end] = L'\\';
-        if (a == INVALID_FILE_ATTRIBUTES) {
-            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) throw IoError(error);
-        } else if (a & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
-        if (end == full.npos) return a;
-        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) throw IoError(ERROR_DIRECTORY);
-        p = end + 1;
-    }
 }
-}
-DWORD CheckPlainPath(const std::wstring& path) { return CheckPlainComponents(FullPath(path)); }
+std::wstring FullPath(const std::wstring& input) { return NormalizedPath(input).Take(); }
+DWORD CheckPlainPath(const std::wstring& path) { return NormalizedPath(path).Check(); }
 void CheckEntryPaths(const std::wstring& target, const std::wstring& directory) {
-    auto file = FullPath(target);
-    auto folder = FullPath(directory);
+    NormalizedPath targetPath(target), directoryPath(directory);
+    const auto file = targetPath.View(), folder = directoryPath.View();
     // The file walk also checks each exact ancestor. Never reuse a partial
     // name or a case-insensitive match, or any result from an earlier call.
     const bool ancestor = file.size() > folder.size() && file[folder.size()] == L'\\' &&
         file.compare(0, folder.size(), folder) == 0;
-    const auto attrs = CheckPlainComponents(std::move(file));
+    const auto attrs = targetPath.Check();
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("entry-missing");
-    const auto dir = ancestor ? GetFileAttributesW(folder.c_str()) : CheckPlainComponents(std::move(folder));
+    const auto dir = ancestor ? ParentAttributes(folder.data()) : directoryPath.Check();
     if (dir == INVALID_FILE_ATTRIBUTES || !(dir & FILE_ATTRIBUTE_DIRECTORY)) throw Invalid("working-directory-missing");
     if (dir & FILE_ATTRIBUTE_REPARSE_POINT) throw Invalid("redirected-path");
 }
 DWORD CheckPathUnderRoot(const std::wstring& path, const std::wstring& root) {
-    auto full = FullPath(path);
+    NormalizedPath resolved(path);
+    const auto full = resolved.View();
     if (root.empty()) throw Invalid("outside-test-root");
     const auto separator = root.back() == L'\\' ? root.size() - 1 : root.size();
     if (full.size() <= separator + 1 || full[separator] != L'\\') throw Invalid("outside-test-root");
     if (full.compare(0, root.size(), root) != 0) {
-        const auto candidate = full.substr(0, root.size());
+        const std::wstring candidate(full.substr(0, root.size()));
         if (!SamePath(root, candidate) || !SameRootDirectory(root, candidate)) throw Invalid("outside-test-root");
     }
-    return CheckPlainComponents(std::move(full));
+    return resolved.Check();
 }
 static std::string ReadPlainBytes(const std::wstring& path, Handle& f, size_t maximum, DWORD flags, bool optional = false) {
-    const auto attributes = CheckPlainComponents(FullPath(path));
+    const auto attributes = CheckPlainPath(path);
     if (optional && attributes == INVALID_FILE_ATTRIBUTES) return {};
     f.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | flags, nullptr));

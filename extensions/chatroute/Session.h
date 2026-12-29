@@ -71,6 +71,16 @@ constexpr DWORD HeartbeatRemaining(LONG64 beat,ULONGLONG now) noexcept {
     return age>=lifetime ? 0 : lifetime-static_cast<DWORD>(age);
 }
 inline void Pulse(Session& s) { InterlockedExchange64(&s.heartbeat,ActiveMillis()); }
+inline DWORD HealthWindow(Session& s) {
+    if (Stopped(s) || ReadShared(s.state)!=Online) return 0;
+    const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
+    return HeartbeatRemaining(beat,ActiveMillis());
+}
+// The last heartbeat can outlive a process that exited during a proxy probe.
+// Use the original process handle so a recycled PID cannot confirm readiness.
+inline bool LiveSession(Session& s,HANDLE process) {
+    return HealthWindow(s) && WaitForSingleObject(process,0)==WAIT_TIMEOUT;
+}
 // Local handles only. Keep the shared layout and the stop flag compatible.
 struct Signals {
     automation::Handle ready, stop;

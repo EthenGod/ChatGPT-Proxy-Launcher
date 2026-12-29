@@ -68,6 +68,18 @@ async page => {
     const dismiss = page.locator('.notice-close');
     if (await dismiss.isVisible()) await dismiss.click();
     await settle();
+    // Offscreen motion must pause even when the main window is still active.
+    const viewport = page.locator('.settings-scroll > .scroll-viewport');
+    const heart = page.locator('.project-button');
+    await viewport.evaluate(el => el.scrollTo({top: el.scrollHeight, behavior: 'instant'}));
+    if (await heart.evaluate(el => el.getBoundingClientRect().bottom < 0)) {
+      await page.waitForFunction(() => {
+        const style = getComputedStyle(document.querySelector('.project-button'), '::before');
+        return style.animationName === 'none' || style.animationPlayState === 'paused';
+      }, null, {timeout: 2000});
+    }
+    await viewport.evaluate(el => el.scrollTo({top: 0, behavior: 'instant'}));
+    await page.waitForFunction(() => !document.hasFocus() || !document.querySelector('.project-button').hasAttribute('data-motion-paused'), null, {timeout: 2000});
     const languages = [['简体中文', 'zh-CN'], ['English', 'en-US'], ['日本語', 'ja-JP']];
     const matrix = [];
     for (const scale of [1, 1.5, 2]) {

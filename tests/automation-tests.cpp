@@ -99,14 +99,26 @@ static int ManifestInputs(const std::wstring& root) {
     }
     std::string original;
     auto rows=chain::ReadRegistryForEdit(root,L"org.example.other",original);
-    REQUIRE(original.empty() && rows.size()==1 && rows[0].json.type==Json::Type::Null && matches(rows[0].entry));
+    // Other entries are validated for dependency and path conflicts. Only
+    // dispatch, verification and editing the entry itself need its payload.
+    REQUIRE(original.empty() && rows.size()==1 && rows[0].error.empty() && rows[0].json.type==Json::Type::Null);
+    const auto metadata=[&](const chain::Entry& e) {
+        return e.enabled && e.id==id && e.version==L"1.0.0" && SamePath(e.manifestPath,manifest) &&
+            SamePath(e.target,Join(root,L"Addon.exe")) && e.arguments.empty() && e.config.object.empty();
+    };
+    REQUIRE(metadata(rows[0].entry));
     rows=chain::ReadRegistryForEdit(root,id,original);
     REQUIRE(original==registration && rows.size()==1 && SameJson(rows[0].json,record));
+    REQUIRE(metadata(chain::ReadRegistrationCandidate(id,manifest,rows[0].json.At(L"overrides"))));
+    REQUIRE(matches(chain::ReadRegisteredEntry(id,manifest,rows[0].json.At(L"overrides"))));
+    REQUIRE(SameJson(rows[0].json,record));
     // A malformed default must still fail even if all arguments would be replaced.
     doc[L"entry"][L"arguments"].array.emplace_back(false);
     Write(manifest,WriteJson(doc),true);
     rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);
     REQUIRE(rows.size()==1 && rows[0].error==L"invalid-string");
+    rows=chain::ReadRegistryForEdit(root,L"org.example.other",original);
+    REQUIRE(original.empty() && rows.size()==1 && rows[0].error==L"invalid-string");
     overrides[L"enabled"]=Json(false);
     Write(path,WriteJson(record),true);
     rows=chain::ReadRegistry(root,chain::RegistrationJson::Discard);
@@ -220,12 +232,29 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(result.At(L"data").At(L"state").String() == L"managed");
         const auto discoveryPath = Join(p.defaultDirectory, contract::DiscoveryFile);
         const auto validDiscovery = ReadBytes(discoveryPath);
-        for (unsigned test = 0; test < 4; ++test) {
+        auto limit = ParseJson(validDiscovery);
+        auto& versions = limit[L"chainProtocolVersions"].array;
+        auto& names = limit[L"capabilities"].array;
+        versions.clear(); names.clear();
+        for (unsigned i = 0; i < contract::Capabilities; ++i) {
+            versions.emplace_back(Json::Number(MAXDWORD - i));
+            names.emplace_back(L"fixture-capability-" + std::to_wstring(i));
+        }
+        Write(discoveryPath, WriteJson(limit), true);
+        REQUIRE(ReadDeploymentInfo(p.defaultDirectory, p.settingsLink).At(L"state").String() == L"managed");
+        for (unsigned test = 0; test < 8; ++test) {
             auto bad = ParseJson(validDiscovery);
             if (test == 0) bad[L"capabilities"] = Json(L"not-an-array");
             if (test == 1) bad[L"setupApiVersions"].array.push_back(Json::Number(1));
             if (test == 2) bad[L"launcherVersion"] = Json(L"");
             if (test == 3) bad[L"unexpected"] = Json(true);
+            if (test >= 4) {
+                bad = limit;
+                if (test == 4) bad[L"capabilities"].array.back() = names.front();
+                if (test == 5) bad[L"chainProtocolVersions"].array.back() = versions.front();
+                if (test == 6) bad[L"capabilities"].array.emplace_back(L"one-too-many");
+                if (test == 7) bad[L"chainProtocolVersions"].array.emplace_back(Json::Number(1));
+            }
             Write(discoveryPath, WriteJson(bad), true);
             const auto queried = RunAutomation(Command(L"info", Json::Object()), p, payload, Disable, true);
             REQUIRE(queried.At(L"data").At(L"state").String() == L"invalid");

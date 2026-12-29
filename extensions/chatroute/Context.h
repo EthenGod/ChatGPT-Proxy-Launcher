@@ -9,7 +9,7 @@ using automation::Json;
 using automation::Handle;
 using automation::Invalid;
 constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
-constexpr wchar_t Version[] = L"0.5.1";
+constexpr wchar_t Version[] = L"0.5.2";
 
 inline std::wstring Env(PCWSTR key) {
     DWORD n = GetEnvironmentVariableW(key, nullptr, 0);
@@ -126,9 +126,11 @@ struct Context {
         automation::CheckPlainPath(tmp);
         Handle file(CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file) return false;
-        automation::WriteBytes(file.value, bytes);
+        // The launcher consumes this one-attempt reply immediately. Publish
+        // only a complete, closed file. Never replace another writer's reply.
+        automation::WriteTemporaryBytes(file.value, bytes);
         file.Reset();
-        return GetTickCount64() < deadline && MoveFileExW(tmp.c_str(), reply.c_str(), MOVEFILE_WRITE_THROUGH);
+        return GetTickCount64() < deadline && MoveFileExW(tmp.c_str(), reply.c_str(), 0);
     }
     int Fail(PCWSTR code) { Send(L"failed", code); return 1; }
 };

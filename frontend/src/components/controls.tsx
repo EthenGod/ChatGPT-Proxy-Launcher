@@ -1,18 +1,45 @@
 import { observeTextReflow, observeWrappedRow } from './textReflow'
-import { Children, useEffect, useId, useRef, type ComponentProps, type ReactElement, type ReactNode, type InputHTMLAttributes, type RefObject } from 'react'
+import { Children, useEffect, useId, useRef, type ComponentProps, type CSSProperties, type ReactElement, type ReactNode, type InputHTMLAttributes, type RefObject } from 'react'
 import { Button as BaseButton } from '@base-ui/react/button'
 import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
-import { Check, ChevronDown } from 'lucide-react'
+import { Collapsible } from '@base-ui/react/collapsible'
+import { Radio } from '@base-ui/react/radio'
+import { RadioGroup } from '@base-ui/react/radio-group'
+import { Check, CheckCircle2, ChevronDown } from 'lucide-react'
 import { ScrollBox } from './ScrollBox'
 
-export function Button({ children, ...props }: ComponentProps<typeof BaseButton>) {
-  return <BaseButton {...props}>{typeof children === 'function' ? children : Children.map(children, child =>
+export function Button({ children, keepFocus, ...props }: ComponentProps<'button'> & { keepFocus?: boolean }) {
+  return <BaseButton {...props} focusableWhenDisabled={keepFocus}>{Children.map(children, child =>
     typeof child === 'string' || typeof child === 'number' ? <span data-motion-text>{child}</span> : child)}</BaseButton>
 }
 
-export function HintPopup({ children }: { children: ReactNode }) {
+// A repeating accent has no work to do behind another window or outside
+// the scrollport. Keep the animation on its current frame when it pauses.
+export function observeAccentMotion(button: HTMLButtonElement | null) {
+  if (!button) return
+  let visible = true
+  const refresh = () => button.toggleAttribute('data-motion-paused', !visible || document.hidden || !document.hasFocus())
+  const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+    visible = entries[entries.length - 1]?.isIntersecting ?? false
+    refresh()
+  })
+  observer?.observe(button)
+  window.addEventListener('focus', refresh)
+  window.addEventListener('blur', refresh)
+  document.addEventListener('visibilitychange', refresh)
+  refresh()
+  return () => {
+    observer?.disconnect()
+    window.removeEventListener('focus', refresh)
+    window.removeEventListener('blur', refresh)
+    document.removeEventListener('visibilitychange', refresh)
+    button.removeAttribute('data-motion-paused')
+  }
+}
+
+function HintPopup({ children }: { children: ReactNode }) {
   return <Tooltip.Portal><Tooltip.Positioner sideOffset={8} className="tooltip-positioner">
     <Tooltip.Popup className="tooltip-popup">{children}</Tooltip.Popup>
   </Tooltip.Positioner></Tooltip.Portal>
@@ -23,6 +50,52 @@ export function Hint({ label, children }: { label: string; children: ReactElemen
     <Tooltip.Trigger render={children} delay={500} />
     <HintPopup>{label}</HintPopup>
   </Tooltip.Root>
+}
+
+// Local control contracts keep widget-specific props and state in this module.
+export function Disclosure({ open, onChange, children, className }: {
+  open: boolean; onChange?: (open: boolean) => void; children: ReactNode; className?: string
+}) {
+  return <Collapsible.Root className={className} open={open} onOpenChange={onChange}>{children}</Collapsible.Root>
+}
+
+export function DisclosureButton({ children, className, disabled }: {
+  children: ReactNode; className: string; disabled?: boolean
+}) {
+  return <Collapsible.Trigger className={className} disabled={disabled}>{children}</Collapsible.Trigger>
+}
+
+export function DisclosurePanel({ children, id, className }: { children: ReactNode; id?: string; className?: string }) {
+  return <Collapsible.Panel id={id} className={className ? `disclosure-panel ${className}` : 'disclosure-panel'}>{children}</Collapsible.Panel>
+}
+
+type Choice = { value: string; label: string }
+export function SingleChoice({ items, value, onChange, disabled, label, labelledBy, segmented }: {
+  value: string; items: readonly Choice[]; onChange: (value: string) => void; disabled?: boolean
+  label?: string; labelledBy?: string; segmented?: boolean
+}) {
+  const position = segmented ? {
+    '--segment-index': Math.max(0, items.findIndex(item => item.value === value)),
+    '--segment-count': Math.max(1, items.length),
+  } as CSSProperties : undefined
+  return <RadioGroup className={segmented ? 'segmented' : 'picker-list'} style={position}
+    aria-label={label} aria-labelledby={labelledBy} value={value} disabled={disabled} onValueChange={next => onChange(String(next))}>
+    {items.map(item => <Radio.Root className={segmented ? 'segment' : 'picker-item'} key={item.value} value={item.value}>
+      {segmented ? item.label : <><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.label}</span></>}
+    </Radio.Root>)}
+  </RadioGroup>
+}
+
+// One popup per list. Format the hovered row only, even for large program lists.
+export function SharedHint<T>({ children, content }: { children: ReactNode; content: (value: T) => ReactNode }) {
+  return <Tooltip.Root<T>>{({ payload }) => <>
+    {children}
+    <HintPopup>{payload != null && content(payload)}</HintPopup>
+  </>}</Tooltip.Root>
+}
+
+export function HintTarget<T>({ value, children }: { value: T; children: ReactElement }) {
+  return <Tooltip.Trigger payload={value} delay={500} render={children} />
 }
 
 export function SwitchControl({ id, label, labelledBy, describedBy, controls, checked, disabled, onChange }: {

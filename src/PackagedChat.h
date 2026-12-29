@@ -8,7 +8,9 @@
 #include <winioctl.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <memory>
 #include <string_view>
+#include <utility>
 
 namespace packaged {
 inline constexpr wchar_t Family[] = L"OpenAI.Codex_2p2nqsd0c76g0";
@@ -16,18 +18,23 @@ inline constexpr wchar_t MainApp[] = L"OpenAI.Codex_2p2nqsd0c76g0!App";
 
 // Only interpret the known v3 desktop AppExecLink layout. A different layout
 // must go through Windows activation instead of being treated as a verified EXE.
-struct AliasData {
+template<size_t Capacity>
+struct AliasBlock {
     DWORD tag;
     WORD length, reserved;
     DWORD version;
-    wchar_t fields[(MAXIMUM_REPARSE_DATA_BUFFER_SIZE - 12) / sizeof(wchar_t)];
+    wchar_t fields[(Capacity - 12) / sizeof(wchar_t)];
 };
+using AliasData = AliasBlock<MAXIMUM_REPARSE_DATA_BUFFER_SIZE>;
+using SmallAlias = AliasBlock<1024>;
 static_assert(sizeof(AliasData) == MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+static_assert(sizeof(SmallAlias) == 1024);
 
-inline bool MatchesAlias(const AliasData& data, DWORD bytes, PCWSTR executable) noexcept {
-    constexpr size_t header = offsetof(AliasData, fields);
+template<size_t Capacity>
+inline bool MatchesAlias(const AliasBlock<Capacity>& data, DWORD bytes, PCWSTR executable) noexcept {
+    constexpr size_t header = offsetof(AliasBlock<Capacity>, fields);
     if (bytes < header || bytes > sizeof(data) || data.tag != IO_REPARSE_TAG_APPEXECLINK || data.version != 3 ||
-        data.length != bytes - offsetof(AliasData, version) || (bytes - header) % sizeof(wchar_t)) return false;
+        data.length != bytes - offsetof(AliasBlock<Capacity>, version) || (bytes - header) % sizeof(wchar_t)) return false;
     std::wstring_view fields(data.fields, (bytes - header) / sizeof(wchar_t));
     for (PCWSTR expected : {Family, MainApp, executable, L"0"}) { // 0 = desktop application
         const auto end = fields.find(L'\0');
@@ -38,8 +45,18 @@ inline bool MatchesAlias(const AliasData& data, DWORD bytes, PCWSTR executable) 
     return true;
 }
 
+// Own the selected path until CreateProcessW returns. A normal WindowsApps
+// path needs no C++ heap allocation, including the second (unscoped) probe.
+struct AliasPath {
+    wchar_t local[MAX_PATH]{};
+    std::unique_ptr<wchar_t[]> extended;
+    PCWSTR c_str() const noexcept { return extended ? extended.get() : local; }
+    bool empty() const noexcept { return !*c_str(); }
+};
+
 // Keep the checked file open without write/delete sharing until CreateProcessW returns.
-inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
+inline AliasPath OpenAlias(PCWSTR executable, automation::Handle& file) {
+    file.Reset();
     PWSTR raw = nullptr;
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, nullptr, &raw);
     native::TaskPtr<wchar_t> folder(raw);
@@ -47,24 +64,47 @@ inline std::wstring OpenAlias(PCWSTR executable, automation::Handle& file) {
     constexpr wchar_t directory[] = L"\\Microsoft\\WindowsApps\\";
     constexpr wchar_t alias[] = L"chatgpt-desktop.exe";
     const size_t local = wcslen(raw);
-    std::wstring path;
-    path.reserve(local + _countof(directory) - 1 + _countof(Family) + _countof(alias) - 1);
-    path.append(raw, local).append(directory);
-    const size_t root = path.size();
-    // DeviceIoControl supplies the bytes. MatchesAlias only reads the
-    // returned range, even when the second probe reuses the first buffer.
-    const std::unique_ptr<AliasData> data(new AliasData);
+    // The family terminator is replaced by a slash in the longer form.
+    const size_t root = local + _countof(directory) - 1;
+    const size_t units = root + _countof(Family) + _countof(alias);
+    AliasPath path;
+    if (units > _countof(path.local)) path.extended.reset(new wchar_t[units]);
+    auto* text = path.extended ? path.extended.get() : path.local;
+    CopyMemory(text, raw, local * sizeof(wchar_t));
+    CopyMemory(text + local, directory, sizeof(directory));
+    // The four normal fields fit in 1 KiB. Never parse a partial driver
+    // response. Retry larger data on the same locked handle.
+    SmallAlias localData;
+    std::unique_ptr<AliasData> large;
     for (const bool scoped : {true, false}) {
-        path.resize(root);
-        if (scoped) path.append(Family).push_back(L'\\');
-        path.append(alias);
-        file.Reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        auto* leaf = text + root;
+        if (scoped) {
+            CopyMemory(leaf, Family, sizeof(Family));
+            leaf[_countof(Family) - 1] = L'\\';
+            leaf += _countof(Family);
+        }
+        CopyMemory(leaf, alias, sizeof(alias));
+        automation::Handle probe(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        if (!file) continue;
-        DWORD bytes = 0;
-        if (DeviceIoControl(file.value, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.get(),
-            static_cast<DWORD>(sizeof(AliasData)), &bytes, nullptr) && MatchesAlias(*data, bytes, executable)) return path;
-        file.Reset();
+        if (!probe) continue;
+        const auto read = [&](auto& data) -> DWORD {
+            DWORD bytes = 0;
+            if (!DeviceIoControl(probe.value, FSCTL_GET_REPARSE_POINT, nullptr, 0, &data,
+                static_cast<DWORD>(sizeof(data)), &bytes, nullptr)) {
+                const auto error = GetLastError();
+                return error ? error : ERROR_INVALID_REPARSE_DATA;
+            }
+            return MatchesAlias(data, bytes, executable) ? ERROR_SUCCESS : ERROR_INVALID_REPARSE_DATA;
+        };
+        DWORD status = large ? read(*large) : read(localData);
+        if (!large && (status == ERROR_MORE_DATA || status == ERROR_INSUFFICIENT_BUFFER)) {
+            large.reset(new AliasData);
+            status = read(*large);
+        }
+        if (status == ERROR_SUCCESS) {
+            file.Reset(std::exchange(probe.value, INVALID_HANDLE_VALUE));
+            return path;
+        }
     }
     return {};
 }

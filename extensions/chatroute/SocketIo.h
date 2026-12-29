@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <utility>
 
 namespace route {
 namespace relay {
@@ -17,6 +18,15 @@ struct Net {
     }
     operator SOCKET() const {return s;}
 };
+
+// Only the last two events carry data. Rotate the winner behind its peer
+// so a busy direction cannot starve it. Stop and control keep priority.
+template<size_t N> HANDLE dataWake(HANDLE (&events)[N],DWORD wake) noexcept {
+    static_assert(N>=2);
+    if(wake==WAIT_OBJECT_0+N-2)std::swap(events[N-2],events[N-1]);
+    else if(wake!=WAIT_OBJECT_0+N-1)return nullptr;
+    return events[N-1];
+}
 }
 
 // One owner per socket. Detach the event before closing or reusing the socket.

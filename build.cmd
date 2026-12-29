@@ -1,6 +1,7 @@
 @echo off
 rem SPDX-License-Identifier: GPL-3.0-only
 setlocal
+set "ERRORLEVEL="
 rem Windows PowerShell must not inherit PowerShell 7-only module paths.
 set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 cd /d "%~dp0"

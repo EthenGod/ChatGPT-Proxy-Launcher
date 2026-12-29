@@ -26,6 +26,7 @@ v1.5.0 的自动检查依赖旧清单。错过 v1.5.1 的用户可从 GitHub 下
 - “立即更新”按初次读取或保存成功后重新读取的安装位置、版本和内嵌文件执行。不能用表单里的临时目录。配置器版本较低时仍须单独确认回退。
 - 配置器显示窗口后异步检查。按版本、通道和分支缓存 10 分钟。手动检查会重新核对仓库、发布和标签引用，仍受限流约束。标签名、对象类型和对象摘要都相同时，可在本次进程内复用已核对的提交和更新等级文件。正式版和测试版各保留一份，最多 10 分钟。命中不续期。通过下载脚本打开时使用本次进程的来源标记。直接运行时也检查父进程。来源只改变提示方式。指令用已校验的标签和分支在本地拼接。
 - [更新检查程序](../src/LauncherUpdate.cpp) 在配置器资源 113。清单与展示文件使用 114、115。启动器资源 105 保存本次构建的程序摘要。安装状态与受管文件摘要在部署根目录的 `update-install.json`。该记录只用于补装和防止覆盖，不能授予验证标记。普通更新由 Windows 接受通知后按标签去重。重要更新每次到期确认后都提醒。三种提醒范围分别记录上次成功检查的时间。断网或限流时共用重试间隔。
+- 未到期时，链式调度直接跳过检查。到期后，检查程序取得实例锁，按 5 秒总预算设置计时器，再读取本次启动上下文。只有核对成功的检查才会推进成功时间。上下文校验前超时会直接退出。重试和锁的顺序见[复查启动和退出](memory-thread-review.md#复查启动和退出)。
 - 启动前先比较桌面程序的最后写入时间。首次部署后或时间变化时，检查同目录管理的辅助程序，离线运行 `--repair`。启动器同时检查任务栏快捷方式。快捷方式检查结束后，只等待 1.5 秒预算中剩余的时间。时间戳未变时不解析用户配置。修复进程记录失败后，5 分钟内不重复处理。创建进程失败、路径不可用或未取得设置锁时，不写入重试时间。独立检查、查询和预检不触发修复。
 - `.env` 只按用户明确保存的选项修复。代理地址取自摘要匹配的管理快捷方式，不读取登录自启参数。只补缺少或清空的代理变量。遇到其他代理地址或文件缺失时保留现状。MCP 根据 `config.toml.launcher-owner`、原备份和保存时的摘要重建原授权。保留新服务和桌面端的新路径。命令、参数或插件来源无法确认时跳过。关闭选项、移除服务或没有授权记录时不自动开启。
 - [修复库](../frontend/repair/repair.rs) 与配置器共用 TOML 处理代码。只有需要写回时，修复库才通过 [C++ 接口](../src/UpdateRepair.h)交回配置内容。完整构建支持两类修复。仅使用 MSVC 的开发构建只含 `.env` 修复。测试使用隔离目录和替身，不关闭 ChatGPT，不触发真实通知。
@@ -165,6 +166,8 @@ Send-CglReply -Context $context -Status ready
 | [frontend/](../frontend/) | 配置器工程和桌面构建入口 |
 | [frontend/.cargo/](../frontend/.cargo/) | Windows x64 的 Rust 编译选项 |
 | [frontend/repair/](../frontend/repair/) | 离线修复库，与配置器共用 TOML 处理逻辑 |
+| [frontend/setup-core/](../frontend/setup-core/) | 配置器公共 Rust 包，编译同一份 C++ 部署核心 |
+| [frontend/setup-core/src/](../frontend/setup-core/src/) | 命令分流、任务队列、MCP 管理和原生调用 |
 | [frontend/src/](../frontend/src/) | 正式页面和模拟页面的入口 |
 | [frontend/src/assets/](../frontend/src/assets/) | 附加程序示例图标 |
 | [frontend/src/components/](../frontend/src/components/) | 共用控件、滚动和外观过渡 |
@@ -175,7 +178,7 @@ Send-CglReply -Context $context -Status ready
 | [frontend/src/styles/](../frontend/src/styles/) | 页面布局和主题样式 |
 | [frontend/src-tauri/](../frontend/src-tauri/) | Rust 桌面外壳、Tauri 配置和构建脚本 |
 | [frontend/src-tauri/capabilities/](../frontend/src-tauri/capabilities/) | 主窗口权限 |
-| [frontend/src-tauri/src/](../frontend/src-tauri/src/) | 配置器入口、任务队列和原生调用 |
+| [frontend/src-tauri/src/](../frontend/src-tauri/src/) | Tauri 主窗口、权限检查和事件转接 |
 | [assets/](../assets/) | Windows 图标及来源说明 |
 | [locales/](../locales/) | 语言登记表、翻译文本和校验规则 |
 | [docs/](../docs/) | 接入指南、设计与维护记录 |
@@ -194,7 +197,7 @@ Send-CglReply -Context $context -Status ready
 
 | 要改的部分 | 从哪里读起 |
 | --- | --- |
-| 性能与内存 | [性能复测](performance-review.md#复测入口)按模块列出命令和样本。[资源释放和线程安全](memory-thread-review.md)说明内存、句柄和异步操作的边界。 |
+| 性能与内存 | [性能复测](performance-review.md#复测入口)按模块列出命令和样本。[启动和后台开销](performance-startup.md)分段记录实测和代价。[资源释放和线程安全](memory-thread-review.md)说明内存、句柄和异步操作的边界。 |
 | 链式程序清单 | [CompanionManifest.cpp](../src/CompanionManifest.cpp) 解析并排序。[CompanionRegistry.cpp](../src/CompanionRegistry.cpp) 检查所有权和更新冲突。[设置规范](companion-protocol-v1.md)说明可编辑字段。 |
 | 附加程序核验 | [适配等级](companion-adaptation.md)区分构建、来源和项目。[验证服务器](verification-servers.md)说明签名索引、镜像及撤销。 |
 | 发布和更新 | [发布级别](#发布版本与提醒)决定提醒范围。[启动检查与修复](#启动检查与修复)说明本地更新和离线修复的边界。 |
@@ -208,7 +211,8 @@ Send-CglReply -Context $context -Status ready
 | 多语言 | [翻译指南](translating.md)说明如何添加语言。[多语言设计](localization-design.md)说明哪些文本由前端、原生程序和下载脚本共用。 |
 | 排查旧版本 | [原生配置器设计](setup-design.md)、[后台接口早期实现](automation-review.md)和[历次维护审查](maintainability-review.md)保留当时的选择。先核对文档所用的版本。 |
 | 修改设置页 | [main.tsx](../frontend/src/main.tsx) 接入原生服务，[prototype.tsx](../frontend/src/prototype.tsx) 接入内存模拟服务。两者渲染同一个 [SetupPage.tsx](../frontend/src/features/setup/SetupPage.tsx)。 |
-| 修改配置器的原生行为 | [main.rs](../frontend/src-tauri/src/main.rs) 分流后台命令、兼容界面和默认窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/src-tauri/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
+| 迁移配置器界面 | [迁移边界与验收](ui-refactor.md#更换配置器外壳与控件)。用 `frontend/desktop.ps1 -Command core` 单测不依赖界面的 [Rust 服务](../frontend/setup-core/src/service.rs)。用 `-Command host-contract` 跑[独立宿主测试](../tests/rust/setup_host_contract.rs)。 |
+| 修改配置器的原生行为 | [entry.rs](../frontend/setup-core/src/entry.rs) 分流后台命令、兼容界面和默认窗口。[main.rs](../frontend/src-tauri/src/main.rs) 负责 Tauri 窗口。[ChatGPTLauncherSetup.cpp](../src/ChatGPTLauncherSetup.cpp) 实现兼容界面。默认窗口通过 [Rust 桥接层](../frontend/setup-core/src/bridge.rs) 调用 [C ABI](../src/SetupBridge.h)。 |
 | 修改部署和保存 | [SetupCommandLine.cpp](../src/SetupCommandLine.cpp) 解析后台请求。后台和图形界面共用 [SetupCore.cpp](../src/SetupCore.cpp) 的预检、写入和回滚逻辑。 |
 | 修改下载、构建或打包流程 | [setup.ps1](../setup.ps1) 下载并调用配置器。[build.cmd](../build.cmd) 调用 [desktop.ps1](../frontend/desktop.ps1) 构建程序。[release.cmd](../release.cmd) 是生成本地发布附件的入口。 |
 | 运行检查 | [test-build.cmd](../tests/test-build.cmd) 运行隔离回归，[analyze.cmd](../tests/analyze.cmd) 运行静态分析。单独核对文档链接和示例用 [documentation-tests.ps1](../tests/documentation-tests.ps1)。 |

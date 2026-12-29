@@ -2,6 +2,30 @@
 
 默认配置器使用 React、TypeScript 和 Tauri 2。Rust 通过 C ABI 调用原有 C++ 部署核心。单个 EXE 包含正式界面、原生兼容界面和同次构建的启动器与通知程序。后台命令在创建窗口前分流。
 
+## 更换配置器外壳与控件
+
+目标是让外壳可以替换。部署、代理、链式启动、核验和更新各维护一份实现。当前交付仍用 Tauri。未引入 NSH 或 Ethen-UI 依赖。
+
+### 优先验证 NSH 原生外壳
+
+[NSH 的 Windows 后端](https://nsh.dev/zh-CN/docs/windows/)直接绘制原生窗口。建议先用 [Rust](https://nsh.dev/zh-CN/docs/rust/) 写一个隔离的只读窗口。无需先改 React 控件。页面需重做，原有 DOM、CSS 和 WebView 权限不随 Rust 核心迁移。
+
+1. 将候选外壳作为 `frontend/Cargo.toml` 的新成员。依赖 [launcher-setup-core](../frontend/setup-core/)，不依赖 Tauri。先运行 `frontend/desktop.ps1 -Command core`，无需启动前端或装网页依赖。独立修复库 `repair` 仍用自己的锁文件。
+2. 在创建窗口或运行时前调用 [entry::start](../frontend/setup-core/src/entry.rs)。后台命令、原生兼容入口和单实例检查均由它处理。返回空值时退出。保留原始 UTF-16 命令行。
+3. 宿主创建并持有 Tokio 运行时，调用 `instance.bind(runtime.handle())`。保持会话和互斥句柄到窗口循环结束。把 `session.state` 交给 [service](../frontend/setup-core/src/service.rs) 的具名操作。异步等待结果，回到界面线程再更新视图。窗口线程不等磁盘和网络。只允许宿主提供当前主窗口句柄，禁止页面传操作编号、句柄或测试路径。
+4. 先接入读取与参数校验，按请求顺序丢弃过时结果。再接入保存和关闭。关闭时先处理未保存的编辑，再检查 `try_close`。销毁失败要 `reopen`。保留已提交但结果传输失败的状态。网页外壳通过 `native_close` 区分正常关闭、询问页面和等待正在进行的写入。渲染进程丢失时，等写入结束后重新申请关闭。新页面会取消未发出的重试。核验和更新不能占用保存队列。
+5. 共用 [资源校验](../frontend/setup-resources.rs)。正式构建与隔离构建的 feature 必须一致。资源 102 描述当前 Tauri 对 WebView2 的要求。新外壳要提供自己的能力信息，同步验证 PowerShell 下载入口、旧版回退、语言、图标和内嵌程序配对。不得沿用错误的运行库提示。
+
+先运行 `frontend/desktop.ps1 -Command host-contract`。[独立宿主示例](../tests/rust/setup_host_contract.rs)只调用公开接口。它不加载网页，检查启动器、通知、更新资源和界面能力，再测试单实例、读取、校验和关闭。测试目录必须是全新的。`host-contract` 只在该示例启用，正式外壳在编译时拒绝混用。
+
+切换前用同一组隔离样本对比后台退出码、快照、错误码、回滚、并发关闭、链式设置与反馈脱敏。测量首次可操作时间、保存延迟、空闲 CPU、进程树私有内存和关闭后的残留。新外壳通过这些检查后再决定是否替换默认入口。
+
+### 保留网页界面时更换控件
+
+业务页只调用 [共用控件](../frontend/src/components/controls.tsx)。若采用 Ethen-UI，先在此处替换一个单选菜单。由入口统一提供主题和一次样式导入，保持值类型、焦点返回、弹层位置与键盘行为。逐项检查三语、短窗口、深浅色、高对比度和减少动画。不要把 Web 组件库加入原生外壳的依赖。
+
+[边界测试](../tests/frontend/host-boundaries.test.ts) 对照页面服务、Rust 公开方法、Tauri 命令、注册表和主窗口权限。新操作必须同时补齐接口与测试。换用其他宿主时也只开放已审查的操作。
+
 ## 当前验收状态
 
 本轮复核覆盖并发构建、偏好写入失败、页面重载、附加程序回退和下载清理。测试记录通过替换文件发布，WebView2 使用本次新建的目录。生命周期检查用 Windows Job 统计窗口及其后代。相关检查均使用隔离路径。
@@ -62,7 +86,7 @@
 - `frontend/src/features/setup/` 包含设置页、服务接口和参数校验状态。`components/` 提供 Base UI 控件，`styles/setup.css` 提供设置页样式，`i18n/` 读取根目录三语词条。模拟参数只由 `platform/mock.ts` 生成。
 - `frontend/src/platform/setup-service.ts` 调用串行原生命令。`platform/mock.ts` 提供示例数据和内存选择器。正式页 `main.tsx` 和原型 `prototype.tsx` 共用 `platform/desktop.ts` 处理窗口就绪、主题和关闭事件。正式页添加程序时，由原生选择器取得文件路径。
 - `features/setup/useSetupValidation.ts` 在输入停止后校验参数。成功结果可跨语言复用，错误结果按当前语言重取。只有当前输入通过校验才能保存。保存、目录选择、添加程序和关闭共用一处操作状态。关闭失败后恢复编辑。对应回归在 `tests/frontend/interaction.test.tsx` 和 `tests/frontend/desktop-service.test.ts`。
-- `frontend/src-tauri/` 包含窗口、原生命令、Rust 数据类型和 C ABI 包装。主窗口可加载、校验、检测、保存、选择目录、列出和添加附加程序、打开指定位置及更改偏好。窗口权限限于显示、关闭、必要事件，以及设置自身主题和窗口、WebView 底色。
+- `frontend/src-tauri/` 管理窗口、权限和命令转发。`frontend/setup-core/` 管理业务操作、任务、Rust 类型和 C ABI 包装。只给主窗口所需权限。
 - `src/SetupBridge.*` 把现有核心接入有界 UTF-8 JSON。C++ 分配结果，Rust 作用域对象调用 C++ 释放。异常不跨越 ABI。保存另传独立提交状态，响应构造失败仍保留已提交结果。`src/SetupUiServices.*` 共用原生偏好、选择器和保存后处理。
 - 现有部署核心与启动器不迁移。后台命令在 WebView2 检查和 Tauri 初始化之前分流。原始 UTF-16 参数不重新编码或拼接。
 - 新 EXE 静态链接 C++ 核心、原生兼容界面和 Visual C++ 运行库。Tauri 生成图标和版本资源。资源 101、102、103 分别保存启动器、界面能力信息和通知程序。

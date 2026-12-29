@@ -64,6 +64,12 @@ inline size_t Json::Members::size() const noexcept { return entries ? entries->s
 std::wstring FromUtf8(std::string_view text);
 std::string Utf8(const std::wstring& text);
 Json ParseJson(std::string_view bytes, size_t maximum = contract::JsonBytes);
+// For large public API replies only. Apply the same field list to every
+// object. Omitted values still undergo UTF-8, syntax, depth and duplicate
+// checks. maxValues separately bounds retained nodes and live omitted keys.
+// Never use with signed documents or a schema rejecting unknown keys.
+Json ParseSelectedJson(std::string_view bytes, size_t maximum,
+    std::initializer_list<std::wstring_view> fields, size_t maxValues);
 // For validated JSON values only. Does not normalize numeric spellings.
 bool SameJson(const Json& a, const Json& b);
 // Encoded byte counts include the final newline, without a NUL terminator.

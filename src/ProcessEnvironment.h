@@ -48,7 +48,7 @@ inline int EnvironmentKeyOrder(std::wstring_view a, std::wstring_view b) noexcep
 }
 
 inline std::vector<wchar_t> Environment(std::initializer_list<EnvironmentChange> values,
-                                        EnvironmentName normalizeName = nullptr) {
+                                        EnvironmentName normalizeName = nullptr, size_t spareChars = 0) {
     struct Item { std::wstring_view key, value; };
     auto less = [](const Item& a, const Item& b) { return EnvironmentKeyOrder(a.key, b.key) == CSTR_LESS_THAN; };
     LPWCH raw = GetEnvironmentStringsW();
@@ -179,7 +179,10 @@ inline std::vector<wchar_t> Environment(std::initializer_list<EnvironmentChange>
     size_t size = 1;
     for (auto it = first; it != last; ++it) size += it->key.size() + it->value.size() + 2;
     // The zero-filled terminator also covers an empty environment.
-    std::vector<wchar_t> out(std::max(size, size_t{2}));
+    const size_t length = std::max(size, size_t{2});
+    if (spareChars > SIZE_MAX - length) throw std::bad_alloc();
+    std::vector<wchar_t> out(length + spareChars);
+    if (spareChars) out.resize(length); // Spare capacity is never part of the child block.
     auto dest = out.begin();
     for (auto it = first; it != last; ++it) {
         dest = std::copy(it->key.begin(), it->key.end(), dest);

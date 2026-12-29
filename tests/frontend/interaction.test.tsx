@@ -29,6 +29,40 @@ function mount(service = new MockSetupService('normal', 0), showPrograms = false
 async function loaded() { await screen.findByRole('textbox', { name: '端口' }) }
 
 describe('settings prototype behavior', () => {
+  it('pauses the project accent offscreen and while unfocused, then detaches its observers', async () => {
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    const watchers = new Map<Element, (visible: boolean) => void>()
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      targets: Element[] = []
+      observe(element: Element) {
+        this.targets.push(element)
+        watchers.set(element, visible => this.callback([{ isIntersecting: visible, target: element } as IntersectionObserverEntry], this as unknown as IntersectionObserver))
+      }
+      unobserve(element: Element) { watchers.delete(element) }
+      disconnect() { this.targets.forEach(element => watchers.delete(element)) }
+    })
+    mount()
+    await loaded()
+    const heart = document.querySelector('.project-button')!
+    const paused = 'data-motion-paused'
+    expect(heart).not.toHaveAttribute(paused)
+    watchers.get(heart)!(false)
+    expect(heart).toHaveAttribute(paused)
+    focused = false
+    window.dispatchEvent(new Event('blur'))
+    watchers.get(heart)!(true)
+    expect(heart).toHaveAttribute(paused)
+    focused = true
+    window.dispatchEvent(new Event('focus'))
+    expect(heart).not.toHaveAttribute(paused)
+    cleanup()
+    expect(watchers.has(heart)).toBe(false)
+    focused = false
+    window.dispatchEvent(new Event('blur'))
+    expect(heart).not.toHaveAttribute(paused)
+  })
   it.each(['zh-CN', 'en-US', 'ja-JP'])('opens the fixed project destination only on request and keeps the Star reminder local (%s)', async language => {
     Object.defineProperty(navigator, 'language', { configurable: true, value: language })
     const t = translator(language)

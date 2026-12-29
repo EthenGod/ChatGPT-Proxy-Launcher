@@ -4,10 +4,11 @@
 #include "UpdateRuntime.h"
 #include "DeploymentDiscovery.h"
 #include "Localization.h"
+#include <atomic>
+#include <optional>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Notifications.h>
-#include <thread>
 
 #ifdef LAUNCHER_TOML_REPAIR
 #include "UpdateRepair.h"
@@ -55,19 +56,21 @@ int Repair(ULONGLONG stamp) {
     setup::Paths paths;
     automation::UserLock lock;
     if (!setup::GetRepairPaths(paths) || lock.Acquire(paths.settingsLink,50)) return 1;
-    const auto previous=ReadTime(L"Desktop");
-    if (!previous || previous==stamp) return 0;
+    // A second launcher can have dispatched us before the first repair
+    // recorded success or a retry delay. Recheck both while holding the lock.
+    if (!RepairDue(stamp, ReadTime)) return 0;
     bool ok=true;
     try {
         if (ReadTime(L"Environment")) {
             const auto env=Read(L"Managed");
-            const auto link=automation::ReadBytes(paths.settingsLink);
             const auto& digest=env.At(L"hash").String(64);
-            ok=digest.size()==64 && digest==setup::programs::Sha256(link) && setup::RestoreSavedEnv(paths,link);
+            Require(digest.size()==64);
+            const auto link=automation::ReadBytes(paths.settingsLink);
+            ok=digest==setup::programs::Sha256(link) && setup::RestoreSavedEnv(paths,link);
         }
     } catch (...) {ok=false;}
     try {ok=GetTickCount64()-start<1100 && RepairTools(paths) && ok;} catch (...) {ok=false;}
-    if (ok) SetTime(L"Desktop",stamp);
+    if (ok) ok=SetTime(L"Desktop",stamp);
     SetTime(L"RepairRetry",ok?0:Now()+300);
     SetTime(L"RepairFailed",ok?0:1);
     return ok?0:1;
@@ -92,49 +95,79 @@ bool Toast(const Recommendation& choice) {
     notifier.Show(toast);
     return true;
 }
+void NotifyAvailable(const Recommendation& choice,ULONGLONG now) {
+    if (choice.tag.empty()) return;
+    const auto delivered=L"Delivered."+choice.tag;
+    const bool deliveredBefore=!choice.important && ReadTime(delivered.c_str())!=0;
+    if (!Notify(choice.important,choice.tag,deliveredBefore?choice.tag:L"")) return;
+    try {
+        if (Toast(choice) && !choice.important) SetTime(delivered.c_str(),now);
+    } catch (...) { /* A disabled or unavailable notifier is not a network failure. */ }
+}
+void CheckFailed(ULONGLONG now,bool expired,const RateWriter& rate) noexcept {
+    CheckAttempt::Failure(now,ReadTime(L"Failures"),api::Transport::RetryMs(),expired,SetTime,
+        [&](ULONGLONG until) noexcept { rate.Set(until); });
+}
 int CheckInstalled() {
+    const CheckAttempt attempt{GetTickCount64()};
     Require(Env(L"CGL_ENTRY_ID")==CheckerId && Env(L"CGL_CHAIN_PROTOCOL")==L"1");
     automation::UserLock instance;
-    if (instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0)) return 0;
+    const auto lock=instance.Acquire(L"ChatGPTLauncher.CheckUpdates",0);
+    if (lock) return lock==ERROR_BUSY ? 0 : 2;
+    // Even opening a local context can stall. Arm before any file I/O
+    // while the instance lock is held. An unvalidated attempt may exit
+    // but must not change retry state for an unrelated or future check.
+    RateWriter rate;
+    std::atomic<const RateWriter*> active{nullptr};
+    const auto budget=attempt.Remaining(GetTickCount64());
+    if (!budget) return 0;
+    CheckDeadline timer([](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
+        const auto writer=static_cast<std::atomic<const RateWriter*>*>(context)->load(std::memory_order_acquire);
+        if (writer) CheckFailed(Now(),true,*writer);
+        ExitProcess(0);
+    },&active,budget);
+    if (!timer) return 2;
     // Keep just the validated schedule and version while waiting for the network.
     Schedule schedule{};
     ULONGLONG now=0;
     std::wstring version;
+    const auto timedOut=[&](ULONGLONG time) noexcept { CheckFailed(time,true,rate); };
     {
         const auto file=PathVariable(L"CGL_CONTEXT_FILE");
         Require(!file.empty() && companions::LocalPath(file.c_str()));
-        const auto payload=automation::ParseJson(automation::ReadBytes(file));
+        automation::Handle context;
+        const auto payload=automation::ParseJson(automation::ReadLockedBytes(file,context));
+        context.Reset(); // The launcher may already be reclaiming a timed-out context.
         Require(payload.At(L"entry").At(L"id").String()==CheckerId &&
             payload.At(L"runId").String()==Env(L"CGL_RUN_ID") && payload.At(L"chatgpt").At(L"processCreated").Bool());
         schedule=ParseSchedule(payload.At(L"input").At(L"config"));
         now=Now();
         if (!Scheduled(schedule,now,ReadTime)) return 0;
-        version=automation::ReadAppVersion(payload.At(L"launcher").At(L"path").String(),true);
-        Require(!version.empty());
-    }
-    try {
         const auto until=RateUntil();
         if (Backoff(now,until)) { SetTime(L"Retry",until); return 0; }
-        api::Transport get(4500);
-        const auto choice=Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version));
-        SetTime(schedule.last,now); SetTime(L"Last",now); SetTime(L"Retry",0); SetTime(L"Failures",0);
-        if (choice.tag.empty()) return 0;
-        const auto delivered=L"Delivered."+choice.tag;
-        const bool deliveredBefore=!choice.important && ReadTime(delivered.c_str())!=0;
-        if (Notify(choice.important,choice.tag,deliveredBefore?choice.tag:L"")) {
-            bool shown=false;
-            try {shown=Toast(choice);} catch (...) {}
-            if (shown && !choice.important) SetTime(delivered.c_str(),now);
+        const auto& image=payload.At(L"launcher").At(L"path").String();
+        Require(!image.empty());
+        if (rate.Open()) {
+            active.store(&rate,std::memory_order_release);
+            if (!attempt.Remaining(GetTickCount64())) { timer.Stop(); timedOut(Now()); return 0; }
+            try { version=automation::ReadAppVersion(image,true); }
+            catch (...) { /* Treat failed version I/O like an unreadable image. */ }
         }
+    }
+    try {
+        Require(!version.empty());
+        if (const auto remaining=attempt.Remaining(GetTickCount64())) {
+            api::Transport get((std::min)(remaining,4500UL));
+            NotifyAvailable(Check(get,version,schedule.preview,schedule.important,{},IncludedFix(version)),now);
+        }
+        // Drain the callback before either result is recorded and while the
+        // instance lock is still held. Never mark a stalled notification done.
+        timer.Stop();
+        attempt.Finish(schedule,GetTickCount64(),Now(),SetTime,timedOut);
     } catch (...) {
-        const auto failures=(std::min)(ReadTime(L"Failures"),6ULL);
-        const auto limit=(api::Transport::RetryMs()+999)/1000;
-        if (limit) {
-            auto data=Json::Object(); data[L"until"]=Json::Number(Now()+limit);
-            Write(L"Rate",data);
-        }
-        const auto delay=(std::max)(60ULL<<failures,limit);
-        SetTime(L"Retry",Now()+delay); SetTime(L"Failures",failures+1);
+        timer.Stop();
+        CheckFailed(Now(),!attempt.Remaining(GetTickCount64()),rate);
+        if (version.empty()) return 2;
     }
     return 0;
 }
@@ -151,19 +184,5 @@ int wmain(int argc,wchar_t** argv) try {
         return updates::Repair(stamp);
     }
     if (argc!=2 || wcscmp(argv[1],L"--check")) return 2;
-    // WinHTTP synchronous resolver calls can exceed the per-request timeout.
-    // This one-shot process owns no writes to user configuration in check mode.
-    automation::Handle done(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    if (!done) return 2;
-    std::thread timer([event=done.value] {
-        if (WaitForSingleObject(event,5000)==WAIT_TIMEOUT) {
-            updates::SetTime(L"Retry",updates::Now()+300);
-            updates::SetTime(L"Failures",1);
-            ExitProcess(0);
-        }
-    });
-    int code=2;
-    try {code=updates::CheckInstalled();} catch (...) {}
-    SetEvent(done.value); timer.join();
-    return code;
+    return updates::CheckInstalled();
 } catch (...) {return 2;}

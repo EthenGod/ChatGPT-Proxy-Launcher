@@ -62,12 +62,17 @@ public:
     std::vector<wchar_t>& For(PCWSTR path) {
         const auto size = wcslen(path);
         if (block.empty()) {
-            auto initial = native::Environment({{Guard, L"1"}, {BatchPath, path}});
+            // Leave room for slightly longer filenames in this directory.
+            // A one-character increase would otherwise copy the entire block.
+            auto initial = native::Environment({{Guard, L"1"}, {BatchPath, path}}, nullptr, 16);
             constexpr size_t key = _countof(BatchPath) - 1;
-            for (PCWSTR p = initial.data(); *p; p += wcslen(p) + 1) {
-                if (wcslen(p) != key + 1 + size || p[key] != L'=' ||
-                    CompareStringOrdinal(p, key, BatchPath, key, TRUE) != CSTR_EQUAL) continue;
-                offset = p - initial.data() + key + 1;
+            for (PCWSTR p = initial.data(); *p;) {
+                const auto* row = p;
+                const auto chars = wcslen(p);
+                p += chars + 1;
+                if (chars != key + 1 + size || row[key] != L'=' ||
+                    CompareStringOrdinal(row, key, BatchPath, key, TRUE) != CSTR_EQUAL) continue;
+                offset = row - initial.data() + key + 1;
                 length = size;
                 block = std::move(initial);
                 return block;
@@ -97,9 +102,11 @@ std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR c
         return start(image, arguments, cwd, show, environment);
     };
     // Shell callbacks may reenter. Set the guard only in child environments.
-    auto& common = state.common;
-    if (kind != Kind::Batch && common.empty()) common = native::Environment({{Guard, L"1"}});
-    if (kind == Kind::Exe) return launch(target, args, common.data());
+    const auto ordinary = [&] {
+        if (state.common.empty()) state.common = native::Environment({{Guard, L"1"}});
+        return state.common.data();
+    };
+    if (kind == Kind::Exe) return launch(target, args, ordinary());
     const auto& host = state.hosts.Get(kind);
     if (host.empty()) return ERROR_MOD_NOT_FOUND;
     if (!cwd) {
@@ -121,7 +128,7 @@ std::optional<DWORD> StartTarget(Kind kind, PCWSTR target, PCWSTR args, PCWSTR c
     tail = prefix;
     tail += L'"'; tail += script; tail += L'"';
     if (!arguments.empty()) { tail += L' '; tail += arguments; }
-    return launch(host.c_str(), tail.c_str(), common.data());
+    return launch(host.c_str(), tail.c_str(), ordinary());
 }
 }
 void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* observer, ULONGLONG deadline) {
@@ -137,7 +144,9 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
     }
     if (!(attrs&FILE_ATTRIBUTE_DIRECTORY) || (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) { unreadable(); return; }
     WIN32_FIND_DATAW file{};
-    std::wstring path = folder + L"\\*";
+    std::wstring path;
+    path.reserve(folder.size() + 32);
+    path.append(folder).append(L"\\*");
     Search search{FindFirstFileExW(path.c_str(), FindExInfoBasic, &file, FindExSearchNameMatch, nullptr, 0)};
     if (search.h==INVALID_HANDLE_VALUE) {
         if (GetLastError()!=ERROR_FILE_NOT_FOUND) unreadable();
@@ -166,9 +175,10 @@ void RunFolder(const std::wstring& folder, PCWSTR chat, Start start, Observer* o
                 || FAILED(persist->Load(path.c_str(), STGM_READ))
                 || !ReadShortcut(shortcut.Get(), shortcutText, exe, args, directory)) { broken(); continue; }
             if (FAILED(shortcut->GetShowCmd(&show))) show = -1;
-            kind = FileKind(exe);
-        }
-        if (!_wcsicmp(exe, chat) || !ValidTarget(exe, args, directory ? directory : L"")) continue;
+            kind = TargetKind(exe, args, directory ? directory : L"");
+            if (kind == Kind::Unknown) continue;
+        } else if (wcspbrk(file.cFileName, L"\"\r\n") || !AllowedLeaf(file.cFileName, args, kind)) continue;
+        if (!_wcsicmp(exe, chat)) continue;
         if (observer && !observer->Allow(fromShortcut ? std::wstring_view(exe) : std::wstring_view(path))) {
             observer->Report(path.c_str(), ERROR_ALREADY_EXISTS);
             continue;

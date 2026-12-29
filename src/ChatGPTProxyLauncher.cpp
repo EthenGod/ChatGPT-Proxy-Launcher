@@ -34,21 +34,25 @@ static bool PathChanged(DWORD error) {
 
 static DWORD NewestPackage(PWSTR const* names, UINT32 count, PCWSTR& newest) {
     UINT64 newestVersion = 0;
+    // Retain only the winning name from the enumeration, never pointers into
+    // the decoded identity. Reuse any larger scratch space within this lookup.
+    alignas(PACKAGE_ID) BYTE local[512];
+    BYTE* data = local;
+    UINT32 capacity = sizeof(local);
+    std::optional<Buffer> overflow;
     for (UINT32 i = 0; i < count; ++i) {
         if (!names[i]) return ERROR_INVALID_DATA;
-        alignas(PACKAGE_ID) BYTE local[512];
-        BYTE* data = local;
-        UINT32 bytes = sizeof(local);
-        std::optional<Buffer> overflow;
+        UINT32 bytes = capacity;
         LONG result = PackageIdFromFullName(names[i], PACKAGE_INFORMATION_BASIC, &bytes, data);
         if (result == ERROR_INSUFFICIENT_BUFFER) {
-            if (bytes <= sizeof(local) || bytes > 131072) return ERROR_INVALID_DATA;
+            if (bytes <= capacity || bytes > 131072) return ERROR_INVALID_DATA;
+            capacity = bytes;
             data = static_cast<BYTE*>(overflow.emplace(bytes).get());
             if (!data) return ERROR_NOT_ENOUGH_MEMORY;
             result = PackageIdFromFullName(names[i], PACKAGE_INFORMATION_BASIC, &bytes, data);
         }
         if (result != ERROR_SUCCESS) return result;
-        if (bytes < sizeof(PACKAGE_ID)) return ERROR_INVALID_DATA;
+        if (bytes < sizeof(PACKAGE_ID) || bytes > capacity) return ERROR_INVALID_DATA;
         const auto* id = reinterpret_cast<const PACKAGE_ID*>(data);
         if (!id->name || !id->publisherId || !id->resourceId) return ERROR_INVALID_DATA;
         if (wcscmp(id->name, L"OpenAI.Codex") || wcscmp(id->publisherId, L"2p2nqsd0c76g0")
@@ -61,8 +65,14 @@ static DWORD NewestPackage(PWSTR const* names, UINT32 count, PCWSTR& newest) {
     return newest ? ERROR_SUCCESS : ERROR_NOT_FOUND;
 }
 
-static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* stamp = nullptr) {
+static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* stamp = nullptr,
+                            std::optional<Buffer>* extended = nullptr) {
     if (stamp) *stamp = 0;
+    constexpr wchar_t suffix[] = L"\\app\\ChatGPT.exe";
+    // Leave room for the suffix on the growable path. A fixed caller still
+    // gets the original distinction between a short root and a short suffix.
+    const size_t reserve = extended ? _countof(suffix) - 1 : 0;
+    if (capacity <= reserve) return ERROR_INSUFFICIENT_BUFFER;
     DWORD lastError = ERROR_RETRY;
     // A store update can replace the package between enumeration and path lookup.
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -79,6 +89,7 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* sta
             stringCapacity = characters;
             names = static_cast<PWSTR*>(overflow.emplace(count * sizeof(PWSTR) + characters * sizeof(wchar_t)).get());
             if (!names) return ERROR_NOT_ENOUGH_MEMORY;
+            ZeroMemory(names, nameCapacity * sizeof(PWSTR)); // Same missing-entry guard as localNames.
             auto* strings = reinterpret_cast<PWSTR>(names + nameCapacity);
             result = GetPackagesByPackageFamily(Family, &count, names, &characters, strings);
             if (result == ERROR_INSUFFICIENT_BUFFER) { lastError = ERROR_RETRY; continue; }
@@ -88,13 +99,23 @@ static DWORD FindExecutable(wchar_t* executable, size_t capacity, ULONGLONG* sta
         PCWSTR newest = nullptr;
         result = NewestPackage(names, count, newest);
         if (result != ERROR_SUCCESS) return result;
-        UINT32 pathLength = static_cast<UINT32>(capacity);
+        UINT32 pathLength = static_cast<UINT32>(capacity - reserve);
         result = GetPackagePathByFullName(newest, &pathLength, executable);
+        if (extended && (result == ERROR_INSUFFICIENT_BUFFER || result == ERROR_FILENAME_EXCED_RANGE)) {
+            // Retry just the path with the already verified full package name.
+            // Disappearance still invalidates the whole package observation.
+            if (pathLength > PathCapacity - reserve) return ERROR_FILENAME_EXCED_RANGE;
+            if (pathLength <= capacity - reserve) pathLength = static_cast<UINT32>(PathCapacity - reserve);
+            capacity = pathLength + reserve;
+            executable = static_cast<PWSTR>(extended->emplace(capacity * sizeof(wchar_t)).get());
+            if (!executable) return ERROR_NOT_ENOUGH_MEMORY;
+            result = GetPackagePathByFullName(newest, &pathLength, executable);
+        }
         if (PathChanged(result)) { lastError = result; continue; }
         if (result != ERROR_SUCCESS) return result;
-        const wchar_t suffix[] = L"\\app\\ChatGPT.exe";
-        const size_t length = wcsnlen_s(executable,capacity);
-        if (!length || length==capacity) return ERROR_INVALID_DATA;
+        if (!pathLength || pathLength > capacity - reserve) return ERROR_INVALID_DATA;
+        const size_t length = wcsnlen_s(executable, pathLength);
+        if (!length || length == pathLength) return ERROR_INVALID_DATA;
         if (length + sizeof(suffix) / sizeof(wchar_t) > capacity) return ERROR_FILENAME_EXCED_RANGE;
         CopyMemory(executable + length, suffix, sizeof(suffix));
         WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -269,15 +290,10 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _I
     // Most package paths fit in 1 KiB. Keep the existing long-path ceiling on overflow.
     wchar_t local[512];
     std::optional<Buffer> storage;
-    auto* chat = local;
     ULONGLONG stamp = 0;
-    DWORD result = FindExecutable(chat, _countof(local), &stamp);
-    if (result==ERROR_INSUFFICIENT_BUFFER || result==ERROR_FILENAME_EXCED_RANGE) {
-        chat=static_cast<PWSTR>(storage.emplace(PathCapacity*sizeof(wchar_t)).get());
-        if (!chat) return error(ERROR_NOT_ENOUGH_MEMORY);
-        result = FindExecutable(chat, PathCapacity, &stamp);
-    }
+    const DWORD result = FindExecutable(local, _countof(local), &stamp, &storage);
     if (result) return error(result, notice::Stage::Find);
+    const auto chat = storage ? static_cast<PCWSTR>(storage->get()) : local;
     if (invocation.mode == chain::Invocation::Mode::Check) {
         if (!CommandCapacity(chat, forwarded))
             return ReportError(ERROR_FILENAME_EXCED_RANGE);

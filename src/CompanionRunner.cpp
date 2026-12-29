@@ -20,11 +20,18 @@ using automation::Handle;
 namespace rules = automation::contract;
 namespace {
 using rules::Guard;
-std::wstring Random() {
+std::wstring_view RandomId(wchar_t (&out)[64]) {
     BYTE bytes[32]{};
     if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) throw Invalid("random-unavailable");
-    constexpr wchar_t hex[] = L"0123456789abcdef"; std::wstring out; out.reserve(sizeof(bytes) * 2);
-    for (const auto b : bytes) { out += hex[b >> 4]; out += hex[b & 15]; } return out;
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    static_assert(_countof(out) == sizeof(bytes) * 2);
+    auto* next = out;
+    for (const auto b : bytes) { *next++ = hex[b >> 4]; *next++ = hex[b & 15]; }
+    return {out, _countof(out)};
+}
+std::wstring Random() {
+    wchar_t id[64];
+    return std::wstring(RandomId(id));
 }
 std::wstring Sid(HANDLE process) {
     Handle token;
@@ -54,26 +61,40 @@ struct AttemptSecurity {
     }
 };
 struct AttemptFiles {
-    std::wstring folder, context, reply, replyTemp;
+    std::wstring folder, context, reply;
     bool owned = false;
-    void Create(const std::wstring& token, AttemptSecurity& security) {
+    void Create(std::wstring_view token, AttemptSecurity& security, bool signal) {
         wchar_t temp[MAX_PATH]{}; const DWORD n = GetTempPathW(MAX_PATH, temp);
         if (!n || n >= MAX_PATH) throw Invalid("temporary-path-unavailable");
-        folder = Join(temp, L"ChatGPTLauncher-chain-");
-        folder.append(token);
+        constexpr wchar_t prefix[] = L"ChatGPTLauncher-chain-";
+        folder.reserve(n + _countof(prefix) + token.size());
+        folder.assign(temp, n);
+        if (folder.back() != L'\\') folder.push_back(L'\\');
+        folder.append(prefix).append(token);
         automation::CheckPlainPath(folder);
-        context = Join(folder, L"context.json");
-        reply = Join(folder, L"reply.json");
-        replyTemp.reserve(reply.size() + 4);
-        replyTemp.append(reply).append(L".tmp");
+        // Reuse the context buffer for both known cleanup paths after exit.
+        context.reserve(folder.size() + _countof(L"\\reply.json.tmp"));
+        context.append(folder).append(L"\\context.json");
+        if (signal) reply = Join(folder, L"reply.json");
         SECURITY_ATTRIBUTES sa{sizeof(sa), security.Get(), FALSE};
         if (!CreateDirectoryW(folder.c_str(), &sa)) throw automation::IoError(GetLastError());
         owned = true;
     }
     ~AttemptFiles() {
         if (!owned) return;
-        try { automation::CheckPlainPath(folder); } catch (...) { return; }
-        DeleteFileW(context.c_str()); DeleteFileW(reply.c_str()); DeleteFileW(replyTemp.c_str()); RemoveDirectoryW(folder.c_str());
+        try {
+            automation::CheckPlainPath(folder);
+            DeleteFileW(context.c_str());
+            // Exit-code tasks have no reply. Avoid probing two missing files
+            // on every run, but still handle a stray reply from a faulty child.
+            if (reply.empty() && RemoveDirectoryW(folder.c_str())) return;
+            context.resize(folder.size() + 1);
+            context.append(L"reply.json");
+            DeleteFileW(context.c_str());
+            context.append(L".tmp");
+            DeleteFileW(context.c_str());
+            RemoveDirectoryW(folder.c_str());
+        } catch (...) {}
     }
 };
 struct Watch {
@@ -137,13 +158,15 @@ bool WaitForJobChange(HANDLE job, ULONGLONG deadline, bool& triedMembers) {
                 if (owners[i] && IsProcessInJob(owners[i].value, job, &member) && member)
                     waits[count++] = owners[i].value;
             }
-            if (count) {
-                const auto now = GetTickCount64();
-                if (now >= deadline) return false;
-                const auto wait = WaitForMultipleObjects(count, waits, TRUE, static_cast<DWORD>(deadline - now));
-                if (wait == WAIT_OBJECT_0) return true;
-                if (wait == WAIT_TIMEOUT) return false;
-            }
+            // Even a nonempty snapshot can go stale before OpenProcess or
+            // IsProcessInJob. Recheck accounting once before falling back
+            // to polling. triedMembers prevents a spin on inaccessible PIDs.
+            if (!count) return true;
+            const auto now = GetTickCount64();
+            if (now >= deadline) return false;
+            const auto wait = WaitForMultipleObjects(count, waits, TRUE, static_cast<DWORD>(deadline - now));
+            if (wait == WAIT_OBJECT_0) return true;
+            if (wait == WAIT_TIMEOUT) return false;
         }
     }
     // Large family, new descendants, race, or unavailable query rights.
@@ -153,8 +176,8 @@ bool WaitForJobChange(HANDLE job, ULONGLONG deadline, bool& triedMembers) {
     Sleep(static_cast<DWORD>(std::min<ULONGLONG>(rules::JobPollMs, deadline - now)));
     return true;
 }
-Json Item(std::wstring id, const wchar_t* status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
-    auto j = Json::Object(); j[L"id"] = Json(std::move(id)); j[L"status"] = Json(status); j[L"code"] = Json(code);
+Json Item(std::wstring id, std::wstring_view status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
+    auto j = Json::Object(); j[L"id"] = Json(std::move(id)); j[L"status"] = Json(std::wstring(status)); j[L"code"] = Json(code);
     j[L"attempts"] = Json::Number(attempts); j[L"elapsedMs"] = Json::Number(static_cast<long long>(elapsed)); return j;
 }
 // The update worker has a five-second watchdog. Leave room for process startup.
@@ -170,7 +193,10 @@ CheckerPlan PlanChecker(const Entry& e, const std::wstring& expected, ULONGLONG 
 } catch (...) { return CheckerPlan::Invalid; }
 
 struct AttemptResult {
-    std::wstring status = L"failed", code;
+    // Only literal protocol states. Keep dynamic error codes owned. A completed
+    // task must not turn into a launch error just to copy its success state.
+    std::wstring_view status = L"failed";
+    std::wstring code;
     bool retryable = false, empty = false, deferred = false;
 };
 bool Transient(DWORD code) { return code == ERROR_NOT_ENOUGH_MEMORY || code == ERROR_OUTOFMEMORY || code == ERROR_NO_SYSTEM_RESOURCES || code == ERROR_RETRY; }
@@ -270,13 +296,20 @@ std::string EncodeContext(const Entry& e, const Execution& run, const ReplyIdent
     };
     return automation::WriteBoundedObject(context, rules::JsonBytes, "context-too-large");
 }
-void ReleaseInput(Entry& e) {
-    // Config is a validated object. Clear in place: even constructing an empty
-    // replacement can allocate an iterator proxy in the debug runtime.
-    e.config.object.clear();
-    if (e.arguments.capacity()) {
-        e.arguments.clear();
-        e.arguments.shrink_to_fit();
+// Walk the same topological order as dispatch, assuming each possible
+// predecessor succeeds. A missing or disabled dependency can block a whole
+// branch. Release its inputs before the first readiness wait. Actual outcomes
+// still decide every reported status, and legacy conflict paths stay intact.
+void ReleaseUnusedInputs(std::vector<Record>& records, const std::vector<size_t>& order, const DependencyPlan& plan) {
+    DependencyPlan::Mask possible;
+    for (const auto i : order) {
+        auto& e = records[i].entry;
+        if (plan.enabled[i] && plan.Satisfied(i, possible)) possible.set(i);
+        else ReleaseInput(e);
+        if (!e.dependencies.empty()) {
+            e.dependencies.clear();
+            e.dependencies.shrink_to_fit();
+        }
     }
 }
 std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
@@ -312,18 +345,24 @@ std::wstring CommandLine(const Entry& entry, const std::wstring& program) {
 // at root exit. Before retrying an apparently silent exit, check again
 // after the Job drains. An unreadable handoff is not a missing reply.
 std::optional<ReadyReply> ReadReply(const std::wstring& path, const ReplyIdentity& identity, bool exited) {
+    bool readable = false;
     try {
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
             const auto error = GetLastError();
             if (error != ERROR_FILE_NOT_FOUND) throw automation::IoError(error);
             return {};
         }
-        return ParseReadyReply(automation::ReadBytes(path, rules::ReplyBytes), identity);
+        const auto bytes = automation::ReadBytes(path, rules::ReplyBytes);
+        readable = true;
+        return ParseReadyReply(bytes, identity);
     } catch (const InvalidHandoff&) {
         throw Invalid("tracking-unknown");
     } catch (const automation::IoError&) {
         if (exited) throw Invalid("tracking-unknown");
     } catch (const Invalid&) {
+        // File validation can reject a redirected or oversized reply before
+        // parsing. After exit that is an unreadable handoff, not silence.
+        if (!readable && exited) throw Invalid("tracking-unknown");
         // Malformed or incomplete replies cannot confirm readiness.
     }
     return {};
@@ -347,19 +386,31 @@ ULONGLONG RetryCutoff(const Entry& e, ULONGLONG end) noexcept {
     const ULONGLONG reserve = e.delay + (e.signal ? rules::StabilityMs : 0);
     return end > reserve ? end - reserve : 0;
 }
-AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG globalDeadline,
-                      bool checker, PendingChecker* pending) {
-    const auto began = GetTickCount64();
+AttemptResult Attempt(Entry& e, const std::wstring& program, Execution& run, unsigned attempt, ULONGLONG globalDeadline,
+                      bool checker, PendingChecker* pending, ULONGLONG began = GetTickCount64()) {
     auto deadline = std::min(globalDeadline, began + e.timeout);
-    const auto token = Random(), attemptId = Random();
+    const auto budgetSpent = [&](ULONGLONG now) {
+        if (checker) return now + CheckerReserveMs >= deadline;
+        return now >= deadline || (e.signal && now + rules::StabilityMs >= globalDeadline);
+    };
+    const auto skip = [&]() -> AttemptResult {
+        if (checker) return {L"completed", L"", false, true, true};
+        return {L"skipped-budget", L"budget-exhausted", false, true};
+    };
+    // Discovery can use up the last slot before we even create a context.
+    if (budgetSpent(GetTickCount64())) return skip();
+    wchar_t tokenText[64], attemptText[64];
+    const auto token = RandomId(tokenText), attemptId = RandomId(attemptText);
     AttemptFiles local;
     auto& files=pending?pending->files:local;
-    files.Create(token, run.security);
+    files.Create(token, run.security, e.signal);
     const ReplyIdentity identity{run.runId, attemptId, token};
     // Context and serialization buffers are no longer needed while waiting for the child.
     {
         wchar_t utc[40];
-        const auto expires = DeadlineUtc(static_cast<DWORD>(deadline > began ? deadline - began : 0), utc);
+        const auto now = GetTickCount64();
+        if (budgetSpent(now)) return skip();
+        const auto expires = DeadlineUtc(static_cast<DWORD>(deadline - now), utc);
         const auto bytes = EncodeContext(e, run, identity, attempt, expires, files.reply);
         // The child only needs a complete, closed file for this attempt. Its
         // context is discarded afterwards and does not need to survive power loss.
@@ -373,12 +424,7 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
     // Only process tracking survives creation. Release command/environment storage and the
     // initial thread handle before a potentially long readiness wait.
     {
-        const auto* program = &e.target;
-        if (e.kind != companions::Kind::Exe) {
-            program = e.host.empty() ? &run.hosts.Get(e.kind) : &e.host;
-            if (program->empty()) return {L"failed", L"runtime-missing", false, true};
-        }
-        auto command = CommandLine(e, *program);
+        auto command = CommandLine(e, program);
         // No retry can use these inputs again on the last permitted attempt.
         if (!e.safe || attempt == e.attempts) ReleaseInput(e);
         automation::CheckEntryPaths(e.target, e.directory);
@@ -403,13 +449,9 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             {companions::BatchPath, e.target, e.kind == companions::Kind::Batch}
         });
         PROCESS_INFORMATION pi{};
-        const auto now = GetTickCount64();
-        // Pin verification, deployment discovery or slow temporary storage may
-        // consume the remaining time after the initial schedule check.
-        if (checker && now + CheckerReserveMs >= deadline) return {L"completed", L"", false, true, true};
-        if (now >= deadline || (e.signal && now + rules::StabilityMs >= globalDeadline))
-            return {L"skipped-budget", L"budget-exhausted", false, true};
-        if (!CreateProcessW(program->c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
+        // Path checks and environment preparation can also consume the budget.
+        if (budgetSpent(GetTickCount64())) return skip();
+        if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, flags, env.data(), e.directory.c_str(), &sx.StartupInfo, &pi)) {
             const DWORD error = GetLastError(); return {L"failed", L"create-process-" + std::to_wstring(error), Transient(error), true};
         }
         Handle thread(pi.hThread);
@@ -432,6 +474,20 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
         return {L"timeout-running", code.empty() ? L"ready-timeout" : code};
     };
     ULONGLONG observedAt = 0;
+    if (!e.signal) {
+        // No reply or stability watch for an exit-code task. Wait on the
+        // process just once, then use the Job count for any remaining children.
+        const auto now = GetTickCount64();
+        if (now >= deadline) return timeout();
+        const auto wait = WaitForSingleObject(process.value, static_cast<DWORD>(deadline - now));
+        if (wait == WAIT_TIMEOUT) return timeout();
+        if (wait != WAIT_OBJECT_0) return {L"tracking-unknown", L"process-query-failed"};
+        exited = true;
+        DWORD exitCode = 0;
+        if (!GetExitCodeProcess(process.value, &exitCode)) return {L"tracking-unknown", L"exit-query-failed"};
+        taskSucceeded = std::find(e.exitCodes.begin(), e.exitCodes.end(), exitCode) != e.exitCodes.end();
+        if (!taskSucceeded) { failed = true; code = L"exit-code-" + std::to_wstring(exitCode); }
+    }
     for (;;) {
         // Process termination is permanent. The Job may still contain children.
         if (!exited) {
@@ -439,12 +495,6 @@ AttemptResult Attempt(Entry& e, Execution& run, unsigned attempt, ULONGLONG glob
             if (processWait != WAIT_TIMEOUT && processWait != WAIT_OBJECT_0)
                 return {L"tracking-unknown", L"process-query-failed", false, false};
             exited = processWait == WAIT_OBJECT_0;
-            if (exited && !e.signal) {
-                DWORD exitCode = 0;
-                if (!GetExitCodeProcess(process.value, &exitCode)) return {L"tracking-unknown", L"exit-query-failed", false, false};
-                taskSucceeded = std::find(e.exitCodes.begin(), e.exitCodes.end(), exitCode) != e.exitCodes.end();
-                if (!taskSucceeded) { failed = true; code = L"exit-code-" + std::to_wstring(exitCode); }
-            }
         }
         if (e.signal && !acknowledged && !failed && (exited || changed)) {
             if (auto reply = ReadReply(files.reply, identity, exited)) {
@@ -588,6 +638,10 @@ std::wstring RootDirectory() {
 }
 Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto report = Json::Object();
+    // Ordinary launches never consume a success report. Keep the empty array
+    // off the object tree until there is something to report. Explicit runs
+    // still reserve all top-level fields before launching any children.
+    auto items = Json::Array();
     auto initialize=[&](PCWSTR status = L"completed", int exitCode = 0) {
         report[L"entries"]=Json::Array();
         report[L"chainStatus"]=Json(status);
@@ -596,9 +650,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     auto interrupted=[&](PCWSTR code) {
         report[L"chainStatus"]=Json(L"partial");
         report[L"exitCode"]=Json::Number(10);
-        auto& list=report[L"entries"];
-        if (list.type!=Json::Type::Array) list=Json::Array();
-        list.array.push_back(Item(L"registry",L"failed",code));
+        items.array.push_back(Item(L"registry",L"failed",code));
     };
     try {
         wchar_t guard[2]{};
@@ -616,15 +668,14 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         DWORD bytes = 0;
         if (!GetTokenInformation(GetCurrentProcessToken(), TokenElevation, &elevation, sizeof(elevation), &bytes) ||
             bytes != sizeof(elevation) || elevation.TokenIsElevated) {
-            interrupted(L"chain-requires-standard-user");
-            return report;
+            throw Invalid("chain-requires-standard-user");
         }
-        initialize();
+        if (options.needResult) initialize();
         automation::UserLock lock;
         const DWORD locked = lock.Acquire(Join(options.root, L"chain-start"), 0);
         if (locked && locked!=ERROR_BUSY) throw Invalid("chain-lock-failed");
         if (locked==ERROR_BUSY) {
-            report[L"chainStatus"] = Json(L"skipped-busy"); report[L"exitCode"] = Json::Number(10);
+            initialize(L"skipped-busy",10);
             return report;
         }
         Policy policy;
@@ -633,10 +684,13 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
         catch (...) { policyError = L"invalid-policy"; }
         if (options.feedback<0) options.feedback=policy.notify ? 1 : 0;
         const auto endOfChain = GetTickCount64() + policy.budget;
-        auto& items = report[L"entries"];
         std::vector<Record> records; std::vector<size_t> order;
+        DependencyPlan dependencies;
         if (policyError.empty()) {
-            try { if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Discard)) policyError = L"invalid-graph"; }
+            try {
+                if (!ReadRegistryOrder(options.root, records, order, RegistrationJson::Dispatch, nullptr, nullptr, &dependencies))
+                    policyError = L"invalid-graph";
+            }
             catch (const Invalid& ex) { policyError = automation::FromUtf8(ex.what()); }
             catch (...) { policyError = L"registry-read-failed"; }
         }
@@ -647,29 +701,22 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             auto deadline = endOfChain;
             bool reserved = false;
             Execution execution;
-            std::array<bool, rules::Entries> success{};
+            DependencyPlan::Mask success;
+            ReleaseUnusedInputs(records, order, dependencies);
             if (options.needResult) items.array.reserve(records.size());
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;
                 // Notifications only use failures. Prerequisites still consume every status.
-                const auto record = [&](PCWSTR status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
+                const auto record = [&](std::wstring_view status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
                     ReleaseInput(e);
                     success[i] = rules::DependencyReady(status);
                     if (options.needResult || !rules::ItemSucceeded(status))
-                        items.array.push_back(Item(r.id, status, code, tries, elapsed));
+                        items.array.push_back(Item(std::move(r.id), status, code, tries, elapsed));
                 };
                 if (!r.error.empty()) record(L"failed", r.error);
                 else if (!e.enabled) record(L"disabled");
                 else {
-                    bool dependencies = true;
-                    for (const auto& d : e.dependencies) {
-                        const auto dep = std::find_if(records.begin(), records.end(), [&](const Record& candidate) { return candidate.id == d.id; });
-                        if (dep == records.end() || !success[static_cast<size_t>(dep-records.begin())] || (!d.minimumVersion.empty() && CompareVersion(dep->entry.version, d.minimumVersion) < 0)) {
-                            dependencies = false;
-                            break;
-                        }
-                    }
-                    if (!dependencies) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
+                    if (!dependencies.Ready(i, success)) { record(L"skipped-dependency", L"dependency-unavailable"); continue; }
                     const auto image = e.id == updates::CheckerId ? updates::Image(options.root) : std::wstring{};
                     const bool builtIn = !image.empty() && automation::SamePath(e.target, image);
                     if (builtIn) {
@@ -694,16 +741,35 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                     else if (builtIn && !trusted) record(L"failed",L"invalid-manifest");
                     else if (GetTickCount64() + (e.signal ? rules::StabilityMs : 0) >= deadline) record(L"skipped-budget", L"budget-exhausted");
                     else {
+                        // HostCache owns the selected interpreter for this dispatch.
+                        // An unavailable runtime needs neither discovery nor a private
+                        // context. Explicit hosts are still checked before each launch.
+                        const auto* program = &e.target;
+                        ULONGLONG lookupMs = 0;
+                        if (e.kind != companions::Kind::Exe) {
+                            const auto lookup = GetTickCount64();
+                            try { program = e.host.empty() ? &execution.hosts.Get(e.kind) : &e.host; }
+                            catch (...) { record(L"failed", L"launch-error", 1, GetTickCount64() - lookup); continue; }
+                            const auto now = GetTickCount64();
+                            lookupMs = now - lookup;
+                            if (program->empty()) { record(L"failed", L"runtime-missing", 1, lookupMs); continue; }
+                            if (lookupMs >= e.timeout || now + (e.signal ? rules::StabilityMs : 0) >= deadline) {
+                                record(L"skipped-budget", L"budget-exhausted", 1, lookupMs); continue;
+                            }
+                        }
                         execution.Prepare(options);
-                        const bool overlap=trusted && std::none_of(records.begin(),records.end(),[&](const Record& other) {
-                            return std::any_of(other.entry.dependencies.begin(),other.entry.dependencies.end(),
-                                [&](const Dependency& dep){ return dep.id==e.id; });
-                        });
+                        const bool overlap = trusted && !dependencies.referenced[i];
                         if (overlap) pending.index=items.array.size();
-                        const auto began = GetTickCount64(); AttemptResult outcome; unsigned tries = 0;
+                        // Preserve the original attempt budget, including host lookup
+                        // but excluding discovery shared by all programs.
+                        const auto began = GetTickCount64() - lookupMs;
+                        AttemptResult outcome; unsigned tries = 0;
                         for (unsigned attempt = 1; attempt <= e.attempts; ++attempt) {
                             ++tries;
-                            try { outcome = Attempt(e, execution, attempt, deadline, trusted, overlap ? &pending : nullptr); }
+                            try {
+                                outcome = Attempt(e, *program, execution, attempt, deadline, trusted,
+                                    overlap ? &pending : nullptr, attempt == 1 ? began : GetTickCount64());
+                            }
                             catch (const Invalid& ex) { outcome = {std::string_view(ex.what()) == "tracking-unknown" ? L"tracking-unknown" : L"failed", automation::FromUtf8(ex.what()), false, false}; }
                             catch (...) { outcome = {L"failed", L"launch-error", false, false}; }
                             if (!e.safe || !outcome.retryable || !outcome.empty || attempt == e.attempts ||
@@ -714,7 +780,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         // An overlapping checker is a leaf. Preserve its position, never
                         // publish an interim state, and build its result at most once.
                         if (overlap && pending.process) continue;
-                        record(outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
+                        record(outcome.status, outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
                 }
             }
@@ -726,6 +792,9 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             companions::RunFolder(legacy, chat, legacyStart, &observer, endOfChain);
         } catch (...) { items.array.push_back(Item(L"legacy", L"failed", L"legacy-read-failed")); }
         if (pending.process) {
+            // The folder observer no longer borrows registered paths.
+            records.clear();
+            records.shrink_to_fit();
             if (auto item = pending.Collect(options.needResult))
                 items.array.insert(items.array.begin() + pending.index, std::move(*item));
         }
@@ -735,6 +804,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
     } catch (const Invalid& error) {
         interrupted(automation::FromUtf8(error.what()).c_str());
     } catch (...) { interrupted(L"chain-read-failed"); }
+    if (!items.array.empty()) report[L"entries"]=std::move(items);
     return report;
 }
 }

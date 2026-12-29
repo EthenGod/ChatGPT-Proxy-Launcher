@@ -3,6 +3,7 @@
 #include "Relay.h"
 #include <iphlpapi.h>
 #include <memory>
+#include <mutex>
 
 namespace route::relay {
 using Endpoint = SOCKADDR_INET;
@@ -48,14 +49,16 @@ struct OwnerRows {
     DWORD capacity=0, small=0, hint=0;
     std::unique_ptr<BYTE[]> data;
     OwnerRows(DWORD initial,DWORD maximum):floor(initial),limit(maximum){}
-    void releasePeak(DWORD keep) {
+    // A shared caller can destroy the retired storage after unlocking.
+    std::unique_ptr<BYTE[]> releasePeak(DWORD keep) {
         if(capacity>keep) {
             // Remember only the allocation size. The next burst can usually
             // query once, without retaining this whole table during idle.
             hint=small ? 0 : capacity;
-            data.reset();
             capacity=small=0;
+            return std::move(data);
         }
+        return {};
     }
     static BYTE* allocate(DWORD bytes) { return new(std::nothrow) BYTE[bytes]; }
     template<class Query,class Alloc=decltype(&allocate)>
@@ -184,9 +187,9 @@ inline DWORD TcpOwners::find(const OwnerRows& rows,const Endpoint& from,const En
 }
 // UDP has no remote tuple in the Windows table. Refuse shared ports, even
 // with a wildcard binding. Look up every send and reply to catch port reuse.
-inline DWORD udpOwner(const Endpoint& local) {
+inline constexpr DWORD udpOwnerFloor=8192,udpOwnerLimit=1024*1024;
+inline DWORD findUdpOwner(const Endpoint& local,OwnerRows& rows) {
     if((local.si_family!=AF_INET && local.si_family!=AF_INET6) || !portOf(local))return 0;
-    thread_local OwnerRows rows(8192,1024*1024);
     DWORD owner=0;
     const bool v4=local.si_family==AF_INET;
     const auto stride=v4 ? sizeof(MIB_UDPROW_OWNER_PID) : sizeof(MIB_UDP6ROW_OWNER_PID);
@@ -223,4 +226,54 @@ inline DWORD udpOwner(const Endpoint& local) {
     }
     return owner;
 }
+// Keep storage local to one flow or dispatcher. Never cache an owner.
+struct UdpOwnerRows final : OwnerRows {
+    static constexpr DWORD keep=64*1024;
+    DWORD trimMs=4000;
+    UdpOwnerRows():OwnerRows(udpOwnerFloor,udpOwnerLimit){}
+    template<class Query=decltype(&findUdpOwner)>
+    DWORD lookup(const Endpoint& local,Query query=findUdpOwner) {
+        const auto owner=query(local,*this);
+        // A successful IPv4 lookup read two tables. One small read means
+        // only the IPv6 veto table was small. Keep the IPv4 allocation hint.
+        if(owner && local.si_family==AF_INET && small==1)small=0;
+        return owner;
+    }
+    DWORD flowWait(DWORD left) const noexcept {
+        return capacity>keep ? std::min(left,trimMs) : left;
+    }
+    void trimFlow() noexcept {
+        releasePeak(keep);
+        // If traffic returns, avoid reallocating on every short keepalive.
+        trimMs=32000;
+    }
+};
+// Only the dispatcher calls lookup. Unlike a flow it may block indefinitely
+// after the last UDP request. Reuse the worker's existing heartbeat for peaks.
+struct MonitorUdpOwners {
+    static constexpr unsigned grace=4;
+    UdpOwnerRows rows;
+    std::mutex gate;
+    std::atomic<unsigned> remaining{0};
+    template<class Query=decltype(&findUdpOwner)>
+    DWORD lookup(const Endpoint& local,Query query=findUdpOwner) {
+        // Zero gives the dispatcher exclusive access. Publish a large table
+        // only after use. A heartbeat must recheck under the lock.
+        std::unique_lock lock(gate,std::defer_lock);
+        if(remaining.load(std::memory_order_acquire))lock.lock();
+        const auto owner=rows.lookup(local,query);
+        remaining.store(rows.capacity>rows.keep ? grace : 0,std::memory_order_release);
+        return owner;
+    }
+    void pulse() noexcept {
+        if(!remaining.load(std::memory_order_acquire))return;
+        std::unique_ptr<BYTE[]> retired;
+        std::unique_lock lock(gate,std::try_to_lock);
+        if(!lock)return;
+        const auto left=remaining.load(std::memory_order_acquire);
+        if(!left)return;
+        if(left==1)retired=rows.releasePeak(rows.keep);
+        remaining.store(left-1,std::memory_order_release);
+    }
+};
 } // namespace route::relay

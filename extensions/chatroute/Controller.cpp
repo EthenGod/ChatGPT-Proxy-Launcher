@@ -114,12 +114,6 @@ bool ChatOpen(Handle& process) {
     return false;
 #endif
 }
-DWORD HealthWindow(Session& s) {
-    if (Stopped(s) || ReadShared(s.state)!=Online) return 0;
-    const auto beat=InterlockedCompareExchange64(&s.heartbeat,0,0);
-    return HeartbeatRemaining(beat,ActiveMillis());
-}
-bool Healthy(Session& s) { return HealthWindow(s)!=0; }
 #ifndef CHATROUTE_FIXTURE
 bool Elevated() {
     Handle token;
@@ -180,10 +174,11 @@ int Start(Context& c) {
     auto& s=*shared.data;
     if (shared.existing) {
         Handle controller;
-        if (!Controller(s,controller) || !Healthy(s)) return c.Fail(L"instance-busy");
+        if (!Controller(s,controller) || !HealthWindow(s)) return c.Fail(L"instance-busy");
         if (s.port!=c.port || s.rtcPort!=c.rtcPort || s.quicPort!=c.quicPort) return c.Fail(L"config-conflict");
         if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
-        if (!Socks(c.port) || !Healthy(s)) return c.Fail(L"proxy-unavailable");
+        if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
+        if (!LiveSession(s,controller.value)) return c.Fail(L"instance-busy");
         return c.Send(L"already-running",nullptr,s.owner,s.created) ? 0 : 1;
     }
     Handle host, child;
@@ -221,12 +216,14 @@ int Start(Context& c) {
     const auto state=ReadShared(s.state);
     if (state==LibraryFailed) return c.Fail(L"library-invalid");
     if (state==DriverFailed) return c.Fail(L"driver-unavailable");
-    if (startupWake!=WAIT_OBJECT_0+2 || !Healthy(s) || static_cast<DWORD>(ReadShared(s.worker))!=GetProcessId(child.value) ||
-        WaitForSingleObject(child.value,0)!=WAIT_TIMEOUT) return c.Fail(L"worker-not-ready");
+    if (startupWake!=WAIT_OBJECT_0+2 || !LiveSession(s,child.value) ||
+        static_cast<DWORD>(ReadShared(s.worker))!=GetProcessId(child.value)) return c.Fail(L"worker-not-ready");
     if (!ChatOpen(host)) return c.Fail(L"chat-unavailable");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
     if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
-    if (!Healthy(s) || GetTickCount64()>=s.deadline || !c.Send(L"ready")) return 1;
+    if (!LiveSession(s,child.value)) return c.Fail(L"worker-not-ready");
+    if (GetTickCount64()>=s.deadline) return c.Fail(L"worker-timeout");
+    if (!c.Send(L"ready")) return 1;
     c.ReleaseStartup();
     signals.ready.Reset();
     // Child, stop and host handles wake the controller immediately. Only
@@ -237,7 +234,7 @@ int Start(Context& c) {
         const auto wake=WaitForMultipleObjects(host?3:2,running,FALSE,delay);
         if (wake==WAIT_TIMEOUT && host) continue;
         if (wake!=WAIT_TIMEOUT && wake!=WAIT_OBJECT_0+2) break;
-        if (!Healthy(s) || !ChatOpen(host)) break;
+        if (!HealthWindow(s) || !ChatOpen(host)) break;
     }
     return 0;
 }
@@ -295,11 +292,11 @@ int Restart(wchar_t** argv) {
         Shared shared(false);
         Handle host, owner;
         if (!shared.mapping && !shared.data) return 3;
-        if (!shared.data || !Controller(*shared.data,owner) || !Healthy(*shared.data) ||
+        if (!shared.data || !Controller(*shared.data,owner) || !HealthWindow(*shared.data) ||
             !ChatOpen(host) || !LibraryAvailable() || !DriverRunning() || !Socks(c.port) ||
             UdpFailure(c.rtcPort,c.quicPort)) return 4;
         Handle stop(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(shared.data->nonce,false).c_str()));
-        if (!stop || !Healthy(*shared.data) || WaitForSingleObject(owner.value,0)!=WAIT_TIMEOUT) return 4;
+        if (!stop || !LiveSession(*shared.data,owner.value)) return 4;
         InterlockedExchange(&shared.data->stop,1);
         SetEvent(stop.value);
         if (WaitForSingleObject(owner.value,7000)!=WAIT_OBJECT_0) return 4;
@@ -315,9 +312,12 @@ int Main(int argc, wchar_t** argv) {
         Handle owner;
         if (!shared.data || !Controller(*shared.data,owner)) return 3;
         if (!wcscmp(argv[1],L"--stats")) return Stats(*shared.data);
-        if (!wcscmp(argv[1],L"--status"))
-            return Healthy(*shared.data) && Socks(static_cast<USHORT>(shared.data->port)) &&
-                !UdpFailure(shared.data->rtcPort,shared.data->quicPort) ? 0 : 4;
+        if (!wcscmp(argv[1],L"--status")) {
+            // Local proxy probes can outlive the instance or its heartbeat.
+            auto& s=*shared.data;
+            return HealthWindow(s) && Socks(static_cast<USHORT>(s.port)) && !UdpFailure(s.rtcPort,s.quicPort) &&
+                LiveSession(s,owner.value) ? 0 : 4;
+        }
         InterlockedExchange(&shared.data->stop,1);
         Handle stop(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(shared.data->nonce,false).c_str()));
         if (stop) SetEvent(stop.value);

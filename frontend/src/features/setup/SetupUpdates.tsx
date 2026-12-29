@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { Collapsible } from '@base-ui/react/collapsible'
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, CircleAlert, CircleCheck, Copy, Download, LoaderCircle, RefreshCw } from 'lucide-react'
-import { Button, ChoiceMenu } from '../../components/controls'
+import { Button, ChoiceMenu, Disclosure, DisclosureButton, DisclosurePanel } from '../../components/controls'
 import { observeTextReflow } from '../../components/textReflow'
 import type { translator } from '../../i18n'
 import type { SetupSnapshot } from '../../platform/types'
@@ -71,7 +70,7 @@ export const SetupUpdates = memo(function SetupUpdates({ service, snapshot, t, l
   const checking = pending || !result
   const latest = !checking && result.status === 'ok'
   const recommendation = release?.tag && t(release.status === 'important' ? 'ui.update.important' : 'ui.update.available', { tag: release.tag })
-  return <Collapsible.Root className="setup-updates" open={open} onOpenChange={setExpanded}>
+  return <Disclosure className="setup-updates" open={open} onChange={setExpanded}>
     <div className="update-summary">
       <div className="deployment-status" id="launcher-target">
         <span className={`status-dot ${deployed ? 'is-deployed' : ''}`} />
@@ -83,11 +82,11 @@ export const SetupUpdates = memo(function SetupUpdates({ service, snapshot, t, l
         {operation === 'install' && <LoaderCircle size={14} className="spinner" />}
         {t(deployed ? 'ui.update.now' : 'ui.update.repair')}
       </Button>}
-      {service.checkUpdate && <Collapsible.Trigger className="text-button update-trigger" disabled={locked}>
+      {service.checkUpdate && <DisclosureButton className="text-button update-trigger" disabled={locked}>
         <span data-motion-text>{!open && recommendation ? recommendation : t('ui.update.title')}</span><ChevronDown size={14} aria-hidden="true" />
-      </Collapsible.Trigger>}
+      </DisclosureButton>}
     </div>
-    {service.checkUpdate && <Collapsible.Panel className="disclosure-panel">
+    {service.checkUpdate && <DisclosurePanel>
       <div className="update-body settings-card">
         <div className="update-row">
           <div className="update-result" role="status">
@@ -117,7 +116,7 @@ export const SetupUpdates = memo(function SetupUpdates({ service, snapshot, t, l
           {action === 'failed' && <span role="status">{t(release.command ? 'ui.update.copyfailed' : 'ui.update.openfailed')}</span>}
         </>}
       </div>
-    </Collapsible.Panel>}
+    </DisclosurePanel>}
     {deployed && pendingUpdate && <div className="update-row update-retry">
       <span role="status">{t('ui.update.pending')}</span>
       {service.retryUpdate && <Button className="control-button" disabled={locked} onClick={retry}>
@@ -125,5 +124,5 @@ export const SetupUpdates = memo(function SetupUpdates({ service, snapshot, t, l
       </Button>}
     </div>}
     {snapshot.repairFailed && <p className="program-advice">{t('ui.update.repairfailed')}</p>}
-  </Collapsible.Root>
+  </Disclosure>
 })

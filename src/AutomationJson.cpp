@@ -249,7 +249,8 @@ class Reader {
         while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r' || Peek() == '\n') ++p;
     }
     void Expect(char c) { if (Take() != c) throw Invalid("invalid-json"); }
-    static wchar_t Hex(const std::wstring& text, size_t& pos, bool closed) {
+    template<class Text>
+    static wchar_t Hex(const Text& text, size_t& pos, bool closed) {
         unsigned value = 0;
         for (int i = 0; i < 4; ++i) {
             if (pos == text.size()) throw Invalid(closed ? "invalid-unicode-escape" : "incomplete-json");
@@ -337,25 +338,90 @@ class Reader {
         }
         return out;
     }
+    // Selected replies have already passed a whole-input UTF-8 check. Scan
+    // unused text without expanding release notes to UTF-16. A high surrogate
+    // can only pair with another escape. Literal UTF-8 cannot contain either half.
+    void SkipText() {
+        size_t at = p + 1;
+        while (at < s.size()) {
+            bool ascii;
+            at = PlainEnd(s, at, ascii);
+            if (at < s.size() && s[at] == '"') { p = at + 1; return; }
+            if (at + 1 >= s.size()) throw Invalid("incomplete-json");
+            if (s[at] != '\\') throw Invalid("invalid-json-string");
+            const auto escape = s[at + 1];
+            at += 2;
+            if (escape == 'u') {
+                const auto unit = Hex(s, at, false);
+                if (!unit) throw Invalid("nul-string");
+                if (unit < 0xd800 || unit > 0xdfff) continue;
+                if (unit >= 0xdc00 || s.substr(at, 2) != "\\u") throw Invalid("invalid-surrogate");
+                at += 2;
+                const auto low = Hex(s, at, false);
+                if (low < 0xdc00 || low > 0xdfff) throw Invalid("invalid-surrogate");
+            } else if (std::string_view("\"\\/bfnrt").find(escape) == s.npos) throw Invalid("invalid-json-escape");
+        }
+        throw Invalid("incomplete-json");
+    }
     bool Digit() const { return Peek() >= '0' && Peek() <= '9'; }
-    Json Value(unsigned depth) {
+    struct Selection {
+        std::initializer_list<std::wstring_view> fields;
+        size_t remaining;
+        size_t keyLimit;
+        // Share capacity across siblings. A child only compares and erases
+        // its own suffix, even if growing the vector relocated the parent.
+        std::vector<std::wstring> omitted;
+        void Finish(size_t start) {
+            if (omitted.size() == start) return;
+            if (omitted.size() > start + 1) {
+                const auto begin = omitted.begin() + start;
+                std::sort(begin, omitted.end());
+                if (std::adjacent_find(begin, omitted.end()) != omitted.end()) throw Invalid("duplicate-key");
+            }
+            omitted.resize(start);
+        }
+    };
+    template<bool filter>
+    Json Value(unsigned depth, Selection* selection, bool keep = true) {
         Space(); if (depth > contract::JsonDepth) throw Invalid("json-too-deep");
         const char c = Peek();
+        if constexpr (filter) {
+            if (keep) {
+                if (!selection->remaining) throw Invalid("json-too-many-values");
+                --selection->remaining;
+            } else if (c == '"') { SkipText(); return {}; }
+        }
         if (c == '"') return Json(String());
         if (c == '{' || c == '[') {
             ++p; Space(); const bool object = c == '{'; const char end = object ? '}' : ']';
             Json j = object ? Json::Object() : Json::Array();
             if (Peek() == end) { ++p; return j; }
+            // A decoded key belongs to exactly one group. Keep the names of
+            // discarded fields only until this particular object is closed.
+            const size_t start = filter ? selection->omitted.size() : 0;
             for (;;) {
                 Space();
                 if (object) {
                     auto key = String(); Space(); Expect(':');
-                    auto value = Value(depth + 1);
-                    if (!j.Insert(std::move(key), std::move(value))) throw Invalid("duplicate-key");
-                } else j.array.push_back(Value(depth + 1));
+                    bool include = true;
+                    if constexpr (filter) {
+                        const auto fields = selection->fields;
+                        include = keep && std::find(fields.begin(), fields.end(), key) != fields.end();
+                        if (!include) {
+                            if (selection->omitted.size() >= selection->keyLimit) throw Invalid("json-too-many-keys");
+                            selection->omitted.push_back(std::move(key));
+                        }
+                    }
+                    auto value = Value<filter>(depth + 1, selection, include);
+                    if (include && !j.Insert(std::move(key), std::move(value))) throw Invalid("duplicate-key");
+                } else {
+                    auto value = Value<filter>(depth + 1, selection, keep);
+                    if (keep) j.array.push_back(std::move(value));
+                }
                 Space(); const char sep = Take(); if (sep == end) break;
                 if (sep != ',') throw Invalid("invalid-json-separator");
             }
+            if constexpr (filter) selection->Finish(start);
             return j;
         }
         for (const std::string_view literal : {"null", "true", "false"}) {
@@ -371,6 +437,7 @@ class Reader {
             ++p; if (Peek() == '+' || Peek() == '-') ++p;
             if (!Digit()) throw Invalid("invalid-number"); while (Digit()) ++p;
         }
+        if constexpr (filter) { if (!keep) return {}; }
         Json j;
         j.type = Json::Type::Number;
         j.text = PlainText(s.substr(start), p - start, true);
@@ -378,15 +445,17 @@ class Reader {
     }
 public:
     explicit Reader(std::string_view text) : s(text) {}
-    Json Read() {
+    template<bool filter = false>
+    Json Read(std::initializer_list<std::wstring_view> fields = {}, size_t budget = 0) {
         if (s.substr(0, 3) == "\xef\xbb\xbf") p += 3;
         // Each extra sibling requires a comma. Reject a bad tail before a
         // large list expands. Commas in strings only cause an extra check.
         // All strings still pass through the strict decoder on either path.
-        const bool precheck = s.size() >= 4096 && std::count(s.begin(), s.end(), ',') >= 256;
+        const bool precheck = filter || (s.size() >= 4096 && std::count(s.begin(), s.end(), ',') >= 256);
         if (precheck) CheckEncoding();
         try {
-            auto value = Value(0);
+            Selection selection{fields, budget, budget, {}};
+            auto value = Value<filter>(0, filter ? &selection : nullptr);
             Space();
             if (p != s.size()) throw Invalid("json-trailing-data");
             return value;
@@ -666,6 +735,12 @@ Json ParseJson(std::string_view bytes, size_t maximum) {
     if (bytes.empty() || bytes.size() > maximum) throw Invalid("invalid-json-size");
     if (bytes.size() > INT_MAX) throw Invalid("text-too-large");
     return Reader(bytes).Read();
+}
+Json ParseSelectedJson(std::string_view bytes, size_t maximum,
+                       std::initializer_list<std::wstring_view> fields, size_t maxValues) {
+    if (bytes.empty() || bytes.size() > maximum) throw Invalid("invalid-json-size");
+    if (bytes.size() > INT_MAX) throw Invalid("text-too-large");
+    return Reader(bytes).Read<true>(fields, maxValues);
 }
 bool SameJson(const Json& a, const Json& b) { return Equal(a, b, 0); }
 template<class Value>

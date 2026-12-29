@@ -60,7 +60,30 @@ static HRESULT WINAPI TestApartment(LPVOID reserved,DWORD flags) {
 #define GetPaths UnexpectedSystemPaths
 #define ClassifyProgramDrive TestProgramDrive
 #define GetFileAttributesW ObservedAttributes
+#include "../src/CompanionManifest.h"
+// Model two directory entries differing only in extension case without changing NTFS settings.
+enum class Duplicate { None, Enabled, Disabled };
+static Duplicate duplicateFixture = Duplicate::None;
+namespace chain {
+static bool TestRegistryOrder(const std::wstring& root, std::vector<Record>& records, std::vector<size_t>& order,
+    RegistrationJson registration, ManifestPathFilter canRead, ManifestSnapshots* snapshots, DependencyPlan* plan) {
+    if (duplicateFixture == Duplicate::None) return ReadRegistryOrder(root, records, order, registration, canRead, snapshots, plan);
+    records = ReadRegistry(root, registration, canRead, snapshots);
+    const auto found = std::find_if(records.begin(), records.end(), [](const auto& row) { return row.id == L"org.example.tool"; });
+    if (found == records.end()) throw std::runtime_error("Missing duplicate fixture");
+    auto copy = *found;
+    copy.path.replace(copy.path.size() - 4, 4, L"JSON");
+    if (duplicateFixture == Duplicate::Disabled) {
+        copy.entry.enabled = false;
+        copy.json[L"overrides"][L"enabled"] = Json(false);
+    }
+    records.insert(found, std::move(copy));
+    return SortEntries(records, order, plan);
+}
+}
+#define ReadRegistryOrder TestRegistryOrder
 #include "../src/SetupBridge.cpp"
+#undef ReadRegistryOrder
 #undef GetFileAttributesW
 #undef ClassifyProgramDrive
 #undef GetPaths
@@ -303,6 +326,11 @@ static int CheckRedirectedImport(PCWSTR root) {
     const auto paths = BridgeTestPaths(root);
     const auto attributes = GetFileAttributesW(paths.defaultDirectory.c_str());
     REQUIRE(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+    // The parent must be refused even when the leaf is absent on the other side.
+    bool refused = false;
+    try { (void)automation::CheckPlainPath(setup::Join(paths.defaultDirectory, L"missing.json")); }
+    catch (const automation::Invalid& error) { refused = std::string_view(error.what()) == "redirected-path"; }
+    REQUIRE(refused);
     const auto source = setup::Join(root, L"sample.exe");
     REQUIRE(GetFileAttributesW(source.c_str()) != INVALID_FILE_ATTRIBUTES);
     auto pick = Json::Object(); pick[L"testSelection"] = Json(source);
@@ -1029,6 +1057,21 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(details.At(L"translations").At(L"zh-CN").At(L"description").String() == L"说明");
             REQUIRE(imageOf(L"Example Tool").find(L"iVBORw0KGgo") == 0 && imageOf(L"Example Tool") != exeImage);
             auto open = automation::ParseJson(R"({"id":"org.example.tool","field":"issuesUrl","url":"https://example.org/tool/issues"})");
+            REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0 && !commit);
+            for (auto conflict : {Duplicate::Enabled, Duplicate::Disabled}) {
+                duplicateFixture = conflict;
+                REQUIRE(call(SETUP_LIST_PROGRAMS, Json::Object()) == 0 && reply.At(L"incomplete").Bool());
+                REQUIRE(listed(L"ordinary.ps1", L"ordinary") && listed(L"工具.lnk", L"ordinary"));
+                for (const auto& file : {registration, setup::Join(registry, L"org.example.tool.JSON")}) {
+                    const auto& rows = reply.At(L"entries").array;
+                    REQUIRE(std::count_if(rows.begin(), rows.end(), [&](const auto& row) {
+                        return row.At(L"id").text == file && row.At(L"status").text == L"invalid"
+                            && !row.Has(L"revision") && !row.Has(L"candidate") && !row.Has(L"verification");
+                    }) == 1);
+                }
+                REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY && !commit);
+            }
+            duplicateFixture = Duplicate::None;
             REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == 0 && !commit);
             open[L"requireVerified"] = Json(true);
             REQUIRE(call(SETUP_OPEN_PROGRAM_LINK, open) == ERROR_RETRY);

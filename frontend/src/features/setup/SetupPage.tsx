@@ -1,11 +1,8 @@
 import { observeTextReflow, observeWrappedRow } from '../../components/textReflow'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Collapsible } from '@base-ui/react/collapsible'
-import { Radio } from '@base-ui/react/radio'
-import { RadioGroup } from '@base-ui/react/radio-group'
 import { AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleHelp, FlaskConical,
   ChevronRight, FolderOpen, Globe2, Heart, Bug, LoaderCircle, Moon, Plus, Search, Sun } from 'lucide-react'
-import { Button, ChoiceMenu, Hint, Modal, SwitchControl, TextField, Toggle } from '../../components/controls'
+import { Button, ChoiceMenu, Disclosure, DisclosureButton, DisclosurePanel, Hint, Modal, observeAccentMotion, SingleChoice, SwitchControl, TextField, Toggle } from '../../components/controls'
 import { ScrollBox } from '../../components/ScrollBox'
 import { ErrorDetails } from '../../components/ErrorDetails'
 import { NoticeToasts, createNoticeManager, type NoticeData } from '../../components/NoticeToasts'
@@ -59,6 +56,8 @@ function supportsStartupApps(version: string, chain = false) {
   const major = Number(parts[1]), minor = Number(parts[2]), patch = Number(parts[3])
   return major > 1 || (major === 1 && (minor > 0 || (!chain && patch >= 4)))
 }
+
+const protocols = ['http', 'https', 'socks5'].map(value => ({ value, label: value.toUpperCase() }))
 
 export function SetupPage({ service, host, scenarioControls, onLanguageChange, showPrograms = false }: {
   service: SetupService; host: WindowHost; scenarioControls?: React.ReactNode; onLanguageChange?: (language: string) => void; showPrograms?: boolean
@@ -565,7 +564,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         {snapshot ? <span className="version-badge">{t('setup.version', { version: snapshot.setupVersion })}</span>
           : firstRead && <span data-skeleton-wait={!showLoading || undefined} className="skeleton-bar skeleton-version" aria-hidden="true" />}</div>
         <div className="header-actions">
-          <Hint label={t('setup.project.hint')}><Button className="icon-button project-button" aria-label={t('setup.project.hint')}
+          <Hint label={t('setup.project.hint')}><Button ref={observeAccentMotion} className="icon-button project-button" aria-label={t('setup.project.hint')}
             aria-haspopup="dialog" disabled={busy || loading} onClick={() => void openLocation('project')}>
             <Heart size={18} aria-hidden="true" />
           </Button></Hint>
@@ -595,17 +594,16 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
             <Toggle label={t('ui.desktop')} checked={options.desktop} disabled={locked} onChange={value => update('desktop', value)} />
             <Toggle label={t('ui.silent')} badge={t('ui.unavailable')} checked={options.silent} disabled onChange={() => {}} />
           </div></section>
-          <section className="settings-section" aria-labelledby="proxy-title"><Collapsible.Root open={options.proxy}>
+          <section className="settings-section" aria-labelledby="proxy-title"><Disclosure open={options.proxy}>
             <div className="section-heading"><h2 ref={observeTextReflow} id="proxy-title">{t('ui.proxy')}</h2>{helpButton('ui.help.proxy')}
               <SwitchControl id="proxy-enabled" label={t('setup.option.proxy')} controls={options.proxy ? 'proxy-details' : undefined} checked={options.proxy} disabled={locked} onChange={changeProxy} /></div>
-            <Collapsible.Panel id="proxy-details" className="disclosure-panel">
+            <DisclosurePanel id="proxy-details">
               <div className="settings-card proxy-card">
                 <div className="connection-fields">
                   <div className="connection-protocol-row">
                     <div className="field protocol-field"><span id="protocol-label" data-motion-text>{t('setup.label.protocol')}</span>
-                      <RadioGroup aria-labelledby="protocol-label" className="segmented" data-protocol={options.protocol} value={options.protocol} disabled={locked} onValueChange={value => update('protocol', String(value))}>
-                        {['http', 'https', 'socks5'].map(protocol => <Radio.Root key={protocol} value={protocol} className="segment">{protocol.toUpperCase()}</Radio.Root>)}
-                      </RadioGroup>
+                      <SingleChoice segmented labelledBy="protocol-label" items={protocols} value={options.protocol}
+                        disabled={locked} onChange={value => update('protocol', value)} />
                     </div>
                   </div>
                   <div className="connection-endpoints">
@@ -613,7 +611,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                     <TextField id="proxy-port" className="port-field" label={t('setup.label.port')} value={options.port} onChange={event => update('port', event.target.value)} disabled={locked} error={fieldError('port')} errorDescriptionId="validation-message" inputMode="numeric" maxLength={5} autoComplete="off"
                       suffix={<Hint label={t(detecting ? 'ui.detect.running' : 'ui.detect')}>
                         <Button className="input-action" aria-label={t(detecting ? 'ui.detect.running' : 'ui.detect')} aria-busy={detecting}
-                          disabled={locked || detecting} focusableWhenDisabled={detecting && !locked} onClick={() => void detect()}>
+                          disabled={locked || detecting} keepFocus={detecting && !locked} onClick={() => void detect()}>
                           <span className="detect-glyph" data-phase={detectionPhase} aria-hidden="true">
                             <Search className="detect-search" size={16} /><LoaderCircle className="detect-progress" size={16} /><Check className="detect-check" size={16} />
                           </span>
@@ -636,7 +634,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                     {t(snapshot.chatRoute ? 'ui.chatroute.remove' : 'ui.chatroute.add')}</Button>
                 </div>}
               </div>
-            </Collapsible.Panel></Collapsible.Root></section>
+            </DisclosurePanel></Disclosure></section>
           <section className="settings-section" aria-labelledby="preview-title" aria-busy={checking}><div className="preview-heading"><h2 ref={observeTextReflow} id="preview-title">{t('setup.section.preview')}</h2>
               <div className="preview-actions">{showChecking && !validationDetails && <span className="preview-checking" data-motion-text>{t('ui.arguments.checking')}</span>}
                 <div className="preview-details" data-visible={!!validationDetails || undefined} inert={!validationDetails} aria-hidden={!validationDetails || undefined}>
@@ -649,9 +647,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
             <ArgumentPreview fieldRef={preview} label={t('setup.section.preview')} value={generatedArguments} text={previewText}
               invalid={invalidInput} skeleton={showChecking && !previewValue} />
           </section>
-          <Collapsible.Root className="advanced-section" open={advanced} onOpenChange={setAdvanced}>
-            <Collapsible.Trigger className="advanced-trigger" disabled={busy}><span data-motion-text>{t('setup.section.advanced')}</span><ChevronDown size={16} /></Collapsible.Trigger>
-            <Collapsible.Panel className="disclosure-panel advanced-panel">
+          <Disclosure className="advanced-section" open={advanced} onChange={setAdvanced}>
+            <DisclosureButton className="advanced-trigger" disabled={busy}><span data-motion-text>{t('setup.section.advanced')}</span><ChevronDown size={16} /></DisclosureButton>
+            <DisclosurePanel className="advanced-panel">
               <div className="settings-card advanced-card">
                 <TextField label={t('setup.label.directory')} value={options.directory} onChange={event => update('directory', event.target.value)} disabled={locked} error={fieldError('directory')} spellCheck={false}
                   labelActions={<>{helpButton('setup.hint.directory')}<Button className="text-button field-reset" disabled={locked || options.directory === defaultDirectory} onClick={() => update('directory', defaultDirectory)}>{t('setup.action.reset')}</Button></>}
@@ -675,8 +673,8 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
                   help={helpButton('ui.help.programs')} t={t} reveal={revealPrograms} onAdd={() => void chooseProgram()} onOpen={() => void openLocation('startup')}
                   onEnabled={setProgramEnabled} onDetails={inspectProgram} onError={showError} />
               </div>
-            </Collapsible.Panel>
-          </Collapsible.Root>
+            </DisclosurePanel>
+          </Disclosure>
         </>}
     </ScrollBox>
     <footer className="settings-footer">
@@ -727,10 +725,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         <Toggle label="QUIC" checked={routeQuic} disabled={busy} onChange={value => { setRouteQuic(value); setRouteError(undefined) }} />
       </div>}
       {routeOpen && routeError && <p className="field-error" role="alert" ref={observeTextReflow}>{t(routeError)}</p>}
-      {pickerOpen && <RadioGroup className="picker-list" value={selection} onValueChange={value => setSelection(String(value))} disabled={busy} aria-label={dialogTitle}>
-        {(dialog === 'program' ? samplePrograms.map(program => ({ path: program.path, name: program.name })) : (service.picker?.directories ?? []).map(path => ({ path, name: path })))
-          .map(item => <Radio.Root className="picker-item" key={item.path} value={item.path}><Radio.Indicator keepMounted className="picker-indicator"><CheckCircle2 size={16} /></Radio.Indicator><span>{item.name}</span></Radio.Root>)}
-      </RadioGroup>}
+      {pickerOpen && <SingleChoice value={selection} onChange={setSelection} disabled={busy} label={dialogTitle}
+        items={dialog === 'program' ? samplePrograms.map(({ path, name }) => ({ value: path, label: name }))
+          : (service.picker?.directories ?? []).map(path => ({ value: path, label: path }))} />}
       {dialog === 'program-details' && (inspectedProgram
         ? <ProgramDetails key={inspectedProgram.id} program={inspectedProgram} t={t} service={service}
           onSaved={revision => {

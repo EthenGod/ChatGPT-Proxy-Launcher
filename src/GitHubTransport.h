@@ -140,7 +140,14 @@ public:
     explicit Transport(DWORD budget=12000,const std::atomic<bool>* stop=nullptr,Route route=Route::System)
         : Transport(budget,stop,Proxy(route)) {}
     explicit Transport(Route route) : Transport(12000,nullptr,route) {}
-    static ULONGLONG RetryMs(Route route=Route::System) {
+    // The one-shot checker's deadline callback can run while another thread
+    // is still in WinHTTP. Reading its route must not allocate or query the environment.
+    static ULONGLONG RetryMs() noexcept {
+        const auto limit=limits.system.load(), now=GetTickCount64();
+        return limit>now ? limit-now : 0;
+    }
+    static ULONGLONG RetryMs(Route route) {
+        if (route==Route::System) return RetryMs();
         const auto limit=limits.For(Proxy(route)).load(), now=GetTickCount64();
         return limit>now ? limit-now : 0;
     }

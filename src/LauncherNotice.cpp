@@ -29,19 +29,23 @@ bool RegisterToast(DWORD* lastError=nullptr) {
     wchar_t path[MAX_PATH]{};
     const auto length = GetModuleFileNameW(nullptr, path, _countof(path));
     if (!length || length >= _countof(path) || path[1] != L':' || path[2] != L'\\') return false;
-    const std::wstring server = std::wstring(L"Software\\Classes\\CLSID\\") + ClassId + L"\\LocalServer32";
-    const std::wstring app = std::wstring(L"Software\\Classes\\AppUserModelId\\") + AppId;
-    const auto set = [lastError](const std::wstring& key, PCWSTR name, const std::wstring& value) {
+    // Every field except the module is fixed. Keep the frequent, already
+    // registered case allocation-free, including the command comparison.
+    wchar_t server[128], app[128], command[MAX_PATH+32];
+    if (swprintf_s(server,L"Software\\Classes\\CLSID\\%s\\LocalServer32",ClassId)<0 ||
+        swprintf_s(app,L"Software\\Classes\\AppUserModelId\\%s",AppId)<0 ||
+        swprintf_s(command,L"\"%s\" --activate",path)<0) return false;
+    const auto set = [lastError](PCWSTR key, PCWSTR name, PCWSTR value) {
         wchar_t existing[MAX_PATH+32];
+        const auto size=static_cast<DWORD>((wcslen(value)+1)*sizeof(wchar_t));
         DWORD bytes=sizeof(existing);
-        if (RegGetValueW(HKEY_CURRENT_USER,key.c_str(),name,RRF_RT_REG_SZ,nullptr,existing,&bytes)==ERROR_SUCCESS &&
-            bytes==(value.size()+1)*sizeof(wchar_t) && value==existing) return true;
-        const auto status=RegSetKeyValueW(HKEY_CURRENT_USER,key.c_str(),name,REG_SZ,value.c_str(),
-            static_cast<DWORD>((value.size()+1)*sizeof(wchar_t)));
+        if (RegGetValueW(HKEY_CURRENT_USER,key,name,RRF_RT_REG_SZ,nullptr,existing,&bytes)==ERROR_SUCCESS &&
+            bytes==size && bytes<=sizeof(existing) && !memcmp(existing,value,bytes)) return true;
+        const auto status=RegSetKeyValueW(HKEY_CURRENT_USER,key,name,REG_SZ,value,size);
         if (lastError) *lastError=status;
         return status==ERROR_SUCCESS;
     };
-    return set(server, nullptr, std::wstring(L"\"") + path + L"\" --activate")
+    return set(server, nullptr, command)
         && set(app, L"CustomActivator", ClassId)
         && set(app, L"DisplayName", l10n::Text("common.launcher"));
 }
@@ -120,7 +124,11 @@ struct Click final : RuntimeClass<RuntimeClassFlags<ClassicCom>, INotificationAc
             result=std::move(parsed);
             summaryOnly=summary;
             delivered=true;
-            if (!SetEvent(ready)) { delivered=false; return E_FAIL; }
+            if (!SetEvent(ready)) {
+                delivered=summaryOnly=false;
+                parsed=std::move(result); // Drop the rejected payload after releasing the lock.
+                return E_FAIL;
+            }
             return S_OK;
         } catch (...) { return E_OUTOFMEMORY; }
     }
@@ -153,8 +161,15 @@ bool LightTheme() noexcept {
     return RegGetValueW(HKEY_CURRENT_USER,l10n::PreferenceKey,L"LightTheme",RRF_RT_REG_DWORD,
         nullptr,&light,&size) == ERROR_SUCCESS && light == 1;
 }
+struct Runtime {
+    Runtime() { winrt::init_apartment(winrt::apartment_type::single_threaded); }
+    ~Runtime() { winrt::uninit_apartment(); }
+    Runtime(const Runtime&)=delete;
+    Runtime& operator=(const Runtime&)=delete;
+};
 }
 // Tests substitute delivery and click callbacks without touching Windows notifications.
+template<class Apartment=Runtime>
 static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Receive) receive) {
     if (argc < 2) return 20;
     const std::wstring_view mode = argv[1];
@@ -164,11 +179,15 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
     }
     if (mode==L"--record") {
         Report event;
-        if (argc!=3 || !Decode(argv[2],event)) return 20;
-        return journal::Record(event) ? 0 : 50;
+        PayloadRows rows;
+        if (argc!=3 || !DecodeSummary(argv[2],event,&rows)) return 20;
+        return journal::Record(event,{},&rows) ? 0 : 50;
     }
     const bool sample = mode == L"--preview-chain" || mode == L"--preview-launch";
     const bool previewLight = sample && argc == 3 && !wcscmp(argv[2],L"--light");
+    // Reject malformed commands before entering WinRT. Keep the apartment
+    // alive through delivery, any fallback window and its final cleanup.
+    std::optional<Apartment> apartment;
     Report report;
     if (sample) {
         if (argc > 2 && !previewLight) return 20;
@@ -177,9 +196,10 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
             ? L"v1|3|0|3|Workspace Sync;timeout-running;ready-timeout;2;15000|Local Tools;failed;runtime-missing;1;18|Quick Notes;skipped-dependency;dependency-unavailable;0;0"
             : L"v1|0|1168|0";
         if (!Decode(fixture,report)) return 20;
+        apartment.emplace();
     } else {
-        l10n::Initialize();
         if (mode == L"--activate" && (argc == 2 || (argc == 3 && !_wcsicmp(argv[2],L"-Embedding")))) {
+            apartment.emplace();
             bool summaryOnly = false;
             const auto received=receive(report,summaryOnly);
             if (FAILED(received)) {
@@ -187,23 +207,26 @@ static int RunWith(int argc,PWSTR* argv,decltype(&SendToast) send,decltype(&Rece
                 return 50;
             }
             if (summaryOnly) return 0;
+            l10n::Initialize();
         } else if (mode == L"--notify" && argc == 3) {
             const std::wstring_view payload=argv[2];
-            if (!DecodeSummary(payload,report)) {
+            PayloadRows rows;
+            if (!DecodeSummary(payload,report,&rows)) {
                 journal::Diagnostic(Event::InvalidPayload,ERROR_INVALID_DATA);
                 return 20;
             }
+            apartment.emplace();
+            l10n::Initialize();
             View summary;
             summary.title=Title(report);
             const auto delivery=send(payload,summary);
             // Dispatch the notification before optional disk I/O. Activation,
             // fallback summaries and previews never repeat the original failure.
-            if (delivery.Sent()) {
-                journal::Record(report,delivery,payload);
-                return 0;
-            }
-            if (report.total && !Decode(payload,report)) return 20;
-            journal::Record(report,delivery);
+            // The fallback view may run out of memory while copying private
+            // strings. Log the redacted failure before allocating that view.
+            journal::Record(report,delivery,&rows);
+            if (delivery.Sent()) return 0;
+            if (report.total) report.items=rows.Details();
         } else return 20;
     }
     const auto view = Present(std::move(report));
@@ -233,8 +256,6 @@ int WINAPI wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int) tr
             notice::journal::Diagnostic(notice::journal::Event::InitializationFailed,code);
     };
     try {
-        winrt::init_apartment(winrt::apartment_type::single_threaded);
-        struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
         return notice::Run(argc,argv.get());
     } catch (const winrt::hresult_error& e) {
         failed(static_cast<DWORD>(e.code().value));

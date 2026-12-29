@@ -1,0 +1,35 @@
+[package]
+name = "launcher-setup-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+license = "GPL-3.0-only"
+
+[features]
+default = []
+test-harness = ["windows-sys/Win32_Storage_FileSystem"]
+ui-prototype = ["test-harness"]
+program-sample = ["ui-prototype"]
+# Opt-in consumer contract. Normal core tests have no EXE or resource compiler requirement.
+host-contract = ["test-harness", "dep:embed-resource", "dep:serde_json", "dep:sha2", "windows-sys/Win32_System_LibraryLoader"]
+
+[[example]]
+name = "setup-host-contract"
+path = "../../tests/rust/setup_host_contract.rs"
+required-features = ["host-contract"]
+
+[build-dependencies]
+cc = "1"
+embed-resource = { version = "3.0.12", optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.11.1", optional = true }
+
+[dependencies]
+toml_edit = "0.25.19"
+sha2 = "0.11.1"
+uuid = { version = "1.29.2", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Environment"] }

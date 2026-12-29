@@ -11,6 +11,18 @@ using automation::Json;
 inline constexpr wchar_t Repository[]=L"EthenGod/ChatGPT-Proxy-Launcher";
 inline const std::wstring Base=std::wstring(L"/repos/")+Repository;
 inline constexpr wchar_t Attachment[]=L"launcher.update.json";
+// Project only public GitHub metadata. The release policy and legacy digest
+// remain exact. Eight releases with 128 assets of six fields fit in 8192
+// values. Also bound the expanded size of unexpected, deeply nested arrays.
+inline Json UpdateMetadata(std::string_view bytes) {
+    Require(bytes.substr(0,3)!="\xef\xbb\xbf");
+    return automation::ParseSelectedJson(bytes, api::MaxMetadata, {
+        L"id", L"full_name", L"owner", L"private", L"disabled", L"archived",
+        L"url", L"tag_name", L"prerelease", L"draft", L"immutable", L"published_at",
+        L"assets", L"name", L"state", L"size", L"digest",
+        L"ref", L"object", L"type", L"sha", L"commit", L"status", L"base_commit", L"merge_base_commit"
+    }, 8192);
+}
 struct Release {
     std::wstring tag, important;
     bool preview=false;
@@ -118,7 +130,7 @@ Release Inspect(const Json& data, Get& get, std::wstring_view compared={}, Polic
     const bool historical=!item && version.Compare(Version(L"1.4.2"))<=0;
     if (historical && compared.empty()) return r;
     if (!historical) Require(data.At(L"immutable").Bool());
-    auto metadata=[&](const std::wstring& url){return api::Document(get(url,api::Format::Metadata),api::MaxMetadata);};
+    auto metadata=[&](const std::wstring& url){return UpdateMetadata(get(url,api::Format::Metadata));};
     auto ref=api::TagRef(metadata,Base,r.tag);
     const auto& target=ref.At(L"object");
     const auto now=GetTickCount64();
@@ -151,7 +163,7 @@ template<class Get>
 Recommendation Check(Get& get,const std::wstring& installed,bool preview,bool onlyImportant,
                      const std::wstring& branch={},const std::wstring& installedFix={},PolicyCache* cache=nullptr) {
     Require(Branch(branch));
-    auto metadata=[&](const std::wstring& path){return api::Document(get(Base+path,api::Format::Metadata),api::MaxMetadata);};
+    auto metadata=[&](const std::wstring& path){return UpdateMetadata(get(Base+path,api::Format::Metadata));};
     preview=preview && !onlyImportant;
     const bool list=preview || !branch.empty();
     // The worker only reads a public path in our fixed repository. Its future joins before

@@ -41,6 +41,37 @@ function Get-Placeholders([string]$Text) {
 function Escape-Cpp([string]$Text) {
     return $Text.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
 }
+function Test-CatalogOutput([string]$Path, [switch]$Directory) {
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException] { return $false }
+    if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Redirected localization output: $Path" }
+    if ([bool]($attributes -band [IO.FileAttributes]::Directory) -ne $Directory.IsPresent) {
+        throw "Unexpected localization output type: $Path"
+    }
+    return $true
+}
+function Write-CatalogBytes([string]$Path, [byte[]]$Bytes) {
+    # Cargo watches the header timestamp. Compare exact bytes, including the BOM and last newline.
+    $existing = Test-CatalogOutput $Path
+    if ($existing) {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+        try {
+            if ($reader.BaseStream.Length -eq $Bytes.Length -and
+                [Linq.Enumerable]::SequenceEqual($Bytes, $reader.ReadBytes($Bytes.Length))) { return }
+        } finally { $reader.Dispose() }
+    }
+    # Publish a complete file, without truncating other hard links to the previous output.
+    $temporary = [IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), [IO.Path]::GetRandomFileName())
+    $file = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        try { $file.Write($Bytes, 0, $Bytes.Length) } finally { $file.Dispose() }
+        if ($existing) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $Path) }
+    } catch {
+        [IO.File]::Delete($temporary)
+        throw
+    }
+}
 $directory = Join-Path $ProjectRoot 'locales'
 $manifest = Read-CatalogJson (Join-Path $directory 'languages.json')
 Check-Fields $manifest @('schemaVersion','languages') 'languages.json'
@@ -108,6 +139,7 @@ $downloadJson = ConvertTo-Json -InputObject $download -Depth 5 -Compress
 $downloadJson = [regex]::Replace($downloadJson, "[^\x20-\x7e]|'", [Text.RegularExpressions.MatchEvaluator]{ param($match) '\u{0:x4}' -f [int][char]$match.Value })
 $generated = "    # BEGIN GENERATED LOCALES`n    `$setupLocales = ConvertFrom-Json -InputObject @'`n$downloadJson`n'@`n    # END GENERATED LOCALES"
 $setupPath = Join-Path $ProjectRoot 'setup.ps1'
+if ($Generate) { $null = Test-CatalogOutput $setupPath }
 $setupText = [IO.File]::ReadAllText($setupPath).Replace("`r`n", "`n")
 foreach ($match in [regex]::Matches($setupText, "Get-SetupText '(download\.[a-z0-9.]+)'")) {
     if ($match.Groups[1].Value -cnotin $keys) { throw "Unknown downloader message: $($match.Groups[1].Value)" }
@@ -143,11 +175,11 @@ function Write-NativeCatalog([string]$Path, [string[]]$NativeKeys) {
     $lines.Add('};')
     $lines.Add('inline constexpr size_t Fallback = ' + $baselineIndex + ';')
     $lines.Add('}')
-    [IO.File]::WriteAllLines($Path, $lines, (New-Object Text.UTF8Encoding($false)))
+    Write-CatalogBytes $Path ($strictUtf8.GetBytes(($lines -join "`r`n") + "`r`n"))
 }
 if ($Generate) {
     $work = Join-Path $ProjectRoot 'work'
-    $null = [IO.Directory]::CreateDirectory($work)
+    if (!(Test-CatalogOutput $work -Directory)) { $null = [IO.Directory]::CreateDirectory($work) }
     # React translates ui.* keys, including save results sent by the bridge.
     # The isolated port detector also formats its source name on the native side.
     $nativeKeys = @($keys | Where-Object { $_ -notlike 'notice.*' -and $_ -notlike 'download.*' -and ($_ -notlike 'ui.*' -or $_ -ceq 'ui.detect.fixture') })
@@ -155,6 +187,6 @@ if ($Generate) {
     Write-NativeCatalog (Join-Path $work 'NoticeLocalizationData.h') @($keys | Where-Object { $_ -like 'notice.*' -or $_ -like 'common.*' -or $_ -like 'feedback.*' })
     Write-NativeCatalog (Join-Path $work 'LocalizationData.h') $nativeKeys
     Write-NativeCatalog (Join-Path $work 'LauncherLocalizationData.h') @($keys | Where-Object { $_ -like 'common.*' })
-    if ($expectedSetup -cne $setupText) { [IO.File]::WriteAllText($setupPath, $expectedSetup.Replace("`n", "`r`n"), (New-Object Text.UTF8Encoding($false))) }
+    if ($expectedSetup -cne $setupText) { Write-CatalogBytes $setupPath ($strictUtf8.GetBytes($expectedSetup.Replace("`n", "`r`n"))) }
 }
 Write-Output "PASS localization: $($catalogs.Count) languages, $($keys.Count) messages; keys and placeholders validated"

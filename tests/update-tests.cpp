@@ -2,11 +2,264 @@
 #include "MemoryFault.h"
 #include "../src/UpdateRuntime.h"
 #include "../src/UpdateRepair.h"
+#include "GuardedInput.h"
+#include <atomic>
 #include <cstdio>
 #include <chrono>
+#include <thread>
 
 #define TEST(x) do { if (!(x)) { printf("FAIL updates line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 namespace {
+int MetadataChecks(bool benchmark) {
+    using namespace updates;
+    const auto rejected=[](std::string_view bytes) {
+        try { UpdateMetadata(bytes); } catch (const automation::Invalid&) { return true; }
+        return false;
+    };
+    // Unused values are untrusted, including escape sequences, nested objects
+    // and names that become duplicates only after decoding.
+    GuardedInput guard;
+    for (bool end : {false,true}) {
+        for (auto invalid : {
+            R"({"id":1,"\u0069d":2})", R"({"x":"ok","\u0078":null})",
+            R"({"body":[{"name":0,"name":1}]})", R"({"body":"\u0000"})",
+            R"({"body":"\ud800"})", R"({"body":"\udc00"})", R"({"body":1.})",
+            R"({"body":"\ud800\ud800"})", R"({"body":"\ud800\ue000"})", R"({"body":"\ud800😀"})",
+            R"({"body":"bad\k"})", R"({"body":[1,]})", R"({"body":10}!)",
+            "{\"body\":\"\xc0\x80\"}", "{\"body\":\"\x1e\"}", "\xef\xbb\xbf{}"
+        }) TEST(rejected(guard.Place(invalid,end)));
+        for (size_t n=0;n<65;++n) {
+            const auto wire=R"({"id":42,"body":")"+std::string(n,'a')+R"(\r\n\"\\\/中文😀","author":{"id":99}})";
+            const auto projected=UpdateMetadata(guard.Place(wire,end));
+            TEST(projected.object.size()==1 && projected.At(L"id").Integer(42,42)==42);
+            TEST(rejected(guard.Place(wire.substr(0,wire.find("中文")+1),end)));
+        }
+    }
+    // Mutate and truncate a discarded subtree. The projection must reject
+    // everything rejected by the full reader, including corrupt UTF-8.
+    std::string nested=R"({"id":8,"body":{"x":"中文\\\/\uD83D\uDE00\n","y":[1,-2.3E+2,true,false,null,{"x":1}]}})";
+    auto agrees=[&](std::string_view wire) {
+        try { (void)api::Document(wire,api::MaxMetadata); }
+        catch (const automation::Invalid&) { return rejected(wire); }
+        return !rejected(wire);
+    };
+    for (size_t i=0;i<nested.size();++i) {
+        TEST(agrees(guard.Place(std::string_view(nested).substr(0,i),true)));
+        const auto original=nested[i];
+        for (char c : {'\0','\x1f','"', '\\', '0', 'u','[','}',',',':','\x80','\xff'}) {
+            nested[i]=c;
+            TEST(agrees(guard.Place(nested,i%2==0)));
+        }
+        nested[i]=original;
+    }
+    // An omitted key in the parent stays live across sorting and growth in
+    // the nested object. The same key in a sibling is legal.
+    TEST(rejected(R"({"x":0,"body":{"z":1,"y":2,"x":3,"w":4,"v":5},"\u0078":2})"));
+    TEST(UpdateMetadata(R"({"body":{"x":1},"author":{"x":2},"id":3})").object.size()==1);
+    TEST(rejected("{\"body\":"+std::string(17,'[')+"0"+std::string(17,']')+"}"));
+    TEST(rejected(std::string(api::MaxMetadata,' ')+"{}"));
+    std::string many="["; for (int i=0;i<8191;++i) many+="0,";
+    TEST(rejected(many+"0]"));
+    many.back()=']';
+    TEST(UpdateMetadata(many).array.size()==8191);
+    std::string wide=R"({"body":{)";
+    for (size_t i=0;i<8192;++i) wide+='"'+std::to_string(i)+"\":0,";
+    wide.back()='}'; wide+='}';
+    try { UpdateMetadata(wide); TEST(false); }
+    catch (const automation::Invalid& e) { TEST(std::string_view(e.what())=="json-too-many-keys"); }
+    const auto longBody=R"({"id":1,"body":")"+std::string(65536,'x')+R"(\ud83d\ude00"})";
+    {
+        memory_fault::Scope count;
+        const auto one=UpdateMetadata(longBody);
+        TEST(one.object.size()==1 && memory_fault::bytes<4096);
+    }
+    {
+        auto release=automation::ParseJson(R"({"id":1,"name":"x","url":"y","tag_name":"v1.0.0","immutable":true,"prerelease":false,"draft":false,"published_at":"z","assets":[]})");
+        const auto asset=automation::ParseJson(R"({"id":1,"name":"x","url":"y","size":9,"state":"uploaded","digest":"z","uploader":{"id":2}})");
+        release[L"assets"].array.assign(128,asset);
+        auto full=Json::Array(); full.array.assign(8,release);
+        const auto wire=automation::WriteJson(full);
+        const auto result=UpdateMetadata(wire);
+        TEST(result.array.size()==8 && result.array.back().At(L"assets").array.size()==128);
+    }
+    // The same compact input must not expand into thousands of ignored nodes.
+    const auto extra="{\"body\":"+many+",\"tag_name\":\"v1.5.3\"}";
+    {
+        memory_fault::Scope count;
+        const auto one=UpdateMetadata(extra);
+        TEST(one.object.size()==1 && memory_fault::bytes<4096);
+    }
+    const auto sample=R"({"id":1,"assets":[{"name":"a"}],"body":"\ud83d\ude00","uploader":{"login":"ignored"}})";
+    size_t calls=0;
+    { memory_fault::Scope count; (void)UpdateMetadata(sample); calls=memory_fault::calls; }
+    for (size_t at=0;at<calls;++at) {
+        bool failed=false;
+        try { memory_fault::Scope fail(static_cast<std::ptrdiff_t>(at)); (void)UpdateMetadata(sample); }
+        catch (const std::bad_alloc&) { failed=true; }
+        TEST(failed);
+    }
+    TEST(UpdateMetadata(sample).At(L"assets").array.at(0).At(L"name").String()==L"a");
+    puts("PASS update metadata: guarded input, skipped UTF-8, duplicates, depth, expansion budget and allocation failures");
+    if (!benchmark) return 0;
+    auto row=automation::ParseJson(R"({"tag_name":"v1.5.3","id":1,"prerelease":false,"draft":false,"immutable":true,"published_at":"2026-10-01T01:02:03Z","url":"https://api.github.com/repos/example/example/releases/1","assets":[]})");
+    row[L"body"]=Json(std::wstring(8192,L'a')+L"\r\n## 修复\n");
+    const auto author=automation::ParseJson(R"({"login":"fixture","id":43,"avatar_url":"https://example.invalid/avatar","type":"User","site_admin":false})");
+    row[L"author"]=author;
+    for (const auto name : {L"ChatGPTLauncherSetup.exe", L"ChatGPTProxyLauncher.exe", L"source.zip", L"SHA256SUMS.txt"}) {
+        auto file=automation::ParseJson(R"({"id":8,"size":256,"state":"uploaded","download_count":1,"content_type":"application/octet-stream"})");
+        file[L"name"]=Json(name); file[L"uploader"]=author;
+        file[L"digest"]=Json(L"sha256:"+std::wstring(64,L'a'));
+        row[L"assets"].array.emplace_back(std::move(file));
+    }
+    auto page=Json::Array(); page.array.assign(8,row);
+    const auto input=automation::WriteJson(page);
+    for (const bool selected : {false,true}) {
+        std::array<double,31> samples{};
+        size_t allocations=0, bytes=0;
+        for (auto& sampleUs : samples) {
+            const auto start=std::chrono::steady_clock::now();
+            {
+                memory_fault::Scope count;
+                const auto result=selected?UpdateMetadata(input):api::Document(input,api::MaxMetadata);
+                TEST(result.array.size()==8 && result.array.back().At(L"assets").array.size()==4 &&
+                     result.array.back().Has(L"body")!=selected);
+                allocations=memory_fault::calls; bytes=memory_fault::bytes;
+            }
+            sampleUs=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+        }
+        std::sort(samples.begin(),samples.end());
+        printf("UPDATE metadata selected=%d input=%zu median_us=%.2f allocations=%zu requested=%zu\n",
+               int(selected),input.size(),samples[samples.size()/2],allocations,bytes);
+    }
+    return 0;
+}
+int DeadlineChecks() {
+    // Simulate a slow notification after the network already succeeded. A
+    // delayed callback and the watchdog must not mark this channel up to date.
+    using updates::CheckAttempt;
+    const CheckAttempt attempt{1000};
+    TEST(attempt.Remaining(1000)==5000 && attempt.Remaining(1500)==4500);
+    TEST(attempt.Remaining(5999)==1 && !attempt.Remaining(6000) && !attempt.Remaining(6001));
+    const updates::Schedule schedule{L"Last.Important",24,false,true};
+    constexpr ULONGLONG now=200000;
+    std::map<std::wstring,ULONGLONG> state;
+    const auto save=[&](PCWSTR name,ULONGLONG value) { state[name]=value; };
+    const auto read=[&](PCWSTR name) { return state.at(name); };
+    ULONGLONG rate=0;
+    auto saveRate=[&](ULONGLONG value) { rate=value; };
+    const auto timeout=[&](ULONGLONG time) { CheckAttempt::Failure(time,0,0,true,save,saveRate); };
+    timeout(now);
+    TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
+    state.clear();
+    attempt.Finish(schedule,6000,now,save,timeout);
+    TEST(state.size()==2 && read(L"Retry")==now+300 && read(L"Failures")==1);
+    state[schedule.last]=now-86400;
+    state[L"Last"]=now-400;
+    attempt.Finish(schedule,6100,now,save,timeout);
+    TEST(read(schedule.last)==now-86400 && read(L"Last")==now-400);
+    TEST(!updates::Scheduled(schedule,now+299,read) && updates::Scheduled(schedule,now+300,read));
+    attempt.Finish(schedule,5999,now+300,save,timeout);
+    TEST(read(schedule.last)==now+300 && read(L"Last")==now+300 && !read(L"Retry") && !read(L"Failures"));
+    TEST(!updates::Scheduled(schedule,now+300,read) && updates::Scheduled(schedule,now+300+86400,read));
+    TEST(!rate);
+    for (const auto until : {0ULL,1ULL,now+3600,static_cast<ULONGLONG>(LLONG_MAX)}) {
+        char buffer[40];
+        auto value=automation::Json::Object(); value[L"until"]=automation::Json::Number(until);
+        const auto encoded=automation::WriteJson(value);
+        memory_fault::Scope fail(0);
+        TEST(updates::RateBytes(until,buffer)==encoded && updates::DecodeRate(encoded)==until &&
+            !updates::api::Transport::RetryMs() && !memory_fault::calls);
+    }
+    for (const auto malformed : {"","{\"until\":0x1}\n","{\"until\":01}\n","{\"until\":}\n",
+            "{\"until\":-1}\n","{\"until\":9223372036854775808}\n","{\"until\":18446744073709551616}\n",
+            "{\"until\":5,\"until\":50}\n","{\"until\":6}\nX","{\"until\":7}"})
+        TEST(!updates::DecodeRate(malformed));
+    {
+        // Real mutex, private test storage. A later short limit cannot replace
+        // a concurrent longer one, even under allocation failure.
+        updates::RateWriter writer;
+        unsigned writes=0;
+        ULONGLONG limit=0;
+        const auto extend=[&](ULONGLONG next) {
+            return writer.Extend(now,next,[&]{return limit;},[&](ULONGLONG value) {
+                limit=value; ++writes; return true;
+            });
+        };
+        TEST(!extend(now+1) && !writes);
+        writer.gate.Reset(CreateMutexW(nullptr,FALSE,nullptr));
+        TEST(writer.gate);
+        {
+            memory_fault::Scope fail(0);
+            TEST(extend(now+3600) && extend(now+60) && limit==now+3600 && writes==1);
+            TEST(!extend(now) && !extend(now+86401) && writes==1 && !memory_fault::calls);
+        }
+        limit=now+86401; // Damaged timestamp or backward clock jump.
+        TEST(extend(now+60) && limit==now+60 && writes==2);
+        TEST(WaitForSingleObject(writer.gate.value,0)==WAIT_OBJECT_0);
+        bool saved=false;
+        std::thread busy([&]{ saved=extend(now+120); });
+        busy.join();
+        TEST(ReleaseMutex(writer.gate.value) && !saved && writes==2);
+        std::thread abandoned([&]{ WaitForSingleObject(writer.gate.value,2000); });
+        abandoned.join();
+        TEST(extend(now+180) && writes==3);
+        std::thread setup([&]{ extend(now+3600); });
+        extend(now+300);
+        setup.join();
+        TEST(limit==now+3600);
+    }
+    // The timer, a delayed success and an exception following a rate-limited
+    // peer must never cut that peer's retry window short. No real registry.
+    state[schedule.last]=now-86400;
+    CheckAttempt::Failure(now,0,3599001,true,save,saveRate);
+    TEST(rate==now+3600 && read(L"Retry")==rate && read(L"Failures")==1);
+    TEST(!updates::Scheduled(schedule,rate-1,read) && updates::Scheduled(schedule,rate,read));
+    TEST(read(schedule.last)==now-86400 && read(L"Last")==now+300);
+    CheckAttempt::Failure(now,4,1000,true,save,saveRate);
+    TEST(rate==now+1 && read(L"Retry")==now+960 && read(L"Failures")==5);
+    CheckAttempt::Failure(now,0,0,false,save,saveRate);
+    TEST(read(L"Retry")==now+60 && read(L"Failures")==1);
+    CheckAttempt::Failure(now,ULLONG_MAX,0,true,save,saveRate);
+    TEST(read(L"Retry")==now+3840 && read(L"Failures")==7);
+    CheckAttempt::Failure(now,0,ULLONG_MAX,false,save,saveRate);
+    TEST(rate==now+86400 && read(L"Retry")==rate);
+
+    // Use real timer delivery, cancellation and callback draining without
+    // running the updater's process exit, network or registry code.
+    struct Probe {
+        automation::Handle fired{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        automation::Handle finish{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        std::atomic<unsigned> calls{0};
+        std::atomic<bool> returned{false};
+    } probe;
+    TEST(probe.fired && probe.finish);
+    const auto callback = [](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
+        auto& test = *static_cast<Probe*>(context);
+        ++test.calls;
+        SetEvent(test.fired.value);
+        if (WaitForSingleObject(test.finish.value, 5000) == WAIT_OBJECT_0) test.returned = true;
+    };
+    for (int run = 0; run < 64; ++run) {
+        updates::CheckDeadline cancelled(callback, &probe);
+        TEST(cancelled);
+        if (run%2) {
+            cancelled.Stop();
+            TEST(!cancelled);
+            cancelled.Stop();
+        }
+    }
+    TEST(!probe.calls && WaitForSingleObject(probe.fired.value, 0) == WAIT_TIMEOUT);
+    {
+        updates::CheckDeadline expires(callback, &probe, 5);
+        TEST(expires && WaitForSingleObject(probe.fired.value, 5000) == WAIT_OBJECT_0);
+        TEST(probe.calls == 1 && !probe.returned && SetEvent(probe.finish.value));
+        expires.Stop();
+        TEST(!expires && probe.returned);
+    }
+    TEST(probe.calls == 1 && probe.returned);
+    puts("PASS one-shot check deadline: cancellation, timeout, callback drained before context release");
+    return 0;
+}
 int ScheduleChecks() {
     using namespace updates;
     for (const auto bad : {FILE_ATTRIBUTE_OFFLINE,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT,
@@ -99,6 +352,14 @@ int RepairTrigger() {
     check(11);
     TEST(roots==2 && starts==1 && !unexpected);
     TEST(Backoff(1000,1300,300) && !Backoff(1000,1301,300) && !Backoff(1000,1000,300));
+    const auto read = [&](PCWSTR name) { return !wcscmp(name, L"Desktop") ? previous : retry; };
+    // Two launchers passed the original check. After acquiring the deployment
+    // lock the second helper must respect either result from the first one.
+    TEST(RepairDue(11,read));
+    retry = Now() + 120;
+    TEST(!RepairDue(11,read));
+    retry = 0; previous = 11;
+    TEST(!RepairDue(11,read) && RepairDue(12,read));
     // Simulate arbitrary taskbar time without launching a repair or sleeping.
     PendingRepair pending;
     unsigned checked = 0, clocks = 0, waits = 0;
@@ -202,6 +463,8 @@ int wmain(int argc,wchar_t** argv) {
     if (argc==7 && !wcscmp(argv[1],L"--resources")) return Resources(argv[2],argv[3],argv[4],argv[5],argv[6]);
     const bool benchmark=argc==2 && !wcscmp(argv[1],L"--benchmark");
     TEST(benchmark || argc==1);
+    TEST(MetadataChecks(benchmark)==0);
+    TEST(DeadlineChecks()==0);
     TEST(ScheduleChecks()==0);
     TEST(RepairTrigger()==0);
     using namespace updates;
@@ -362,6 +625,17 @@ int wmain(int argc,wchar_t** argv) {
     const auto proof=policies.Read(channel,currentRef,GetTickCount64());
     TEST(proof.commit==commit(1) && policies.Read(channel,currentRef,proof.fetched+600000).commit.empty());
     TEST(!proof.fetched || policies.Read(channel,currentRef,proof.fetched-1).commit.empty());
+    auto& ownerId=routes.at(Base)[L"owner"][L"id"];
+    ownerId=Json::Number(1);
+    TEST(rejected(refresh));
+    ownerId=Json::Number(168217836);
+    latest[L"url"]=Json(L"https://example.invalid/releases/1");
+    TEST(rejected(refresh));
+    latest=stable;
+    auto& refName=routes.at(Base+L"/git/ref/tags/v1.5.3")[L"ref"];
+    refName=Json(L"refs/tags/v1.5.2");
+    TEST(rejected(refresh));
+    refName=Json(L"refs/tags/v1.5.3");
     latest[L"immutable"]=Json(false);
     TEST(rejected(refresh));
     latest=stable;

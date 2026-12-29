@@ -119,6 +119,39 @@ void TestGroup(SOCKET proxy,bool measure,bool small=false) {
         const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         printf("%s_cycles=%llu elapsed_ms=%.2f relay_cycles=%llu\n",
             small?"short":"duplex32MiB",cycles,ms,relayCycles()-relays);
+        if(small) {
+            // A download may be followed by a long stream of small messages.
+            // Keep the connection alive across the switch, then measure the
+            // worker threads alone across the buffer cleanup timeout.
+            const std::string bulk(65536,'b');
+            for(auto& f:flows)f.exchange(bulk);
+            const Snapshot peak;
+            for(int i=0;i<16;++i)for(auto& f:flows)f.exchange(data);
+            Sleep(120);
+            const Snapshot tail;
+            const auto quiet=relayCycles();
+            Sleep(1150);
+            printf("burst_privateKiB=%zu tail_privateKiB=%zu tail_idle_cycles=%llu\n",
+                peak.mem.PrivateUsage/1024,tail.mem.PrivateUsage/1024,relayCycles()-quiet);
+            // A medium-sized stream should not keep a full bulk buffer per
+            // worker. Then let a second burst expire before a lone keepalive.
+            const std::string medium(4096,'m');
+            for(auto& f:flows)f.exchange(bulk);
+            for(int i=0;i<16;++i)for(auto& f:flows)f.exchange(medium);
+            Sleep(120);
+            const Snapshot mediumTail;
+            for(auto& f:flows)f.exchange(bulk);
+            Sleep(1250);
+            const Snapshot released;
+            for(auto& f:flows)f.exchange(data);
+            Sleep(120);
+            const Snapshot keepalive;
+            const auto resumed=relayCycles();
+            Sleep(1150);
+            printf("medium_privateKiB=%zu released_privateKiB=%zu keepalive_privateKiB=%zu keepalive_idle_cycles=%llu\n",
+                mediumTail.mem.PrivateUsage/1024,released.mem.PrivateUsage/1024,
+                keepalive.mem.PrivateUsage/1024,relayCycles()-resumed);
+        }
     }
     for(auto& f:flows)f.close();
 }
@@ -192,6 +225,43 @@ void FailureCases(SOCKET proxy) {
         }
         client.join();
         CHECK(!connected);
+    }
+    // Fill the shared buffer from the request side. The very first response
+    // is now bulk-sized. A subsequent empty read must not hide that reply.
+    // Exercise both directions past the burst limit with distinct tails.
+    {
+        TcpPair f;
+        f.open(proxy,false);
+        const std::string warm(4*Buffer::bulk,'w');
+        SendBytes(f.app,warm);
+        ExpectBytes(f.server,warm);
+        const std::string first(Buffer::bulk,'r');
+        SendBytes(f.server,first);
+        ExpectBytes(f.app,first);
+        for(int i=0;i<100 && !route::ReadShared(f.counts.response);++i)Sleep(5);
+        CHECK(route::ReadShared(f.counts.response)==1);
+        int small=32768;
+        for(SOCKET socket : {f.app.s,f.server.s})
+            CHECK(!setsockopt(socket,SOL_SOCKET,SO_RCVBUF,reinterpret_cast<char*>(&small),sizeof(small)));
+        const auto payload=[](int blocks,char marker) {
+            std::string bytes(blocks*Buffer::bulk,' ');
+            for(size_t i=0;i<bytes.size();++i)bytes[i]=static_cast<char>((i/Buffer::bulk+i+marker)%251);
+            return bytes;
+        };
+        const std::string up=payload(63,'u')+"upload end";
+        const std::string down=payload(65,'d')+"download end";
+        std::thread upload([&]{ SendBytes(f.app,up);CHECK(!shutdown(f.app,SD_SEND)); });
+        std::thread download([&]{ SendBytes(f.server,down);CHECK(!shutdown(f.server,SD_SEND)); });
+        Sleep(100); // Both peers temporarily stop draining the relay.
+        std::thread readUp([&]{ ExpectBytes(f.server,up); });
+        ExpectBytes(f.app,down);
+        upload.join();
+        download.join();
+        readUp.join();
+        char end;
+        CHECK(!recv(f.app,&end,1,0) && !recv(f.server,&end,1,0));
+        f.join();
+        CHECK(f.counts.response==1);
     }
     // The server stops reading a large upload. Its reply must still reach
     // the app, then the pending upload and the FIN must drain in order.

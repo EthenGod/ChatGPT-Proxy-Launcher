@@ -265,6 +265,19 @@ static int DesktopNotificationTests(const std::wstring& root, setup::Payload pay
     REQUIRE(!(shellNotices[0].attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_DIRECTORY)));
     Link link;
     REQUIRE(ReadLink(paths.desktopLink, link) && link.target == target && link.description == Marker);
+    // Only the internal settings record has a fixed absolute path. The links
+    // users open must retain the Shell's normal known-folder behavior.
+    const auto fixed = [](const std::wstring& path) {
+        Microsoft::WRL::ComPtr<IShellLinkW> shortcut;
+        Microsoft::WRL::ComPtr<IPersistFile> file;
+        Microsoft::WRL::ComPtr<IShellLinkDataList> data;
+        DWORD flags = 0;
+        if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shortcut))) ||
+            FAILED(shortcut.As(&file)) || FAILED(file->Load(path.c_str(), STGM_READ)) ||
+            FAILED(shortcut.As(&data)) || FAILED(data->GetFlags(&flags))) return -1;
+        return int((flags & SLDF_DISABLE_KNOWNFOLDER_RELATIVE_TRACKING) != 0);
+    };
+    REQUIRE(fixed(paths.settingsLink) == 1 && fixed(paths.desktopLink) == 0);
 
     shellNoticeCount = 0;
     Loaded loaded;
@@ -274,6 +287,9 @@ static int DesktopNotificationTests(const std::wstring& root, setup::Payload pay
     REQUIRE(shellNoticeCount == 2 && NoticeIs(0, SHCNE_UPDATEITEM, paths.desktopLink) && NoticeIs(1, SHCNE_UPDATEDIR, desktop));
     std::wstring arguments;
     REQUIRE(BuildArguments(options, arguments) && ReadLink(paths.desktopLink, link) && link.arguments == arguments);
+    options.startup = true;
+    REQUIRE(Apply(paths, options, payload, target) && fixed(paths.startupLink) == 0);
+    REQUIRE(ReadLink(paths.settingsLink, link) && link.arguments == arguments && link.target == target);
 
     shellNoticeCount = 0;
     options.desktop = false;
