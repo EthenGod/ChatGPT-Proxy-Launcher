@@ -9,7 +9,6 @@
 namespace automation {
 namespace {
 using Microsoft::WRL::ComPtr;
-bool Missing(DWORD error) { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND; }
 std::wstring Join(const std::wstring& root, std::wstring_view leaf) {
     if (root.empty()) throw Invalid("empty-directory");
     std::wstring path;
@@ -63,16 +62,21 @@ std::wstring ReadAppVersion(const std::wstring& path, bool includeReleaseLabel) 
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
     if (!size || size > 1024 * 1024) return {};
-    std::vector<BYTE> data(size);
-    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return {};
+    // Both shipped version blocks fit locally. Still use the size reported
+    // by Windows for larger resources, including localized release labels.
+    alignas(VS_FIXEDFILEINFO) BYTE local[1536]{};
+    std::vector<BYTE> extended;
+    if (size > sizeof(local)) extended.resize(size);
+    auto* data = extended.empty() ? local : extended.data();
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data)) return {};
     LPVOID value = nullptr; UINT length = 0;
-    if (!VerQueryValueW(data.data(), L"\\", &value, &length) || !value || length < sizeof(VS_FIXEDFILEINFO)) return {};
+    if (!VerQueryValueW(data, L"\\", &value, &length) || !value || length < sizeof(VS_FIXEDFILEINFO)) return {};
     VS_FIXEDFILEINFO info{}; CopyMemory(&info, value, sizeof(info));
     if (info.dwSignature != VS_FFI_SIGNATURE || info.dwFileType != VFT_APP || (!info.dwFileVersionMS && !info.dwFileVersionLS)) return {};
     auto version = std::to_wstring(HIWORD(info.dwFileVersionMS)) + L"." + std::to_wstring(LOWORD(info.dwFileVersionMS))
         + L"." + std::to_wstring(HIWORD(info.dwFileVersionLS));
     if (LOWORD(info.dwFileVersionLS)) version += L"." + std::to_wstring(LOWORD(info.dwFileVersionLS));
-    if (includeReleaseLabel && VerQueryValueW(data.data(), L"\\StringFileInfo\\040904B0\\ProductVersion", &value, &length)
+    if (includeReleaseLabel && VerQueryValueW(data, L"\\StringFileInfo\\040904B0\\ProductVersion", &value, &length)
         && value && length > version.size() + 2 && length <= 128) {
         const auto* text = static_cast<const wchar_t*>(value);
         if (text[length - 1] == L'\0' && updates::MatchesPreview({text,length-1},version))
@@ -132,11 +136,9 @@ Json ReadDeploymentInfo(const std::wstring& root, const std::wstring& settings) 
         if (attr == INVALID_FILE_ATTRIBUTES) { result[L"state"] = Json(L"missing"); return result; }
         if (attr & FILE_ATTRIBUTE_DIRECTORY) throw Invalid("invalid-target");
         const auto version = ReadAppVersion(executable); result[L"launcherVersion"] = Json(version); result[L"state"] = Json(L"legacy");
-        const auto discovery = Join(root, contract::DiscoveryFile);
-        if (GetFileAttributesW(discovery.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError(); if (!Missing(error)) throw IoError(error); return result;
-        }
-        auto record = ParseJson(ReadBytes(discovery)); ValidateDiscovery(record, executable, version);
+        std::string bytes;
+        if (!ReadOptionalBytes(Join(root, contract::DiscoveryFile), bytes, contract::JsonBytes)) return result;
+        auto record = ParseJson(bytes); ValidateDiscovery(record, executable, version);
         result[L"discovery"] = std::move(record); result[L"state"] = Json(L"managed");
     } catch (const IoError&) { result[L"state"] = Json(L"unknown"); }
     catch (const Invalid&) { result[L"state"] = Json(L"invalid"); }

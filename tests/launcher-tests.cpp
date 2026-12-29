@@ -117,8 +117,8 @@ enum class Scenario { Normal, Empty, GrowOnce, GrowAlways, PathGoneOnce, PathGon
 static bool fakePackages = false, fakeCreate = false;
 static Scenario scenario = Scenario::Normal;
 static unsigned messageCalls = 0;
-static unsigned packageCalls = 0, identityCalls = 0;
-static bool longPackagePath=false;
+static unsigned packageCalls = 0, identityCalls = 0, pathCalls = 0;
+static UINT32 packageRootUnits = 0;
 static SIZE_T firstRequest=0, largestRequest=0;
 static unsigned allocationCalls = 0, failAllocation = 0;
 static unsigned liveAllocations = 0, createCalls = 0;
@@ -197,16 +197,19 @@ static LONG WINAPI TestIdentity(PCWSTR name, UINT32 flags, UINT32* length, BYTE*
 
 static LONG WINAPI TestPath(PCWSTR name, UINT32* length, PWSTR path) {
     if (!fakePackages) return GetPackagePathByFullName(name, length, path);
+    ++pathCalls;
     selected = name;
+    if (packageRootUnits && *length < packageRootUnits) {
+        *length = packageRootUnits;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
     if (scenario == Scenario::PathGoneAlways || (scenario == Scenario::PathGoneOnce && packageCalls == 1))
         return ERROR_NOT_FOUND;
     if (scenario == Scenario::Denied) return ERROR_ACCESS_DENIED;
-    if (longPackagePath) {
-        constexpr UINT32 required=620;
-        if (*length<required) { *length=required; return ERROR_INSUFFICIENT_BUFFER; }
-        wmemset(path,L'x',required-1);
-        path[required-1]=0;
-        *length=required;
+    if (packageRootUnits) {
+        wmemset(path, L'x', packageRootUnits - 1);
+        path[packageRootUnits - 1] = 0;
+        *length = packageRootUnits;
         return ERROR_SUCCESS;
     }
     const wchar_t root[] = L"C:\\Launcher Test\\Package";
@@ -339,6 +342,47 @@ static int CheckLookup() {
         }
     }
     failAllocation = 0;
+    // Grow only the selected path. An update between sizing and reading
+    // still requires a fresh catalog and verification of the new identity.
+    constexpr UINT32 suffix = _countof(L"\\app\\ChatGPT.exe") - 1;
+    for (UINT32 units : {512 - suffix, 513 - suffix, 620u, 32768 - suffix, 32769 - suffix}) {
+        scenario = Scenario::Normal;
+        packageRootUnits = units;
+        packageCalls = identityCalls = pathCalls = allocationCalls = 0;
+        const bool fits = units + suffix <= 32768, grows = fits && units + suffix > 512;
+        {
+            std::optional<Buffer> storage;
+            const auto status = FindExecutable(path, 512, nullptr, &storage);
+            const DWORD expected = fits ? ERROR_SUCCESS : ERROR_FILENAME_EXCED_RANGE;
+            REQUIRE(status == expected);
+            REQUIRE(packageCalls == 1 && identityCalls == Packages().size() && pathCalls == 1u + grows);
+            REQUIRE(storage.has_value() == grows && allocationCalls == static_cast<unsigned>(grows));
+            if (grows) REQUIRE(firstRequest == (units + suffix) * sizeof(wchar_t));
+            if (fits) {
+                const auto image = grows ? static_cast<PCWSTR>(storage->get()) : path;
+                REQUIRE(wcslen(image) == units - 1 + suffix && !wcscmp(image + units - 1, L"\\app\\ChatGPT.exe"));
+            }
+        }
+        REQUIRE(!liveAllocations);
+    }
+    packageRootUnits = 620;
+    {
+        std::optional<Buffer> storage;
+        scenario = Scenario::PathGoneOnce;
+        packageCalls = pathCalls = allocationCalls = 0;
+        REQUIRE(!FindExecutable(path, 512, nullptr, &storage));
+        REQUIRE(packageCalls == 2 && pathCalls == 3 && selected == Updated && allocationCalls == 1);
+    }
+    {
+        std::optional<Buffer> storage;
+        scenario = Scenario::Normal;
+        allocationCalls = 0;
+        failAllocation = 1;
+        REQUIRE(FindExecutable(path, 512, nullptr, &storage) == ERROR_NOT_ENOUGH_MEMORY);
+        REQUIRE(!liveAllocations);
+        failAllocation = 0;
+    }
+    packageRootUnits = 0;
     fakePackages = false;
     return 0;
 }
@@ -389,10 +433,12 @@ static int CheckPackageIdentity(const std::wstring& outputDir) {
     allocationCalls=0;
     REQUIRE(wWinMain(nullptr, nullptr, check.data(), 0) == 0);
     REQUIRE(!allocationCalls && !liveAllocations);
-    longPackagePath=true;
+    packageRootUnits = 620;
+    packageCalls = pathCalls = 0;
     REQUIRE(wWinMain(nullptr,nullptr,check.data(),0)==0);
-    REQUIRE(firstRequest==65536 && largestRequest==65536 && !liveAllocations);
-    longPackagePath=false;
+    REQUIRE(firstRequest == 1272 && largestRequest == 1272 && !liveAllocations);
+    REQUIRE(packageCalls == 1 && pathCalls == 2);
+    packageRootUnits = 0;
     puts("PASS one package attribute read with timestamp, common path on stack, long paths on demand");
     REQUIRE(!aliasCalls && !activationCalls && !createCalls && !companionCalls && !environmentReads);
     REQUIRE(wWinMain(nullptr, nullptr, arguments.data(), 0) == 0);
@@ -740,9 +786,9 @@ static int CheckEntryAndLifetime(const std::wstring& outputDir) {
     std::wstring check = L"--launcher-check";
     launchNotices = 0;
     allocationCalls = 0; failAllocation = 1; createCalls = 0;
-    longPackagePath = true;
+    packageRootUnits = 620;
     REQUIRE(wWinMain(nullptr, nullptr, &check[0], 0) == ERROR_NOT_ENOUGH_MEMORY);
-    longPackagePath = false;
+    packageRootUnits = 0;
     REQUIRE(createCalls == 0 && liveAllocations == 0);
     failAllocation = 0;
     scenario = Scenario::Empty;

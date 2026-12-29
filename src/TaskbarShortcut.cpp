@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "TaskbarShortcut.h"
 #include "AutomationIO.h"
+#include "FileSha256.h"
 #include "NativeMemory.h"
 #include <appmodel.h>
 #include <bcrypt.h>
@@ -110,31 +111,49 @@ bool CorrectId(IShellLinkW* link) {
     return same;
 }
 struct Values { std::wstring target, icon, directory, arguments; int iconIndex = 0; };
-HRESULT StoreField(std::wstring& field, const wchar_t* text) {
-    const auto length = wcsnlen_s(text, Capacity);
-    if (length == Capacity) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-    field.assign(text, length);
-    return S_OK;
+// Shell can report success even for a truncated field. Leave space for a
+// surrogate pair and retry ambiguous reads before using the value.
+class FieldBuffer {
+    wchar_t local[1024]{};
+    std::vector<wchar_t> extended;
+public:
+    template<class Read>
+    HRESULT Get(std::wstring& field, Read read, bool requireSuccess = false) {
+        if (extended.empty()) {
+            *local = 0;
+            const auto hr = read(local, _countof(local));
+            if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)
+                && hr != HRESULT_FROM_WIN32(ERROR_MORE_DATA)) return hr;
+            const auto length = wcsnlen_s(local, _countof(local));
+            if (hr == S_OK && length < _countof(local) - 2) {
+                field.assign(local, length);
+                return S_OK;
+            }
+            extended.resize(Capacity);
+        }
+        *extended.data() = 0;
+        const auto hr = read(extended.data(), static_cast<int>(Capacity));
+        if (FAILED(hr)) return hr;
+        // An optional property can be absent. Never compare a partial value.
+        if (hr != S_OK && (requireSuccess || extended.front())) return E_FAIL;
+        const auto length = wcsnlen_s(extended.data(), Capacity);
+        if (length == Capacity) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        field.assign(extended.data(), length);
+        return S_OK;
+    }
+};
+HRESULT ReadLocation(IShellLinkW* link, Values& value, FieldBuffer& text) {
+    HRESULT hr = text.Get(value.target, [&](PWSTR p, int n) { return link->GetPath(p, n, nullptr, SLGP_RAWPATH); }, true);
+    if (FAILED(hr)) return hr;
+    hr = text.Get(value.icon, [&](PWSTR p, int n) {
+        value.iconIndex = 0;
+        return link->GetIconLocation(p, n, &value.iconIndex);
+    });
+    if (FAILED(hr)) return hr;
+    return text.Get(value.directory, [&](PWSTR p, int n) { return link->GetWorkingDirectory(p, n); });
 }
-HRESULT ReadLocation(IShellLinkW* link, Values& value, wchar_t* text) {
-    *text = 0;
-    HRESULT hr = link->GetPath(text, static_cast<int>(Capacity), nullptr, SLGP_RAWPATH);
-    if (hr != S_OK) return FAILED(hr) ? hr : E_FAIL;
-    if (FAILED(hr = StoreField(value.target, text))) return hr;
-    *text = 0;
-    hr = link->GetIconLocation(text, static_cast<int>(Capacity), &value.iconIndex);
-    if (FAILED(hr)) return hr;
-    if (FAILED(hr = StoreField(value.icon, text))) return hr;
-    *text = 0;
-    hr = link->GetWorkingDirectory(text, static_cast<int>(Capacity));
-    if (FAILED(hr)) return hr;
-    return StoreField(value.directory, text);
-}
-HRESULT ReadArguments(IShellLinkW* link, Values& value, wchar_t* text) {
-    *text = 0;
-    const HRESULT hr = link->GetArguments(text, static_cast<int>(Capacity));
-    if (FAILED(hr)) return hr;
-    return StoreField(value.arguments, text);
+HRESULT ReadArguments(IShellLinkW* link, Values& value, FieldBuffer& text) {
+    return text.Get(value.arguments, [&](PWSTR p, int n) { return link->GetArguments(p, n); });
 }
 bool Stable(const Values& value, std::wstring_view launcher) {
     return Same(value.target, launcher) && Same(value.icon, launcher) && value.iconIndex == 0
@@ -184,12 +203,24 @@ struct StableHint {
         }
         const DWORD prefix = static_cast<DWORD>(used * sizeof(wchar_t));
         const DWORD size = info.nFileSizeLow;
-        DWORD read = 0;
-        if (!size || info.nFileSizeHigh || size > sizeof(block) - prefix ||
-            !ReadFile(file, block + used, size, &read, nullptr) || read != size ||
-            BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<BYTE*>(block), prefix + size,
-                digest, sizeof(digest)) < 0) return false;
-        return true;
+        if (!size || info.nFileSizeHigh || size > 128 * 1024) return false;
+        if (size <= sizeof(block) - prefix) {
+            DWORD read = 0;
+            return ReadFile(file, block + used, size, &read, nullptr) && read == size &&
+                BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<BYTE*>(block), prefix + size,
+                    digest, sizeof(digest)) >= 0;
+        }
+        // A long argument list can exceed the small scratch block. Stream
+        // exactly the same prefix and locked bytes through the bounded reader.
+        return integrity::HashContents(prefix + size, digest,
+            [file, &block, first = prefix](BYTE* data, DWORD count, DWORD* read) mutable {
+                if (first > count) return false;
+                if (first) CopyMemory(data, block, first);
+                if (!ReadFile(file, data + first, count - first, read, nullptr)) return false;
+                *read += first;
+                first = 0;
+                return true;
+            });
     }
     bool Matches(HANDLE file, const BY_HANDLE_FILE_INFORMATION& info, std::wstring_view path,
         std::wstring_view launcher, std::wstring_view application) noexcept {
@@ -278,13 +309,13 @@ HRESULT RepairLink(PCWSTR path, PCWSTR launcher,
     if (!PlainFile(launcher)) return S_FALSE;
     Values before;
     // One scratch buffer serves the original, the staged link and any existing backup.
-    std::vector<wchar_t> text(Capacity);
-    if (FAILED(hr = ReadLocation(link.Get(), before, text.data()))) return hr;
+    FieldBuffer text;
+    if (FAILED(hr = ReadLocation(link.Get(), before, text))) return hr;
     if (!Same(before.target, module) && !PackageTarget(before.target, application)) return S_FALSE;
     if (Stable(before, module)) return S_FALSE;
     wchar_t backup[MAX_PATH]{};
     if (!getBackupPath(backup) || backup[MAX_PATH - 1] || !drives.Accept(backup)) return S_FALSE;
-    if (FAILED(hr = ReadArguments(link.Get(), before, text.data()))) return hr;
+    if (FAILED(hr = ReadArguments(link.Get(), before, text))) return hr;
     if (FAILED(hr = link->SetPath(launcher))
         || FAILED(hr = link->SetIconLocation(launcher, 0))
         || FAILED(hr = link->SetWorkingDirectory(Parent(module).c_str()))) return hr;
@@ -302,8 +333,8 @@ HRESULT RepairLink(PCWSTR path, PCWSTR launcher,
     ComPtr<IPersistFile> verifyPersist;
     if (FAILED(hr = Load(temp.path, verify, verifyPersist))) return hr;
     Values after;
-    if (FAILED(hr = ReadLocation(verify.Get(), after, text.data()))
-        || FAILED(hr = ReadArguments(verify.Get(), after, text.data()))) return hr;
+    if (FAILED(hr = ReadLocation(verify.Get(), after, text))
+        || FAILED(hr = ReadArguments(verify.Get(), after, text))) return hr;
     if (!CorrectId(verify.Get()) || !Stable(after, module) || after.arguments != before.arguments)
         return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     // Keep the first original outside the Start menu. Never overwrite this backup.
@@ -326,7 +357,7 @@ HRESULT RepairLink(PCWSTR path, PCWSTR launcher,
         Values savedValues;
         if (FAILED(hr = Load(backup, saved, savedPersist))) return hr;
         if (!CorrectId(saved.Get())) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        if (FAILED(hr = ReadLocation(saved.Get(), savedValues, text.data()))) return hr;
+        if (FAILED(hr = ReadLocation(saved.Get(), savedValues, text))) return hr;
         if (!Same(savedValues.target, module) && !PackageTarget(savedValues.target, application))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     }

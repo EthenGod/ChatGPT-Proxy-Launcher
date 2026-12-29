@@ -337,10 +337,12 @@ static int Verify(const std::wstring& path, const std::wstring& launcher, const 
     ComPtr<IShellLinkW> link; ComPtr<IPersistFile> persist; Values value;
     REQUIRE(SUCCEEDED(Load(path.c_str(), link, persist)));
     REQUIRE(CorrectId(link.Get()));
-    std::vector<wchar_t> text(Capacity);
-    REQUIRE(SUCCEEDED(ReadLocation(link.Get(), value, text.data())) && Stable(value, launcher));
-    REQUIRE(SUCCEEDED(ReadArguments(link.Get(), value, text.data())));
+    FieldBuffer text;
+    REQUIRE(SUCCEEDED(ReadLocation(link.Get(), value, text)) && Stable(value, launcher));
+    REQUIRE(SUCCEEDED(ReadArguments(link.Get(), value, text)));
     REQUIRE(value.arguments == args);
+    std::vector<wchar_t> full(Capacity);
+    REQUIRE(SUCCEEDED(link->GetArguments(full.data(), static_cast<int>(full.size()))) && args == full.data());
     wchar_t description[128]{}; int show = 0; WORD hotkey = 0;
     REQUIRE(SUCCEEDED(link->GetDescription(description, 128)) && wcscmp(description, L"保留说明") == 0);
     REQUIRE(SUCCEEDED(link->GetShowCmd(&show)) && show == SW_SHOWMINNOACTIVE);
@@ -417,6 +419,7 @@ static int RepairPressure(const std::wstring& root, const std::wstring& launcher
         RepairTaskbarShortcut(Current);
     }
     const auto allocations = memory_fault::calls;
+    const auto bytes = memory_fault::bytes;
     REQUIRE(allocations && Verify(path, launcher, args) == 0);
     const auto previousMoves = moves, previousLocks = stageLocks, previousNotices = notifications;
     REQUIRE(CopyFileW(backup.c_str(), path.c_str(), FALSE));
@@ -435,7 +438,7 @@ static int RepairPressure(const std::wstring& root, const std::wstring& launcher
     REQUIRE(stageLocks > previousLocks);
     RepairTaskbarShortcut(Current);
     REQUIRE(Verify(path, launcher, args) == 0 && Bytes(backup) == original && hint.size == sizeof(hint.digest));
-    printf("Taskbar repair allocation failures checked: %zu\n", allocations);
+    printf("Taskbar repair allocation failures checked: %zu (%zu bytes)\n", allocations, bytes);
     return 0;
 }
 
@@ -503,10 +506,36 @@ int wmain(int argc, wchar_t** argv) {
     }
     mappedType = DRIVE_REMOTE;
     {
+        FieldBuffer text;
         std::wstring field = L"preserve", oversized(Capacity, L'x');
-        REQUIRE(FAILED(StoreField(field, oversized.c_str())) && field == L"preserve");
+        const auto copy = [&](PWSTR p, int n) { wmemcpy(p, oversized.c_str(), n); return S_OK; };
+        REQUIRE(FAILED(text.Get(field, copy)) && field == L"preserve");
         oversized.resize(Capacity - 1);
-        REQUIRE(SUCCEEDED(StoreField(field, oversized.c_str())) && field == oversized);
+        REQUIRE(SUCCEEDED(text.Get(field, copy)) && field == oversized);
+        REQUIRE(SUCCEEDED(text.Get(field, [](PWSTR, int) { return S_OK; })) && field.empty());
+        FieldBuffer shortText;
+        int reads = 0;
+        REQUIRE(shortText.Get(field, [&](PWSTR, int) { ++reads; return E_ACCESSDENIED; }) == E_ACCESSDENIED && reads == 1);
+        REQUIRE(SUCCEEDED(shortText.Get(field, [&](PWSTR p, int n) {
+            if (n < static_cast<int>(Capacity)) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+            return copy(p, n);
+        })) && field == oversized);
+        REQUIRE(FAILED(shortText.Get(field, [](PWSTR p, int) {
+            p[0] = L'x'; p[1] = 0;
+            return S_FALSE;
+        })) && field == oversized);
+        const auto missing = [](PWSTR, int) { return S_FALSE; };
+        REQUIRE(SUCCEEDED(shortText.Get(field, missing)) && field.empty());
+        REQUIRE(FAILED(shortText.Get(field, missing, true)));
+        FieldBuffer split;
+        // Simulate a Shell that drops the whole pair instead of returning
+        // only its first code unit when there is one slot before the NUL.
+        const auto pair = std::wstring(1022, L'中') + L"\U0001F680";
+        REQUIRE(SUCCEEDED(split.Get(field, [&](PWSTR p, int n) {
+            const size_t length = n == 1024 ? 1022 : pair.size();
+            wmemcpy(p, pair.data(), length); p[length] = 0;
+            return S_OK;
+        })) && field == pair);
     }
     const std::wstring root = std::wstring(argv[1]) + L"\\taskbar-tests-" + std::to_wstring(GetCurrentProcessId())
         + L"-" + std::to_wstring(GetTickCount64()) + L" 中文";
@@ -663,9 +692,25 @@ int wmain(int argc, wchar_t** argv) {
         const auto beforeTarget = Bytes(path);
         REQUIRE(checkStable(false) && checkStable(false) && Bytes(path) == beforeTarget);
     }
-    const auto beforeLarge = hint.reads;
-    REQUIRE(SUCCEEDED(Make(path, launcher, std::wstring(8191, L'中'), AppId, launcher.c_str(), 0, root.c_str())));
-    REQUIRE(checkStable(false) && checkStable(false) && hint.reads == beforeLarge);
+    // The old scratch block could not cover long arguments. A change in
+    // the final block must miss, even if the first 8 KiB remain identical.
+    std::wstring largeArgs(8191, L'中');
+    REQUIRE(SUCCEEDED(Make(path, launcher, largeArgs, AppId, launcher.c_str(), 0, root.c_str())));
+    REQUIRE(checkStable(false) && checkStable(true));
+    largeArgs.back() = L'文';
+    REQUIRE(SUCCEEDED(Make(path, launcher, largeArgs, AppId, launcher.c_str(), 0, root.c_str())));
+    REQUIRE(checkStable(false) && checkStable(true));
+    {
+        Handle locked;
+        locked.h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        REQUIRE(locked.h != INVALID_HANDLE_VALUE && GetFileInformationByHandle(locked.h, &info));
+        StableHint candidate;
+        ++info.nFileSizeLow;
+        REQUIRE(!candidate.Capture(locked.h, info, path, launcher, application));
+        info.nFileSizeLow = 128 * 1024 + 1;
+        REQUIRE(!candidate.Capture(locked.h, info, path, launcher, application));
+    }
     // Correct target alone must not conceal a changed icon, index or working directory.
     for (unsigned field = 0; field < 3; ++field) {
         const auto icon = field == 0 ? launcher + L".old" : launcher;
@@ -697,7 +742,8 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(checkStable(false) && checkStable(true));
     }
     // Simulate the updater replacing the link; keep the first backup untouched.
-    for (const auto& sample : { std::wstring(), args, std::wstring(8191, L'中') }) {
+    for (const auto& sample : { std::wstring(), args, std::wstring(1022, L'中'), std::wstring(1023, L'中'),
+            std::wstring(1022, L'中') + L"\U0001F680", largeArgs }) {
         REQUIRE(SUCCEEDED(Make(path, Current, sample)));
         REQUIRE(RepairFixture(path, backup, launcher, Current) == S_OK);
         REQUIRE(Verify(path, launcher, sample) == 0);
