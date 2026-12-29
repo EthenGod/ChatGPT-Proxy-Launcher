@@ -226,17 +226,33 @@ inline DWORD findUdpOwner(const Endpoint& local,OwnerRows& rows) {
     }
     return owner;
 }
-// A live flow owns its table until exit. Do not synchronize per datagram.
-inline DWORD udpOwner(const Endpoint& local) {
-    thread_local OwnerRows rows(udpOwnerFloor,udpOwnerLimit);
-    return findUdpOwner(local,rows);
-}
+// Keep storage local to one flow or dispatcher. Never cache an owner.
+struct UdpOwnerRows final : OwnerRows {
+    static constexpr DWORD keep=64*1024;
+    DWORD trimMs=4000;
+    UdpOwnerRows():OwnerRows(udpOwnerFloor,udpOwnerLimit){}
+    template<class Query=decltype(&findUdpOwner)>
+    DWORD lookup(const Endpoint& local,Query query=findUdpOwner) {
+        const auto owner=query(local,*this);
+        // A successful IPv4 lookup read two tables. One small read means
+        // only the IPv6 veto table was small. Keep the IPv4 allocation hint.
+        if(owner && local.si_family==AF_INET && small==1)small=0;
+        return owner;
+    }
+    DWORD flowWait(DWORD left) const noexcept {
+        return capacity>keep ? std::min(left,trimMs) : left;
+    }
+    void trimFlow() noexcept {
+        releasePeak(keep);
+        // If traffic returns, avoid reallocating on every short keepalive.
+        trimMs=32000;
+    }
+};
 // Only the dispatcher calls lookup. Unlike a flow it may block indefinitely
 // after the last UDP request. Reuse the worker's existing heartbeat for peaks.
 struct MonitorUdpOwners {
-    static constexpr DWORD keep=64*1024;
     static constexpr unsigned grace=4;
-    OwnerRows rows{udpOwnerFloor,udpOwnerLimit};
+    UdpOwnerRows rows;
     std::mutex gate;
     std::atomic<unsigned> remaining{0};
     template<class Query=decltype(&findUdpOwner)>
@@ -245,11 +261,8 @@ struct MonitorUdpOwners {
         // only after use. A heartbeat must recheck under the lock.
         std::unique_lock lock(gate,std::defer_lock);
         if(remaining.load(std::memory_order_acquire))lock.lock();
-        const auto owner=query(local,rows);
-        // A successful IPv4 lookup read two tables. One small read means
-        // only the IPv6 veto table was small. Keep the IPv4 allocation hint.
-        if(owner && local.si_family==AF_INET && rows.small==1)rows.small=0;
-        remaining.store(rows.capacity>keep ? grace : 0,std::memory_order_release);
+        const auto owner=rows.lookup(local,query);
+        remaining.store(rows.capacity>rows.keep ? grace : 0,std::memory_order_release);
         return owner;
     }
     void pulse() noexcept {
@@ -259,7 +272,7 @@ struct MonitorUdpOwners {
         if(!lock)return;
         const auto left=remaining.load(std::memory_order_acquire);
         if(!left)return;
-        if(left==1)retired=rows.releasePeak(keep);
+        if(left==1)retired=rows.releasePeak(rows.keep);
         remaining.store(left-1,std::memory_order_release);
     }
 };

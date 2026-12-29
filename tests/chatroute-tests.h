@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Included by the isolated chain runner, using the same registry and child-process paths.
+#include "../extensions/chatroute/Session.h"
 namespace chatroute_tests {
 struct Loopback {
     SOCKET server=INVALID_SOCKET;
     std::atomic<bool> done{false}, reject{false};
     std::atomic<int> association{0};
+    std::atomic<HANDLE> stopBeforeReply{nullptr};
     std::thread thread;
     int Start() {
         WSADATA w{};
@@ -24,6 +26,16 @@ struct Loopback {
                 setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
                 char request[3]{};
                 if (recv(s,request,3,MSG_WAITALL)==3 && !memcmp(request,"\5\1\0",3)) {
+                    // Stop the isolated session after --status checked its
+                    // heartbeat, but before the proxy returns a valid reply.
+                    if (const auto map=stopBeforeReply.load()) {
+                        auto view=static_cast<route::Session*>(MapViewOfFile(map,FILE_MAP_WRITE,0,0,sizeof(route::Session)));
+                        if (view) {
+                            InterlockedExchange(&view->stop,1);
+                            UnmapViewOfFile(view);
+                            stopBeforeReply=nullptr;
+                        }
+                    }
                     send(s,reject ? "\5\xff" : "\5\0",2,0);
                     char target[10]{};
                     if (!reject && recv(s,target,10,MSG_WAITALL)==10 &&
@@ -72,6 +84,7 @@ static DWORD Invoke(const std::wstring& exe,PCWSTR arg) {
     return code;
 }
 static int Run(const std::wstring& base,const std::wstring& self) {
+    Handle stopMap; // Keep the mapping alive until the proxy has finished, even on failure.
     Loopback proxy;
     const int port=proxy.Start();
     REQUIRE(port>0);
@@ -184,6 +197,20 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(Invoke(app,L"--stop")==0 && Invoke(app,L"--status")==3);
     change[L"overrides"][L"enabled"]=Json(true);
     REQUIRE(c.Call(L"companion-configure",change).At(L"exitCode").Integer(0,255)==0);
+
+    REQUIRE(check(L"ready"));
+    std::wstring sid;
+    REQUIRE(!automation::CurrentUserSid(sid));
+    const auto mapping=L"Local\\ChatRoute.fixture."+sid+L"."+scope;
+    stopMap.Reset(OpenFileMappingW(FILE_MAP_WRITE,FALSE,mapping.c_str()));
+    REQUIRE(stopMap);
+    proxy.stopBeforeReply=stopMap.value;
+    const auto status=Invoke(app,L"--status");
+    REQUIRE(!proxy.stopBeforeReply);
+    REQUIRE(status==4);
+    stopMap.Reset();
+    const DWORD stopped=Invoke(app,L"--stop"); // The owner may already have exited.
+    REQUIRE((stopped==0 || stopped==3) && Invoke(app,L"--status")==3);
     Loopback rtc;
     const int second=rtc.Start();
     REQUIRE(second>0 && second!=port);

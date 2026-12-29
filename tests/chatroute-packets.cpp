@@ -7,6 +7,19 @@
 
 using namespace route::relay;
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "Packet test failed at line %d\n", __LINE__); return false; } } while (0)
+static bool CheckLibraryLifetime() {
+    constexpr auto name=L"WinDivert.dll";
+    CHECK(!GetModuleHandleW(name));
+    // A restart probes twice. Neither probe should leave the DLL resident
+    // or publish pointers to the worker's dispatch table.
+    for(int i=0;i<2;++i) {
+        CHECK(route::LibraryAvailable());
+        CHECK(!GetModuleHandleW(name) && !api.module && !api.Open);
+    }
+    CHECK(api.loadChecked() && api.module && GetModuleHandleW(name)==api.module);
+    CHECK(!api.loadChecked() && GetModuleHandleW(name)==api.module);
+    return true;
+}
 static bool CheckFamily(bool v6,bool measure=false) {
     auto storage = std::make_unique<Packet>();
     auto& p = *storage;
@@ -214,7 +227,7 @@ static bool CheckOwnerRows() {
 static bool CheckMonitorUdpOwners() {
     MonitorUdpOwners udp;
     const auto local=endpoint(AF_INET6,&in6addr_loopback,htons(51700));
-    DWORD need=udp.keep-4096,pid=17;
+    DWORD need=udp.rows.keep-4096,pid=17;
     unsigned calls=0,allocations=0;
     const auto lookup=[&](const Endpoint&,OwnerRows& rows)->DWORD {
         const auto ok=rows.read(sizeof(MIB_UDP6ROW_OWNER_PID),[&](BYTE* data,DWORD* size)->DWORD {
@@ -227,9 +240,9 @@ static bool CheckMonitorUdpOwners() {
         return ok ? pid : 0;
     };
     CHECK(!udp.lookup(Endpoint{}) && !udp.rows.capacity);
-    CHECK(udp.lookup(local,lookup)==pid && udp.rows.capacity==udp.keep);
+    CHECK(udp.lookup(local,lookup)==pid && udp.rows.capacity==udp.rows.keep);
     for(unsigned i=0;i<udp.grace*2;++i)udp.pulse();
-    CHECK(udp.rows.capacity==udp.keep && !udp.remaining);
+    CHECK(udp.rows.capacity==udp.rows.keep && !udp.remaining);
     need=udpOwnerLimit;
     CHECK(udp.lookup(local,lookup)==pid && udp.rows.capacity==need);
     const auto peak=allocations;
@@ -286,6 +299,27 @@ static bool CheckMonitorUdpOwners() {
     CHECK(udp.lookup(v4,both)==pid); // Both tables are now small.
     for(unsigned i=0;i<udp.grace;++i)udp.pulse();
     CHECK(!udp.rows.capacity && !udp.rows.hint);
+
+    // Each idle flow sheds only oversized storage once. Normal tables
+    // sleep to the original deadline and never wake for periodic cleanup.
+    UdpOwnerRows flow;
+    constexpr DWORD idle=90000;
+    CHECK(flow.flowWait(idle)==idle);
+    need=flow.keep-4096;
+    CHECK(flow.lookup(local,lookup)==pid && flow.capacity==flow.keep && flow.flowWait(idle)==idle);
+    need=udpOwnerLimit;
+    CHECK(flow.lookup(v4,both)==pid && flow.capacity==udpOwnerLimit);
+    CHECK(flow.flowWait(idle)==flow.trimMs && flow.flowWait(1)==1 && !flow.flowWait(0));
+    const auto firstTrim=flow.trimMs;
+    flow.trimFlow();
+    CHECK(!flow.data && !flow.capacity && flow.hint==udpOwnerLimit);
+    CHECK(flow.flowWait(idle-firstTrim)==idle-firstTrim);
+    const auto prior=calls;
+    ++pid;
+    need=udpOwnerLimit;
+    CHECK(flow.lookup(v4,both)==pid && calls==prior+2);
+    CHECK(flow.flowWait(idle)>firstTrim && flow.flowWait(idle)<idle);
+    CHECK(flow.flowWait(firstTrim)==firstTrim);
     return true;
 }
 static bool CheckTcpOwners() {
@@ -549,6 +583,15 @@ static bool CheckFailures() {
         CHECK(context.sent && !context.restartReady && context.reply.empty() &&
             context.input.object.empty() && context.response.object.empty());
         CHECK(!context.Send(L"ready") && WaitForSingleObject(receiver.value,0)==WAIT_TIMEOUT);
+        // A signalled process handle trumps an otherwise fresh heartbeat.
+        route::Session online{};
+        route::Set(online,route::Online);
+        route::Pulse(online);
+        CHECK(route::LiveSession(online,receiver.value));
+        CHECK(SetEvent(receiver.value) && !route::LiveSession(online,receiver.value));
+        CHECK(ResetEvent(receiver.value));
+        route::Set(online,route::Closing);
+        CHECK(!route::LiveSession(online,receiver.value));
     }
     CHECK(!route::HeartbeatRemaining(0,100) && !route::HeartbeatRemaining(-1,100));
     CHECK(!route::HeartbeatRemaining(101,100) && !route::HeartbeatRemaining(1,ULLONG_MAX));
@@ -716,7 +759,7 @@ static bool CheckInstalledSkydive() {
 int main(int argc,char** argv) {
     if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))return 1;
     if(argc==2 && !strcmp(argv[1],"--check-installed-skydive")) return CheckInstalledSkydive()?0:1;
-    if (!route::LibraryAvailable()) return 1;
+    if (!CheckLibraryLifetime()) return 1;
     if (argc==2 && !strcmp(argv[1],"--bench-owner")) return CheckOwner(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-tcp-owner")) return BenchTcpOwners(false) && BenchTcpOwners(true) ? 0 : 1;
     if (argc==2 && !strcmp(argv[1],"--bench-mixed-owner")) return BenchTcpOwners(false,true) ? 0 : 1;

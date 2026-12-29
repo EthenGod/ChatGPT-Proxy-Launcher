@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/AutomationIO.h"
+#include "../extensions/chatroute/Context.h"
 #include "MemoryFault.h"
 #include <stdio.h>
 
@@ -44,9 +45,18 @@ static BOOL WINAPI TestRead(HANDLE file, LPVOID data, DWORD count, LPDWORD got, 
     ++reads;
     return ReadFile(file, data, reads == shortenAt && count ? count - 1 : count, got, overlapped);
 }
+static DWORD writeFault = ERROR_SUCCESS;
+static ULONGLONG* expireOnWrite = nullptr;
+static BOOL WINAPI TestWrite(HANDLE file, LPCVOID data, DWORD count, LPDWORD written, LPOVERLAPPED overlapped) {
+    if (writeFault == ERROR_ACCESS_DENIED) { SetLastError(writeFault); return FALSE; }
+    if (writeFault == ERROR_WRITE_FAULT && count) --count;
+    if (expireOnWrite) *expireOnWrite = 0;
+    return WriteFile(file, data, count, written, overlapped);
+}
 #define SetFileInformationByHandle TestSetInformation
 #define GetFileAttributesW TestAttributes
 #define ReadFile TestRead
+#define WriteFile TestWrite
 #define GetFileInformationByHandleEx TestGetInformationEx
 #define GetFileInformationByHandle TestFileInformation
 #include "../src/AutomationIO.cpp"
@@ -54,6 +64,7 @@ static BOOL WINAPI TestRead(HANDLE file, LPVOID data, DWORD count, LPDWORD got, 
 #undef GetFileInformationByHandleEx
 #undef SetFileInformationByHandle
 #undef ReadFile
+#undef WriteFile
 #undef GetFileAttributesW
 
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL file line %d: %s\n", __LINE__, #x); return 20; } } while (0)
@@ -65,6 +76,35 @@ static void Write(const std::wstring& path, const std::string& value) {
 static DWORD Remove(const std::wstring& path, std::string_view expected) {
     try { automation::RemoveUnchangedFile(path, expected); return 0; }
     catch (const automation::IoError& error) { return error.code; }
+}
+static int CheckRouteReplies(const std::wstring& root) {
+    const auto deadline = GetTickCount64() + 10000;
+    for (const DWORD error : {ERROR_ACCESS_DENIED, ERROR_WRITE_FAULT, ERROR_SUCCESS}) {
+        route::Context attempt;
+        attempt.reply = root + L"\\attempt-" + std::to_wstring(error) + L".json";
+        attempt.deadline = deadline;
+        writeFault = error;
+        // A complete write can also finish after the attempt's deadline.
+        if (!error) expireOnWrite = &attempt.deadline;
+        DWORD failed = ERROR_SUCCESS;
+        try { REQUIRE(!attempt.Send(L"ready")); }
+        catch (const automation::IoError& e) { failed = e.code; }
+        writeFault = ERROR_SUCCESS;
+        expireOnWrite = nullptr;
+        REQUIRE(failed == error && !attempt.Send(L"ready"));
+        REQUIRE(GetFileAttributesW(attempt.reply.c_str()) == INVALID_FILE_ATTRIBUTES);
+        const auto size = automation::WriteJson(attempt.response).size();
+        REQUIRE(automation::ReadBytes(attempt.reply + L".tmp").size() ==
+            (error == ERROR_ACCESS_DENIED ? 0 : size - (error == ERROR_WRITE_FAULT)));
+    }
+    route::Context first, second, third;
+    first.reply = second.reply = third.reply = root + L"\\reply.json";
+    first.deadline = second.deadline = third.deadline = deadline;
+    REQUIRE(first.Send(L"ready") && !first.Send(L"failed"));
+    REQUIRE(!second.Send(L"failed") && !third.Send(L"ready"));
+    REQUIRE(automation::ReadBytes(first.reply) == automation::WriteJson(first.response));
+    REQUIRE(automation::ReadBytes(second.reply + L".tmp") == automation::WriteJson(second.response));
+    return 0;
 }
 #if defined(NTDDI_WIN11_ZN) && NTDDI_VERSION >= NTDDI_WIN11_ZN
 static DWORD statError = 0, statTag = 0, statAttributes = FILE_ATTRIBUTE_DIRECTORY;
@@ -85,6 +125,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         const auto root = std::wstring(argv[1]) + L"\\files-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
         REQUIRE(CreateDirectoryW(root.c_str(), nullptr));
+        REQUIRE(!CheckRouteReplies(root));
         auto alias = root;
         alias.replace(alias.rfind(L'\\') + 1, 5, L"FILES");
         if (GetFileAttributesW(alias.c_str()) != INVALID_FILE_ATTRIBUTES) {

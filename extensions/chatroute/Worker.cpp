@@ -16,10 +16,16 @@ template<class Fn> bool resolve(Fn& fn,HMODULE lib,const char* name){
 #define API(name) decltype(&WinDivert##name) name{}
 struct Api {
     HMODULE module{};
+    Api()=default;
+    Api(const Api&)=delete;
+    Api& operator=(const Api&)=delete;
     ~Api(){ if(module) FreeLibrary(module); }
     API(Open);API(Close);API(Recv);API(RecvEx);API(Send);API(HelperParsePacket);
     API(HelperCalcChecksums);API(Shutdown);API(HelperCompileFilter);
+    bool loadChecked() noexcept;
+private:
     bool init(){
+        if(module)return false;
         WCHAR path[2048];auto n=GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
         if(!n||n>=ARRAYSIZE(path))return false;
         auto file=std::wstring(path,n);
@@ -385,19 +391,21 @@ std::string initialFilter(bool rtcEnabled,bool quicEnabled=false) {
     }
     return filter+") and "+destinations;
 }
+bool Api::loadChecked() noexcept {
+    try {
+        return init() && HelperCompileFilter(initialFilter(false).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr) &&
+            HelperCompileFilter(initialFilter(true,true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
+    } catch(...) { return false; }
+}
 } // namespace route::relay
 
 namespace route {
-bool LibraryAvailable(){
-    try {
-        return relay::api.init() && relay::api.HelperCompileFilter(relay::initialFilter(false).c_str(),
-            WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr) &&
-            relay::api.HelperCompileFilter(relay::initialFilter(true,true).c_str(),WINDIVERT_LAYER_NETWORK,nullptr,0,nullptr,nullptr);
-    } catch(...) { return false; }
-}
+// The controller only probes. Release its reference before waiting for the
+// worker, including on both sides of a restart. Only the worker retains an API.
+bool LibraryAvailable(){return relay::Api{}.loadChecked();}
 int Serve(Session& session,HANDLE owner,USHORT port,Signals& signals){
     using namespace relay;
-    if(!LibraryAvailable()){Set(session,LibraryFailed);return 11;}
+    if(!api.loadChecked()){Set(session,LibraryFailed);return 11;}
     if(Stopped(session)||WaitForSingleObject(owner,0)!=WAIT_TIMEOUT||GetTickCount64()>=session.deadline)return 12;
     proxyPort=htons(port);
     std::unique_ptr<Packet> packet(new(std::nothrow) Packet);

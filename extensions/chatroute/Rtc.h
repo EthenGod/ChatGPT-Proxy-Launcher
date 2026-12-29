@@ -193,7 +193,8 @@ struct RtcFlow {
         Count(counts.associated);
         // The table query may be slow. Validate the original process handle
         // after the lookup, as close to the actual send as possible.
-        const auto owned=[&] {return udpOwner(peer.local)==pid &&
+        UdpOwnerRows owners;
+        const auto owned=[&] {return owners.lookup(peer.local)==pid &&
                                     WaitForSingleObject(process,0)==WAIT_TIMEOUT;};
         if (WSAEventSelect(proxy.data,data.h,FD_READ|FD_CLOSE) ||
             WSAEventSelect(proxy.control,ctrl.h,FD_CLOSE|FD_READ)) return false;
@@ -212,7 +213,15 @@ struct RtcFlow {
         while (!ending) {
             const auto now=GetTickCount64();
             if (now>=deadline) break;
-            const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,static_cast<DWORD>(deadline-now));
+            const auto left=static_cast<DWORD>(deadline-now);
+            const auto wait=owners.flowWait(left);
+            const auto wake=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,wait);
+            if (wake==WAIT_TIMEOUT && wait<left) {
+                // One wake for a large table only. Keep the pending read and
+                // the original idle deadline. Recheck ownership on every I/O.
+                owners.trimFlow();
+                continue;
+            }
             if (wake==WAIT_TIMEOUT || wake==WAIT_OBJECT_0 || wake==WAIT_OBJECT_0+1 || ending) return true;
             const auto ready=dataWake(events,wake);
             if (!ready) return false;

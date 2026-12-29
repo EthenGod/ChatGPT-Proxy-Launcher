@@ -200,6 +200,7 @@ bool CheckOwner(bool measure=false) {
     struct Cleanup { ~Cleanup(){WSACleanup();} } cleanup;
     const auto pid=GetCurrentProcessId();
     Net app,other;
+    UdpOwnerRows owners;
     Endpoint local{},v6{};
     // Pick a free port in both families, without assuming a quiet host.
     for(int attempt=0;attempt<8;++attempt) {
@@ -209,16 +210,16 @@ bool CheckOwner(bool measure=false) {
         CHECK(bindLocal(app,local) && !setsockopt(other,IPPROTO_IPV6,IPV6_V6ONLY,
             reinterpret_cast<const char*>(&yes),sizeof(yes)));
         v6=endpoint(AF_INET6,&in6addr_loopback,portOf(local));
-        if(udpOwner(local)==pid && !bind(other,reinterpret_cast<sockaddr*>(&v6),sizeof(sockaddr_in6)))break;
+        if(owners.lookup(local)==pid && !bind(other,reinterpret_cast<sockaddr*>(&v6),sizeof(sockaddr_in6)))break;
         app.close();
         other.close();
     }
-    CHECK(app.s!=INVALID_SOCKET && !udpOwner(local) && udpOwner(v6)==pid);
+    CHECK(app.s!=INVALID_SOCKET && !owners.lookup(local) && owners.lookup(v6)==pid);
     other.close();
-    CHECK(udpOwner(local)==pid && !udpOwner(v6));
+    CHECK(owners.lookup(local)==pid && !owners.lookup(v6));
     if(!measure) {
         app.close();
-        CHECK(!udpOwner(local) && !udpOwner(Endpoint{}));
+        CHECK(!owners.lookup(local) && !owners.lookup(Endpoint{}));
         return true;
     }
     TargetCache cache;
@@ -226,7 +227,7 @@ bool CheckOwner(bool measure=false) {
     LARGE_INTEGER rate{},begin{},end{};
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&begin);
-    for (int i=0;i<1000;++i) CHECK(udpOwner(local)==GetCurrentProcessId());
+    for (int i=0;i<1000;++i) CHECK(owners.lookup(local)==GetCurrentProcessId());
     QueryPerformanceCounter(&end);
     printf("ChatRoute UDP owner mean %.1f us (1000 loopback checks)\n",
         (end.QuadPart-begin.QuadPart)*1000.0/rate.QuadPart);
@@ -340,7 +341,7 @@ bool LoopRtc(USHORT port) {
     TestChannel t;
     Net app(socket(AF_INET,SOCK_DGRAM,0)), echo(socket(AF_INET,SOCK_DGRAM,0)), input(socket(AF_INET,SOCK_DGRAM,0));
     CHECK(bindLocal(app,t.app) && bindLocal(echo,t.server) && bindLocal(input,t.input));
-    CHECK(udpOwner(t.app)==GetCurrentProcessId());
+    CHECK(UdpOwnerRows{}.lookup(t.app)==GetCurrentProcessId());
     t.writer=app;
     TestChannel::active=&t;
     api.RecvEx=TestChannel::read;
