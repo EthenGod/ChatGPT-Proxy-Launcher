@@ -7,8 +7,29 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $projectRoot = $PSScriptRoot
-# Generate before taking source hashes; the downloader contains the same catalog subset as the EXEs.
-& (Join-Path $projectRoot 'tools\locales.ps1') -Generate -ProjectRoot $projectRoot
+. (Join-Path $projectRoot 'tools\release-level.ps1')
+$policy = & (Join-Path $projectRoot 'tools\release-version.ps1')
+$releaseVersion = $policy.tag.Substring(1)
+$releaseDir = Join-Path $projectRoot "Releases\$($policy.tag)"
+$archive = Join-Path $projectRoot "Releases\.evidence\$($policy.tag)"
+
+# Check early, then repeat immediately before committing local output.
+function Get-ReleaseCommit {
+    if ((Test-Path -LiteralPath $releaseDir) -or (Test-Path -LiteralPath $archive)) {
+        throw 'Release files or evidence already exist. Never replace published files.'
+    }
+    $commit = git rev-parse --verify HEAD
+    if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
+    $changes = git status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging.' }
+    $tag = git tag --list $policy.tag
+    if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
+    if ($tag) {
+        $target = git rev-list -n 1 "refs/tags/$tag"
+        if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
+    }
+    $commit
+}
 
 function Get-Sha256([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -24,29 +45,42 @@ function Write-SourceZip([string]$Path, [System.Collections.IDictionary]$Files) 
     } finally { $zip.Dispose() }
 }
 
-$sourceNames = @(& (Join-Path $projectRoot 'tools/release-sources.ps1') -ProjectRoot $projectRoot)
-$sources = [ordered]@{}
-$sourceHashes = @{}
-foreach ($name in $sourceNames) {
-    $path = Join-Path $projectRoot $name
-    $sources.Add('ChatGPTLauncher-source/' + $name, $path)
-    $sourceHashes[$name] = Get-Sha256 $path
-}
-
 Push-Location $projectRoot
 try {
     $hasRoute = !!$env:CHATGPT_CHATROUTE_PACKAGE
-    . (Join-Path $projectRoot 'tools\release-level.ps1')
-    $policyFile = Get-Item -LiteralPath (Join-Path $projectRoot 'tools\release-level.json')
-    if ($policyFile.Length -gt 2048) { throw 'Release policy exceeds the update checker limit.' }
-    $policy = Get-Content -LiteralPath $policyFile.FullName -Raw | ConvertFrom-Json
-    $legacyAttachments = Test-LauncherLegacyAttachments $policy.tag $hasRoute $TestPackage.IsPresent
+    $sourceCommit = '0' * 40
+    $previous = $null
     if (!$TestPackage) {
-        $commit = git rev-parse --verify HEAD
-        if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing release commit.' }
-        $changes = git status --porcelain --untracked-files=normal
-        if ($LASTEXITCODE -or $changes) { throw 'Commit the release sources before packaging.' }
+        $sourceCommit = Get-ReleaseCommit
+        $stableTags = @(git tag --merged HEAD --sort=-v:refname --list 'v*' | Where-Object {
+            $_ -cmatch '\Av[0-9]+(?:\.[0-9]+){2,3}\z' -and $_ -cne "v$releaseVersion"
+        })
+        if ($LASTEXITCODE -or !$stableTags.Count) { throw 'Fetch the previous release tags first.' }
+        $prior = $stableTags[0]
+        if ([version]$prior.Substring(1) -gt [version]'1.4.2') {
+            $previous = (git show ($prior + ':tools/release-level.json') | Out-String) | ConvertFrom-Json
+            if ($LASTEXITCODE -or $previous.tag -cne $prior) { throw 'Invalid previous release policy.' }
+        }
     }
+    $update = New-LauncherUpdate "v$releaseVersion" $sourceCommit $policy $previous
+
+    # Generate before taking source hashes; the downloader contains the same catalog subset as the EXEs.
+    & (Join-Path $projectRoot 'tools\locales.ps1') -Generate -ProjectRoot $projectRoot
+    $sourceNames = @(& (Join-Path $projectRoot 'tools/release-sources.ps1') -ProjectRoot $projectRoot)
+    if (!$TestPackage) {
+        $tracked = @(git -c core.quotepath=false ls-tree -r --name-only $sourceCommit)
+        if ($LASTEXITCODE -or !$tracked.Count) { throw 'Cannot verify the source tree.' }
+        $unknown = Compare-Object $tracked $sourceNames -CaseSensitive | Where-Object SideIndicator -eq '=>'
+        if ($unknown) { throw 'The source allowlist includes files outside the release commit.' }
+    }
+    $sources = [ordered]@{}
+    $sourceHashes = @{}
+    foreach ($name in $sourceNames) {
+        $path = Join-Path $projectRoot $name
+        $sources.Add('ChatGPTLauncher-source/' + $name, $path)
+        $sourceHashes[$name] = Get-Sha256 $path
+    }
+
     & $env:ComSpec /d /c tests\analyze.cmd
     if ($LASTEXITCODE -ne 0) { throw ('Static analysis failed with exit code ' + $LASTEXITCODE + '. No release files updated.') }
     & $env:ComSpec /d /c tests\test-build.cmd
@@ -60,17 +94,11 @@ try {
     # Unique staging directories are kept for inspection; no bulk deletion or cleanup.
     $stage = Join-Path $projectRoot ('work\release-stage-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($stage) | Out-Null
-    $setupPath = Join-Path $projectRoot 'outputs\ChatGPTLauncherSetup.exe'
-    $releaseVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($setupPath).FileVersion
-    if ($releaseVersion -cnotmatch '\A[0-9]+(?:\.[0-9]+){2,3}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z') {
-        throw 'The built setup executable has an invalid release version.'
-    }
-    $releaseDir = Join-Path (Join-Path $projectRoot 'Releases') ('v' + $releaseVersion)
     $binaryNames = @('ChatGPTLauncherSetup.exe', 'ChatGPTProxyLauncher.exe')
     foreach ($name in $binaryNames) {
         $built = Join-Path $projectRoot ('outputs\' + $name)
         $binaryVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($built).FileVersion
-        if ($binaryVersion -ne $releaseVersion) { throw ('Release binary version mismatch: ' + $name) }
+        if ($binaryVersion -cne $releaseVersion) { throw ('Release binary version mismatch: ' + $name) }
         $staged = Join-Path $stage $name
         [IO.File]::Copy($built, $staged, $false)
         if ((Get-Sha256 $built) -ne (Get-Sha256 $staged)) { throw 'Staged binary mismatch.' }
@@ -80,26 +108,12 @@ try {
         if ((Get-Sha256 (Join-Path $projectRoot $name)) -ne $sourceHashes[$name]) { throw 'Source changed while packaging.' }
     }
 
-    $uploads = @('ChatGPTLauncherSetup.exe', 'ChatGPTProxyLauncher.exe', 'ChatGPTLauncher-source.zip')
-    if (!$TestPackage -and (Test-Path -LiteralPath $releaseDir)) { throw 'Release directory already exists. Never replace published files.' }
-    # Keep local evidence outside the upload directory, even for the four-file format.
+    $uploads = $binaryNames + 'ChatGPTLauncher-source.zip'
+    # Evidence stays local. It is not a release asset.
     $evidence = $stage + '-evidence'
     [IO.Directory]::CreateDirectory($evidence) | Out-Null
     $attachment = 'chatroute.build.json'
-    $mode = 'absent'
-    $sourceCommit = '0' * 40
-    if ($hasRoute) { $mode = 'embedded' }
-    if (!$TestPackage) {
-        $sourceCommit = $commit
-        $head = git rev-parse --verify HEAD
-        if ($LASTEXITCODE -or $head -cne $commit) { throw 'Release commit changed.' }
-        $tag = git tag --list "v$releaseVersion"
-        if ($LASTEXITCODE) { throw 'Unable to inspect release tag.' }
-        if ($tag) {
-            $target = git rev-list -n 1 "refs/tags/v$releaseVersion"
-            if ($LASTEXITCODE -or $target -cne $commit) { throw 'Release tag points to a different commit.' }
-        }
-    }
+    $mode = if ($hasRoute) { 'embedded' } else { 'absent' }
     & (Join-Path $projectRoot 'work\chatroute-build.exe') (Join-Path $stage $binaryNames[0]) "v$releaseVersion" $sourceCommit (Join-Path $evidence $attachment) $mode
     if ($LASTEXITCODE) { throw "Embedded ChatRoute verification failed ($LASTEXITCODE)." }
     if ($hasRoute -and !$TestPackage) {
@@ -114,38 +128,17 @@ try {
             }
         }
     }
-    $previous = $null
-    if (!$TestPackage) {
-        if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Release commit changed.' }
-        $sourceCommit = $commit
-        $stableTags = @(git tag --merged HEAD --sort=-v:refname --list 'v*' | Where-Object {
-            $_ -cmatch '\Av[0-9]+(?:\.[0-9]+){2,3}\z' -and $_ -cne "v$releaseVersion"
-        })
-        if ($LASTEXITCODE -or !$stableTags.Count) { throw 'Fetch the previous release tags first.' }
-        $prior = $stableTags[0]
-        if ([version]$prior.Substring(1) -gt [version]'1.4.2') {
-            $previous = (git show ($prior + ':tools/release-level.json') | Out-String) | ConvertFrom-Json
-            if ($LASTEXITCODE -or $previous.tag -cne $prior) { throw 'Invalid previous release policy.' }
-        }
-    }
-    $update = New-LauncherUpdate "v$releaseVersion" $sourceCommit $policy $previous
     [IO.File]::WriteAllText((Join-Path $evidence 'launcher.update.json'), ($update | ConvertTo-Json -Compress), [Text.Encoding]::ASCII)
     $manifests = @('launcher.update.json')
     if ($hasRoute) { $manifests += $attachment }
-    if ($legacyAttachments) {
-        foreach ($name in $manifests) {
-            [IO.File]::Copy((Join-Path $evidence $name), (Join-Path $stage $name))
-            $uploads += $name
-        }
-    }
     $checksums = foreach ($name in $uploads) { (Get-Sha256 (Join-Path $stage $name)) + '  ' + $name }
     [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'), [string[]]$checksums, [Text.Encoding]::ASCII)
-    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes -EvidenceDirectory $evidence -LegacyAttachments:$legacyAttachments
+    & (Join-Path $projectRoot 'tests\delivery-tests.ps1') -PackageDirectory $stage -SourceHashes $sourceHashes -EvidenceDirectory $evidence
     if ($TestPackage) {
         Write-Host ('Local test package: ' + $stage + '. Existing releases were not changed. Nothing was uploaded.')
         return
     }
-    $archive = Join-Path $projectRoot ("Releases\.evidence\v" + $releaseVersion)
+    if ((Get-ReleaseCommit) -cne $sourceCommit) { throw 'Release commit changed.' }
     [IO.Directory]::CreateDirectory($archive) | Out-Null
     foreach ($name in $manifests) {
         [IO.File]::Copy((Join-Path $evidence $name), (Join-Path $archive $name))

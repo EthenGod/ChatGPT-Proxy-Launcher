@@ -12,7 +12,10 @@
 
 新版在核对仓库、不可变发行和标签后，按完整提交号读取 `tools/release-level.json`。不从分支读取。旧附件存在时，用原来的五个字段重建字节，核对附件长度和 GitHub 公布的 SHA-256。冲突或缺少提交文件时停止检查。v1.4.2 及以前没有附件时按普通更新处理。
 
-[打包脚本](../release.ps1) 从干净的提交构建。先取回上一版标签。公开附件只有两个 EXE、源码 ZIP 和 SHA256SUMS.txt。仅 v1.5.1 正式版须内嵌 ChatRoute，自动加上 `launcher.update.json` 和 `chatroute.build.json`。之后两份文件只留在 `Releases/.evidence/v版本号`，不要上传。测试包使用全零提交号，不能发布。
+1. 定好版本与级别后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\release-version.ps1 -Sync`。它会同步原生版本、三个清单、前端包、锁文件和三语说明中的本版链接。省略 `-Sync` 只检查。再按本版实际变化改写[中文说明](release-upload.md)和两个译本。
+2. 运行 `release.cmd -TestPackage` 做隔离检查。测试包的提交号全为零，不能发布。需要内嵌 ChatRoute 时，先按[组件打包说明](chatroute.md)设置 `CHATGPT_CHATROUTE_PACKAGE`。
+3. 取回上一版标签。在干净的正式提交运行 [release.cmd](../release.cmd)。版本不一致、输出目录或证据目录已存在时，脚本在编译前停止。发布前再次核对标签、提交、四个附件和校验值。
+4. 只上传两个 EXE、源码 ZIP 和 `SHA256SUMS.txt`。`launcher.update.json` 和 `chatroute.build.json` 是本地核对记录，留在 `Releases/.evidence/v版本号`。正式版中文说明复制到 `Releases/README.md`，测试版复制到 `Releases/v版本号.md`。
 
 v1.5.0 的自动检查依赖旧清单。错过 v1.5.1 的用户可从 GitHub 下载最新配置器。旧的组件来源规则也依赖旧清单。未获独立审核的组件仍显示为已适配。
 

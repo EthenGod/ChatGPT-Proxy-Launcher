@@ -33,6 +33,7 @@ $files = @(
     'tools/msvc-env.cmd'
     'tools/release-sources.ps1'
     'tools/release-level.ps1'
+    'tools/release-version.ps1'
     'tools/release-level.json'
     'tools/sync-verified-programs.ps1'
     'tools/sign-verification-index.ps1'
