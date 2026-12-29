@@ -174,6 +174,7 @@
 
 - 构建目录 `outputs/` 包含配置器、启动器和配套通知程序。通知程序随配置器分发，不单独上传。保留 `work/` 内的本机备份和隔离测试结果。
 - [发版步骤](docs/developer-guide.md#发布版本与提醒)以 `tools/release-level.json` 为准。`tools/release-version.ps1 -Sync` 只改版本和链接，保留旧版升级提示和依赖版本。打包只检查，不同步。历史版本兼容清单只用于核对。
+- 旧工作区可能保留原来的换行，即使 `git status` 干净，源码 ZIP 也可能与 `git archive` 不同。先用 `git ls-files --eol` 排查。只处理内容已核对的文件。检查二进制文件时始终逐字节比对。
 - `release.cmd -TestPackage` 在新建的 `work/release-stage-*` 中回归。构建期间不要编辑源码。`tests/delivery-tests.ps1` 检查源码 ZIP 中每项的路径、次数和内容。发布后重新下载四个附件，核对提交号、SHA-256 和源码包。
 - Rust 去掉调试符号后，错误位置仍可能带有本机依赖目录。正式配置器通过 Cargo 的附加配置把项目根目录映射为相对路径，保留静态运行库选项。`tests/delivery-tests.ps1` 检查三个 EXE 是否含本机项目或用户目录。检查失败时先修正构建参数并重新打包。
 - 审查待发布改动时，同时对照上一版源码 ZIP 和 Git 差异。源码包可能包含当时未提交的改动，不能只按提交标题判断发布范围。

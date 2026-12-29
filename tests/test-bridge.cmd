@@ -18,10 +18,11 @@ cl /nologo @tools\msvc-common.rsp /O1 /MT /c /Fo:work\ @tools\native\bridge.rsp
 if not "%errorlevel%"=="0" exit /b %errorlevel%
 cl /nologo @tools\msvc-common.rsp /O1 /MT /DSETUP_UI_EMBEDDED /c /Fo:work\SetupNative.obj src\ChatGPTLauncherSetup.cpp
 if not "%errorlevel%"=="0" exit /b %errorlevel%
-rem The compatibility entry point needs SETUP_UI_EMBEDDED; keep its standalone object out.
+rem The compatibility entry needs SETUP_UI_EMBEDDED. The actions test includes SetupBridge.cpp directly.
 setlocal EnableDelayedExpansion
-set "BRIDGE_OBJECTS=work\SetupProgramIcons.obj work\SetupNative.obj %nativeObjects%\SetupResources.res"
+set "BRIDGE_OBJECTS=work\SetupNative.obj %nativeObjects%\SetupResources.res"
 for /f %%F in (tools\native\shared.rsp tools\native\setup.rsp) do if not "%%~nF"=="ChatGPTLauncherSetup" set "BRIDGE_OBJECTS=!BRIDGE_OBJECTS! %nativeObjects%\%%~nF.obj"
+for /f %%F in (tools\native\bridge.rsp) do if not "%%~nF"=="SetupBridge" set "BRIDGE_OBJECTS=!BRIDGE_OBJECTS! work\%%~nF.obj"
 endlocal & set "BRIDGE_OBJECTS=%BRIDGE_OBJECTS%"
 set "BRIDGE_LIBS=kernel32.lib user32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib windowscodecs.lib crypt32.lib advapi32.lib xmllite.lib version.lib gdi32.lib gdiplus.lib comctl32.lib uxtheme.lib dwmapi.lib iphlpapi.lib ws2_32.lib runtimeobject.lib"
 cl /nologo @tools\msvc-common.rsp /O1 /MT /Fo:work\setup-bridge-tests.obj /Fe:work\setup-bridge-tests.exe tests\setup-bridge-tests.cpp work\SetupBridge.obj %BRIDGE_OBJECTS% /link /LTCG /MANIFEST:NO /SUBSYSTEM:CONSOLE %BRIDGE_LIBS%
