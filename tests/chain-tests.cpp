@@ -9,6 +9,7 @@
 #include <shlobj.h>
 #include <stdio.h>
 #include <algorithm>
+#include <optional>
 #include <psapi.h>
 #include <thread>
 #include "MemoryFault.h"
@@ -27,11 +28,14 @@ enum class Handoff { Normal, Late, Short, Reused, Busy, OutOfMemory, AfterDrain 
 static Handoff handoff = Handoff::Normal;
 static bool measuringReady = false, rejectExistingWait = false;
 static bool failCheckerCollection = false;
+static std::optional<memory_fault::Scope>* denyAfterTask = nullptr;
 static BOOL WINAPI TestExitCode(HANDLE process, LPDWORD result) {
     ++taskExitReads;
     if (std::exchange(failCheckerCollection, false)) throw std::bad_alloc();
     if (familySample == Family::LateExit) contextDelay = 3050;
-    return GetExitCodeProcess(process, result);
+    const auto read = GetExitCodeProcess(process, result);
+    if (read && *result == 0 && denyAfterTask) denyAfterTask->emplace(0);
+    return read;
 }
 static DWORD WINAPI TestWaitMany(DWORD n, const HANDLE* handles, BOOL all, DWORD ms) {
     ++groupWaits;
@@ -1273,9 +1277,16 @@ int wmain(int argc, wchar_t** argv) {
             REQUIRE(slowHost.status == L"skipped-budget" && chain::cleanupDeletes == deletes);
             REQUIRE(!entry.arguments.empty() && !entry.config.object.empty());
             monitoredInput = &entry;
+            // The task has already completed successfully. Constructing its
+            // status and removing its context must survive a depleted heap.
+            std::optional<memory_fault::Scope> noHeap;
+            denyAfterTask = &noHeap;
             const auto outcome = chain::Attempt(entry, entry.target, execution, 1, GetTickCount64() + 5000, false, nullptr);
+            denyAfterTask = nullptr;
+            const bool noExtraWork = noHeap && !memory_fault::calls;
+            noHeap.reset();
             monitoredInput = nullptr;
-            REQUIRE(inputsReleased && outcome.status == L"completed");
+            REQUIRE(noExtraWork && inputsReleased && outcome.status == L"completed" && chain::cleanupDeletes == deletes+1);
             REQUIRE(finalInput.Capture().At(L"input").At(L"config").At(L"large").String().size() == 24000);
         }
         puts("PASS launch lifetime: environment buffer and initial thread handle released before readiness/task waits; child context remains valid");

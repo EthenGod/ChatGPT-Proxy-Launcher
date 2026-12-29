@@ -174,8 +174,8 @@ bool WaitForJobChange(HANDLE job, ULONGLONG deadline, bool& triedMembers) {
     Sleep(static_cast<DWORD>(std::min<ULONGLONG>(rules::JobPollMs, deadline - now)));
     return true;
 }
-Json Item(std::wstring id, const wchar_t* status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
-    auto j = Json::Object(); j[L"id"] = Json(std::move(id)); j[L"status"] = Json(status); j[L"code"] = Json(code);
+Json Item(std::wstring id, std::wstring_view status, const std::wstring& code = L"", unsigned attempts = 0, ULONGLONG elapsed = 0) {
+    auto j = Json::Object(); j[L"id"] = Json(std::move(id)); j[L"status"] = Json(std::wstring(status)); j[L"code"] = Json(code);
     j[L"attempts"] = Json::Number(attempts); j[L"elapsedMs"] = Json::Number(static_cast<long long>(elapsed)); return j;
 }
 // The update worker has a five-second watchdog. Leave room for process startup.
@@ -191,7 +191,10 @@ CheckerPlan PlanChecker(const Entry& e, const std::wstring& expected, ULONGLONG 
 } catch (...) { return CheckerPlan::Invalid; }
 
 struct AttemptResult {
-    std::wstring status = L"failed", code;
+    // Only literal protocol states. Keep dynamic error codes owned. A completed
+    // task must not turn into a launch error just to copy its success state.
+    std::wstring_view status = L"failed";
+    std::wstring code;
     bool retryable = false, empty = false, deferred = false;
 };
 bool Transient(DWORD code) { return code == ERROR_NOT_ENOUGH_MEMORY || code == ERROR_OUTOFMEMORY || code == ERROR_NO_SYSTEM_RESOURCES || code == ERROR_RETRY; }
@@ -700,7 +703,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
             for (const auto i : order) {
                 auto& r = records[i]; auto& e = r.entry;
                 // Notifications only use failures. Prerequisites still consume every status.
-                const auto record = [&](PCWSTR status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
+                const auto record = [&](std::wstring_view status, const std::wstring& code = {}, unsigned tries = 0, ULONGLONG elapsed = 0) {
                     ReleaseInput(e);
                     success[i] = rules::DependencyReady(status);
                     if (options.needResult || !rules::ItemSucceeded(status))
@@ -773,7 +776,7 @@ Json Run(RunOptions& options, PCWSTR chat, companions::Start legacyStart) {
                         // An overlapping checker is a leaf. Preserve its position, never
                         // publish an interim state, and build its result at most once.
                         if (overlap && pending.process) continue;
-                        record(outcome.status.c_str(), outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
+                        record(outcome.status, outcome.code, outcome.deferred ? 0 : tries, GetTickCount64() - began);
                     }
                 }
             }
