@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <algorithm>
 #include <string>
 #include <map>
 #include <thread>
@@ -53,7 +54,12 @@ static LSTATUS TestGetValue(HKEY,PCWSTR key,PCWSTR name,DWORD type,LPDWORD,LPVOI
         return ERROR_SUCCESS;
     }
     if (denyRegistry || type!=RRF_RT_REG_SZ) return ERROR_ACCESS_DENIED;
-    const auto it=registration.find(std::wstring(key)+L"\\"+(name ? name : L""));
+    // Avoid measuring string construction in the registry double.
+    const auto it=std::find_if(registration.begin(),registration.end(),[&](const auto& entry) {
+        const std::wstring_view path=entry.first;
+        const auto slash=path.rfind(L'\\');
+        return slash!=path.npos && path.substr(0,slash)==key && path.substr(slash+1)==(name ? name : L"");
+    });
     if (it==registration.end()) return ERROR_FILE_NOT_FOUND;
     const DWORD size=static_cast<DWORD>(it->second.size()+1)*sizeof(wchar_t);
     if (size>*bytes) return ERROR_MORE_DATA;
@@ -63,6 +69,15 @@ static LSTATUS TestGetValue(HKEY,PCWSTR key,PCWSTR name,DWORD type,LPDWORD,LPVOI
 }
 static bool shortWrite=false, failTail=false;
 static thread_local DWORD journalReadBytes=0;
+static thread_local unsigned journalSeeks=0, journalCreates=0;
+static BOOL WINAPI TestSeek(HANDLE file,LARGE_INTEGER position,PLARGE_INTEGER result,DWORD origin) {
+    ++journalSeeks;
+    return SetFilePointerEx(file,position,result,origin);
+}
+static BOOL WINAPI TestMakeDirectory(PCWSTR path,LPSECURITY_ATTRIBUTES security) {
+    ++journalCreates;
+    return CreateDirectoryW(path,security);
+}
 static unsigned systemCalls=0;
 static bool simulateSystem=false;
 static DWORD TestSystemMessage(DWORD flags,LPCVOID source,DWORD code,DWORD language,
@@ -85,12 +100,22 @@ static BOOL TestJournalRead(HANDLE file,LPVOID bytes,DWORD count,LPDWORD read,LP
 #define RegSetKeyValueW TestSetValue
 #define WriteFile TestJournalWrite
 #define ReadFile TestJournalRead
+#define SetFilePointerEx TestSeek
+#define CreateDirectoryW TestMakeDirectory
 #define FormatMessageW TestSystemMessage
 #include "../src/Feedback.h"
+#undef CreateDirectoryW
+#undef SetFilePointerEx
 #undef FormatMessageW
 #undef ReadFile
 #undef WriteFile
+static bool refuseSignal=false;
+static BOOL WINAPI TestSignal(HANDLE event) {
+    return refuseSignal ? FALSE : SetEvent(event);
+}
+#define SetEvent TestSignal
 #include "../src/LauncherNotice.cpp"
+#undef SetEvent
 #undef RegSetKeyValueW
 #undef RegGetValueW
 #undef SHGetKnownFolderPath
@@ -117,6 +142,8 @@ static BOOL FreePages(void* address, SIZE_T bytes, DWORD type) {
 #include "../src/StartupApps.h"
 
 static std::wstring expectedArgument;
+static std::wstring moduleName, expectedNotice;
+static unsigned moduleReads=0;
 static unsigned launches = 0;
 static DWORD openFlags=0,extraAttributes=0;
 static HANDLE TestOpenNotice(PCWSTR path,DWORD access,DWORD share,LPSECURITY_ATTRIBUTES security,
@@ -130,15 +157,17 @@ static BOOL TestNoticeInfo(HANDLE file,BY_HANDLE_FILE_INFORMATION* info) {
     return TRUE;
 }
 static DWORD TestModule(HMODULE, PWSTR buffer, DWORD capacity) {
-    return wcscpy_s(buffer,capacity,(fixtureDirectory + L"\\ChatGPTProxyLauncher.exe").c_str()) == 0
-        ? static_cast<DWORD>(wcslen(buffer)) : 0;
+    ++moduleReads;
+    if (moduleName.size()>=capacity) return capacity;
+    CopyMemory(buffer,moduleName.c_str(),(moduleName.size()+1)*sizeof(wchar_t));
+    return static_cast<DWORD>(moduleName.size());
 }
 static BOOL TestCreate(PCWSTR exe, PWSTR cmd, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
                        BOOL inherit, DWORD, LPVOID, PCWSTR directory, LPSTARTUPINFOW, LPPROCESS_INFORMATION process) {
     ++launches;
     int count = 0;
     native::LocalPtr<LPWSTR> argv(CommandLineToArgvW(cmd,&count));
-    if (!argv || count != 3 || fixtureDirectory != directory || inherit || fixtureDirectory + L"\\" + notice::Program != exe
+    if (!argv || count != 3 || fixtureDirectory != directory || inherit || expectedNotice != exe
         || wcscmp(argv.get()[0],exe) || wcscmp(argv.get()[1],L"--notify") || expectedArgument != argv.get()[2]) return FALSE;
     // The verified executable must still be protected against replacement at launch.
     automation::Handle edit(CreateFileW(exe,GENERIC_WRITE|DELETE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
@@ -160,6 +189,31 @@ static BOOL TestCreate(PCWSTR exe, PWSTR cmd, LPSECURITY_ATTRIBUTES, LPSECURITY_
 // Exercise the exact COM callback and XML builder, never register a real AUMID or send a toast.
 int notice::ShowDetails(const View&, bool, bool) { return 1; }
 #define REQUIRE(x) do { if (!(x)) { printf("FAIL notice line %d: %s\n", __LINE__, #x); return 20; } } while (0)
+
+static unsigned runtimeStarts=0, runtimeStops=0, deliveries=0, receives=0;
+struct TestRuntime {
+    TestRuntime() { ++runtimeStarts; }
+    ~TestRuntime() { ++runtimeStops; }
+};
+static int RuntimeChecks() {
+    using namespace notice;
+    const auto send=[](std::wstring_view,const View&) noexcept -> journal::Delivery {
+        ++deliveries; return {journal::Event::Accepted};
+    };
+    const auto receive=[](Report&,bool& summary) -> HRESULT { ++receives; summary=true; return S_OK; };
+    const auto run=[&](PCWSTR mode,PCWSTR argument=nullptr) {
+        PWSTR args[]={nullptr,const_cast<PWSTR>(mode),const_cast<PWSTR>(argument)};
+        return RunWith<TestRuntime>(argument ? 3 : 2,args,send,receive);
+    };
+    REQUIRE(run(L"--invalid")==20 && run(L"--notify")==20 && run(L"--notify",L"broken")==20);
+    REQUIRE(run(L"--preview-launch",L"--unknown")==20 && run(L"--activate",L"unknown")==20);
+    REQUIRE(run(L"--record",L"v1|1|5|0")==50 && !runtimeStarts && !runtimeStops && !deliveries && !receives);
+    REQUIRE(run(L"--notify",L"v1|1|5|0")==0 && deliveries==1 && runtimeStarts==1 && runtimeStops==1);
+    REQUIRE(run(L"--activate",L"-Embedding")==0 && receives==1 && runtimeStarts==2 && runtimeStops==2);
+    REQUIRE(run(L"--preview-launch")==1 && runtimeStarts==3 && runtimeStops==3);
+    REQUIRE(!redirects && !writes);
+    return 0;
+}
 
 static int HashChecks() {
     std::vector<BYTE> input(2*65536+5);
@@ -418,8 +472,12 @@ int wmain(int argc, wchar_t** argv) {
     auto limits=automation::ParseJson(R"({"entries":[{"id":"a","status":"failed","code":"b","attempts":4294967295,"elapsedMs":4294967295}]})");
     REQUIRE(Encode(Stage::Chain,0,&limits)==L"v1|3|0|1|a;failed;b;4294967295;4294967295");
     REQUIRE(Encode(Stage::Start,UINT32_MAX)==L"v1|1|4294967295|0");
+    REQUIRE(!RuntimeChecks());
     REQUIRE(RegisterToast() && registration.size() == 3 && writes==3);
-    REQUIRE(RegisterToast() && writes==3);
+    {
+        memory_fault::Scope fail(0);
+        REQUIRE(RegisterToast() && writes==3 && !memory_fault::calls);
+    }
     const auto appKey = std::wstring(L"Software\\Classes\\AppUserModelId\\") + AppId;
     const auto comKey = std::wstring(L"Software\\Classes\\CLSID\\") + ClassId + L"\\LocalServer32\\";
     REQUIRE(registration[appKey + L"\\CustomActivator"] == ClassId);
@@ -460,6 +518,12 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(callback->Activate(AppId,payload.c_str(),nullptr,0)==E_OUTOFMEMORY);
     }
     REQUIRE(WaitForSingleObject(factory->click->ready,0) == WAIT_TIMEOUT);
+    refuseSignal=true;
+    REQUIRE(callback->Activate(AppId,payload.c_str(),nullptr,0)==E_FAIL);
+    REQUIRE(!factory->click->delivered && factory->click->result.items.empty());
+    REQUIRE(!factory->click->Take(checked,fallback->summaryOnly));
+    REQUIRE(WaitForSingleObject(factory->click->ready,0)==WAIT_TIMEOUT);
+    refuseSignal=false;
     REQUIRE(SUCCEEDED(callback->Activate(AppId,payload.c_str(),nullptr,0)));
     REQUIRE(WaitForSingleObject(factory->click->ready,0) == WAIT_OBJECT_0);
     REQUIRE(!factory->click->summaryOnly && Present(factory->click->result).CopyText() == view.CopyText());
@@ -535,9 +599,15 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(run(L"--record",L"invalid")==20 && !redirects);
     REQUIRE(run(L"--preview-chain")==1 && !redirects);
     REQUIRE(GetFileAttributesW(log.c_str())==INVALID_FILE_ATTRIBUTES);
+    journalCreates=journalSeeks=0;
     REQUIRE(run(L"--notify",event)==1 && redirects==2);
+    REQUIRE(journalCreates==1 && journalSeeks==1);
     REQUIRE(run(L"--notify",L"invalid")==20 && redirects==3);
-    REQUIRE(run(L"--record",event)==0 && redirects==4);
+    {
+        memory_fault::Scope count;
+        REQUIRE(run(L"--record",event)==0 && redirects==4);
+        REQUIRE(memory_fault::calls<=2 && journalCreates==1 && journalSeeks==3);
+    }
     REQUIRE(logPreferenceStatus==ERROR_FILE_NOT_FOUND && !testLogEnabled);
     REQUIRE(run(L"--log-on")==0 && testLogEnabled);
     auto data=automation::ReadBytes(first,journal::Budget);
@@ -747,6 +817,8 @@ int wmain(int argc, wchar_t** argv) {
         REQUIRE(run(L"--log-off")==0);
     }
     expectedArgument = payload;
+    moduleName=fixtureDirectory+L"\\ChatGPTProxyLauncher.exe";
+    expectedNotice=fixtureDirectory+L"\\"+Program;
     REQUIRE(!StartNotice(payload) && !launches);
     const auto target = fixtureDirectory + L"\\" + Program;
     REQUIRE(CopyFileW((std::wstring(argv[1]) + L"\\outputs\\" + Program).c_str(),target.c_str(),TRUE));
@@ -763,7 +835,12 @@ int wmain(int argc, wchar_t** argv) {
         memory_fault::Scope fail(0);
         REQUIRE(!StartNotice(payload) && !launches);
     }
-    REQUIRE(StartNotice(payload) && launches == 1);
+    moduleReads=0;
+    {
+        memory_fault::Scope count;
+        REQUIRE(StartNotice(payload) && launches == 1 && moduleReads==1);
+        REQUIRE(memory_fault::calls==1);
+    }
     automation::Handle file(CreateFileW(target.c_str(),GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr));
     REQUIRE(file && !StartNotice(payload) && launches==1);
     file.Reset();
@@ -771,12 +848,24 @@ int wmain(int argc, wchar_t** argv) {
     REQUIRE(file && !MatchesFile(file.value,0) && !MatchesFile(file.value,MaxProgramBytes+1));
     REQUIRE(!MatchesFile(file.value,GetFileSize(file.value,nullptr)+1));
     file.Reset();
+    // Simulate a long launcher name without creating or probing a real long
+    // directory. The locked companion and its working directory stay identical.
+    moduleName=fixtureDirectory+L"\\"+std::wstring(MAX_PATH,L'x')+L".exe";
+    moduleReads=0;
+    expectedArgument=std::wstring(Limit,L'中');
+    REQUIRE(StartNotice(expectedArgument) && launches==2 && moduleReads==2);
+    for (std::ptrdiff_t skip : {0,1}) {
+        memory_fault::Scope fail(skip);
+        REQUIRE(!StartNotice(expectedArgument) && launches==2);
+    }
+    expectedArgument=payload;
+    moduleName=fixtureDirectory+L"\\ChatGPTProxyLauncher.exe";
     file.Reset(CreateFileW(target.c_str(),GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr));
     REQUIRE(file);
     DWORD written = 0;
     REQUIRE(WriteFile(file.value,"!",1,&written,nullptr) && written == 1);
     file.Reset();
-    REQUIRE(!StartNotice(payload) && launches == 1);
+    REQUIRE(!StartNotice(payload) && launches == 2);
     puts("PASS notice: bounded fields, three languages, simulated registration and denial, toast XML, single-use COM activation, digest and arguments");
     return 0;
 }
