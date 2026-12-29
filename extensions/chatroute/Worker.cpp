@@ -282,7 +282,8 @@ struct Flow {
         return true;
     }
 };
-void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort,const StoreImage* update=nullptr){
+void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPort,
+           MonitorUdpOwners& udp,const StoreImage* update=nullptr){
     std::array<Flow,16> flows;
     std::array<RtcFlow,rtcLimit> streams;
     TargetCache targets;
@@ -319,12 +320,12 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                 const bool valid=datagram(packet,from,to);
                 const bool quic=valid && quicPort && port==443 && quicInitial(bytes,size);
                 if(quic || (valid && rtcPort && (port==3478 || port==443) && rtcRequest(bytes,size))){
-                    const auto pid=udpOwner(from);
+                    const auto pid=udp.lookup(from);
                     // Copy only the verified process handle. Do not reopen a
                     // potentially recycled PID between lookup and handoff.
                     Kernel process;
                     const int app=targets.authorized(pid);
-                    if(app && udpOwner(from)==pid && targets.approved[app-1].copyForWait(pid,process)){
+                    if(app && udp.lookup(from)==pid && targets.approved[app-1].copyForWait(pid,process)){
                         auto& counts=quic ? session.quic[app-1] : session.rtc[app-1];
                         Count(counts.selected);
                         consumed=true; // Do not retry a selected request directly on proxy failure.
@@ -410,13 +411,16 @@ int Serve(Session& session,HANDLE owner,USHORT port,Signals& signals){
     HANDLE h=api.Open(initialFilter(rtcPort!=0,quicPort!=0).c_str(),WINDIVERT_LAYER_NETWORK,100,WINDIVERT_FLAG_NO_INSTALL);
     if(h==INVALID_HANDLE_VALUE){Set(session,DriverFailed);return 13;}
     try {
+        MonitorUdpOwners udp;
         std::thread monitor(watch,h,std::ref(*packet),std::ref(session),
-            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort),&update);
+            static_cast<USHORT>(rtcPort),static_cast<USHORT>(quicPort),std::ref(udp),&update);
         Pulse(session);
         Set(session,Online);
         if(!signals.SignalReady())ending=true;
-        while(!ending && !Stopped(session) && signals.wait(owner,monitor.native_handle()))
+        while(!ending && !Stopped(session) && signals.wait(owner,monitor.native_handle())){
             Pulse(session);
+            if(rtcPort || quicPort)udp.pulse();
+        }
         Set(session,Closing);
         ending=true;
         packet->joinReader(h,monitor);

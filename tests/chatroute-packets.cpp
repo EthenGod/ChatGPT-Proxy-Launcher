@@ -211,6 +211,83 @@ static bool CheckOwnerRows() {
     CHECK(burst.read(16,table) && burst.capacity==8192);
     return true;
 }
+static bool CheckMonitorUdpOwners() {
+    MonitorUdpOwners udp;
+    const auto local=endpoint(AF_INET6,&in6addr_loopback,htons(51700));
+    DWORD need=udp.keep-4096,pid=17;
+    unsigned calls=0,allocations=0;
+    const auto lookup=[&](const Endpoint&,OwnerRows& rows)->DWORD {
+        const auto ok=rows.read(sizeof(MIB_UDP6ROW_OWNER_PID),[&](BYTE* data,DWORD* size)->DWORD {
+            ++calls;
+            if(*size<need){*size=need;return ERROR_INSUFFICIENT_BUFFER;}
+            const DWORD count=(need-sizeof(DWORD))/sizeof(MIB_UDP6ROW_OWNER_PID);
+            memcpy(data,&count,sizeof(count));
+            return NO_ERROR;
+        },[&](DWORD bytes){++allocations;return OwnerRows::allocate(bytes);});
+        return ok ? pid : 0;
+    };
+    CHECK(!udp.lookup(Endpoint{}) && !udp.rows.capacity);
+    CHECK(udp.lookup(local,lookup)==pid && udp.rows.capacity==udp.keep);
+    for(unsigned i=0;i<udp.grace*2;++i)udp.pulse();
+    CHECK(udp.rows.capacity==udp.keep && !udp.remaining);
+    need=udpOwnerLimit;
+    CHECK(udp.lookup(local,lookup)==pid && udp.rows.capacity==need);
+    const auto peak=allocations;
+    for(int i=0;i<256;++i){
+        for(unsigned j=1;j<udp.grace;++j)udp.pulse();
+        const auto before=calls;
+        ++pid;
+        CHECK(udp.lookup(local,lookup)==pid && calls==before+1 && allocations==peak);
+    }
+    // The last heartbeat must not wait for a slow table query or free its storage.
+    for(unsigned i=1;i<udp.grace;++i)udp.pulse();
+    automation::Handle busy(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    automation::Handle resume(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    CHECK(busy && resume);
+    DWORD owner{};
+    std::thread reader([&] {
+        owner=udp.lookup(local,[&](const Endpoint& ep,OwnerRows& rows)->DWORD {
+            if(!SetEvent(busy.value) || WaitForSingleObject(resume.value,2000)!=WAIT_OBJECT_0)return 0;
+            return lookup(ep,rows);
+        });
+    });
+    const auto started=WaitForSingleObject(busy.value,2000);
+    udp.pulse();
+    SetEvent(resume.value);
+    reader.join();
+    CHECK(started==WAIT_OBJECT_0 && owner==pid && allocations==peak && udp.remaining==udp.grace);
+    for(unsigned i=0;i<udp.grace;++i)udp.pulse();
+    CHECK(!udp.rows.data && !udp.rows.capacity && udp.rows.hint==need && !udp.remaining);
+    // Only the size hint survived. A new owner must be queried again.
+    const auto before=calls;
+    ++pid;
+    CHECK(udp.lookup(local,lookup)==pid && calls==before+1 && allocations==peak+1);
+    ++need;
+    CHECK(!udp.lookup(local,lookup));
+    for(unsigned i=0;i<udp.grace;++i)udp.pulse();
+    CHECK(!udp.rows.capacity && !udp.remaining);
+    // A small IPv6 veto table after a large IPv4 table must not cause
+    // another undersized query after every idle gap.
+    IN_ADDR host{};
+    host.s_addr=htonl(INADDR_LOOPBACK);
+    const auto v4=endpoint(AF_INET,&host,portOf(local));
+    const auto both=[&](const Endpoint& ep,OwnerRows& rows)->DWORD {
+        if(!lookup(ep,rows))return 0;
+        need=udpOwnerFloor;
+        return lookup(ep,rows);
+    };
+    need=udpOwnerLimit;
+    CHECK(udp.lookup(v4,both)==pid);
+    for(unsigned i=0;i<udp.grace;++i)udp.pulse();
+    CHECK(udp.rows.hint==udpOwnerLimit);
+    const auto first=calls;
+    need=udpOwnerLimit;
+    CHECK(udp.lookup(v4,both)==pid && calls==first+2);
+    CHECK(udp.lookup(v4,both)==pid); // Both tables are now small.
+    for(unsigned i=0;i<udp.grace;++i)udp.pulse();
+    CHECK(!udp.rows.capacity && !udp.rows.hint);
+    return true;
+}
 static bool CheckTcpOwners() {
     TcpOwners owners;
     IN_ADDR ip{}; ip.s_addr=htonl(INADDR_LOOPBACK);
@@ -534,7 +611,8 @@ static bool CheckFailures() {
         SetLastError(ERROR_NETWORK_UNREACHABLE);
         return ++attempts==3;
     };
-    watch(INVALID_HANDLE_VALUE,*packet,session,0,0);
+    MonitorUdpOwners udp;
+    watch(INVALID_HANDLE_VALUE,*packet,session,0,0,udp);
     api.Recv=recv;
     api.RecvEx=recvEx;
     api.Send=send;
@@ -666,7 +744,7 @@ int main(int argc,char** argv) {
     }
     if (argc!=1) return 2;
     if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
-        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckTcpOwners() ||
+        !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckMonitorUdpOwners() || !CheckTcpOwners() ||
         !CheckIngress() || !CheckOwner() || !CheckReaderStop() || !CheckStoreIdentity()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");
     return 0;
