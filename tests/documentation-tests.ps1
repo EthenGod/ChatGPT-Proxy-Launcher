@@ -33,7 +33,6 @@ $count = 0
 foreach ($group in $groups) {
     $baseName = ($group -split '/')[-1]
     $baseCode = $null
-    $baseDownloads = $null
     foreach ($suffix in $suffixes) {
         $name = $group + $suffix + '.md'
         [void]$userDocs.Add($name)
@@ -90,11 +89,13 @@ foreach ($group in $groups) {
             if ($text -match '(?m)^[ \t]*(?:#(?:[ \t]|\r?$)|=+[ \t]*\r?$|<h1\b)') {
                 throw "Remove the duplicate top-level heading from the release notes: $name"
             }
-            $downloads = @([regex]::Matches($text, 'https://github.com/[^)\s]+/releases/download/[^)\s]+') | ForEach-Object Value) -join "`n"
+            $downloads = [regex]::Matches($text, 'https://github\.com/[^)\s]+/releases/download/[^)\s]+')
             $expectedDownload = "https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/$releaseTag/ChatGPTLauncherSetup.exe"
-            if (!$downloads -or @($downloads -split '\n' | Where-Object { $_ -cne $expectedDownload }).Count) { throw "Incorrect release download: $name" }
-            if ($suffix -eq '') { $baseDownloads = $downloads }
-            elseif ($downloads -cne $baseDownloads) { throw "Release download versions differ: $name" }
+            if ($downloads.Count -ne 1 -or $downloads[0].Value -cne $expectedDownload) { throw "Incorrect release download: $name" }
+            $command = 'irm https://raw.githubusercontent.com/EthenGod/ChatGPT-Proxy-Launcher/master/setup.ps1 | iex'
+            if (!$blocks.Count -or $blocks[0].Groups[1].Value.Trim() -cne $command) {
+                throw "Missing or changed PowerShell quick start: $name"
+            }
         }
         ++$count
     }

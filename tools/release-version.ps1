@@ -42,8 +42,7 @@ $repo = 'https://github\.com/EthenGod/ChatGPT-Proxy-Launcher/'
 foreach ($suffix in '','.en','.ja') {
     $name = "docs/release-upload$suffix.md"
     Set-VersionField $name ('(' + $repo + 'blob/)v' + $v + '(?=/README)') $policy.tag 2
-    Set-VersionField $name ('(' + $repo + 'releases/download/)v' + $v + '(?=/ChatGPTLauncherSetup\.exe)') $policy.tag 2
-    Set-VersionField $name ('(\[[^\]\r\n]*?)v' + $v + '(?=[^\]\r\n]*\]\(' + $repo + 'releases/download/)') $policy.tag
+    Set-VersionField $name ('(' + $repo + 'releases/download/)v' + $v + '(?=/ChatGPTLauncherSetup\.exe)') $policy.tag
 }
 
 if ($changes.Count -and !$Sync) { throw "Version differs from $($policy.tag) in $($changes.Keys -join ', '). Run tools/release-version.ps1 -Sync." }

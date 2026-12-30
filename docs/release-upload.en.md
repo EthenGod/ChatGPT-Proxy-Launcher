@@ -2,13 +2,17 @@
 
 > This document may include machine-translated content. If anything differs, refer to the [Chinese original](release-upload.md).
 
-[![Quick start: step-by-step guide](https://img.shields.io/badge/First_time-Quick_start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.5/README.en.md#quick-start) [![Download the Windows x64 configurator](https://img.shields.io/badge/Windows%20x64-Download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.5/ChatGPTLauncherSetup.exe)
+[![Quick start](https://img.shields.io/badge/Quick%20start-11775B?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.5/README.en.md#quick-start) [![Windows x64 Manual download ChatGPTLauncherSetup.exe](https://img.shields.io/badge/Windows%20x64-Manual%20download%20ChatGPTLauncherSetup.exe-2563EB?style=for-the-badge)](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.5/ChatGPTLauncherSetup.exe)
 
-**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.5/README.en.md#quick-start).** The one-line PowerShell command downloads and opens the latest stable configurator by default. The guide also covers manual downloads and first-time setup.
+**New to the launcher? Start with the [Quick start guide](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/blob/v1.5.5/README.en.md#quick-start).**
 
-**Upgrading from an earlier version?** [Download Setup v1.5.5](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/download/v1.5.5/ChatGPTLauncherSetup.exe). Open it, check the version after the arrow and choose **Update now**. Your unsaved settings stay in the form.
+Search for **PowerShell** in Windows and open it. Paste the command below and press **Enter**.
 
-Version 1.5.0 may miss this update. Use the download button above to upgrade manually.
+```powershell
+irm https://raw.githubusercontent.com/EthenGod/ChatGPT-Proxy-Launcher/master/setup.ps1 | iex
+```
+
+If you see an error, your network may be unable to reach GitHub, or GitHub may have temporarily limited requests from your proxy.
 
 ## ✨ What changed
 
