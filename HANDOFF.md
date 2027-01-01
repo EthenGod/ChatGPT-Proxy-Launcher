@@ -299,6 +299,7 @@
 - ChatRoute 的就绪和停止事件只负责唤醒。不能通过信号直接判定转发就绪。代理探测结束后再查原进程句柄和心跳。进程退出后的短时间内，旧心跳仍可能有效。按上次心跳的剩余有效时间等待，不能每次醒来都从头计算超时。用 `chain-tests.exe` 的 `--chatroute` 场景检查提前发信号、超时和停止。区分完整停止命令耗时和 TCP 线程取消耗时。
 - ChatRoute 只按存活进程复用确定的文件核验结果。进程号和端口都可能复用。TCP 查表只在同次接收内用于初筛，接管前逐条复核。UDP 每次收发都查。用 `packet-tests.exe --bench-tcp-owner` 区分单条、批量和复核，用 `--bench-mixed-owner` 测 IPv4 和 IPv6 交替到达，用 `--bench-owner` 分开测 UDP 查表和进程匹配。新构建不能沿用旧包的验证标记。
 - WinDivert 的 TCP 校验有效标志只对当前包生效。只有原校验有效、地址对调且只改端口时可增量更新。卸载计算、分片或扩展头保留完整计算。用 `packet-tests.exe --bench-packet` 分开复测两种地址族和不同长度，不把单包结果换算成应用延迟。
+- [Skydive 卡在 Starting voice](docs/chatroute.md#skydive-停在-starting-voice) 时，先看本机 TCP 握手，再看 UDP。独立测试的出站 SYN 出现过 `IPChecksum=1`、包头校验值为零且与完整重算不符。0.5.3 起 [Worker.cpp](extensions/chatroute/Worker.cpp) 对普通 IPv4 包固定重算 20 字节包头。`tests/chatroute-packets.cpp` 用 SDK 核对两个方向的零值、错误非零值和两种 TCP 校验状态。保留这组测试。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 - [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 - [替代工具评估](docs/launcher-review.md#按程序代理的替代方案)要覆盖冷缓存和共享 IP。Meetings 插件存在同名多路径程序，按实际运行路径核对。[缓冲池试验](docs/performance-review.md#按需分配代理缓冲区)需分开看私有提交量和工作集，连续突发期间不要反复缩容。

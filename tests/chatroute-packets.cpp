@@ -100,6 +100,28 @@ static bool CheckFamily(bool v6,bool measure=false) {
     CHECK(p.reflect(htons(55000)));
     CHECK(!p.addr.Outbound && !memcmp(source,remote,width) && !memcmp(dest,local,width));
     CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) && tcp->Checksum);
+    // A Windows outbound SYN can report IPChecksum=1 even with a zero
+    // placeholder. A reflected inbound packet cannot rely on transmit offload.
+    if(!v6) {
+        for(bool reply : {false,true}) for(bool tcpReady : {false,true}) {
+            for(bool stale : {false,true}) {
+                memcpy(source,local,width); memcpy(dest,remote,width);
+                tcp->SrcPort=htons(reply ? 55000 : 54123);
+                tcp->DstPort=htons(reply ? 54123 : 443);
+                tcp->Ack=reply;
+                p.addr.Outbound=TRUE;
+                CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0));
+                CHECK(p.addr.IPChecksum && p.addr.TCPChecksum && p.ip->Checksum);
+                p.ip->Checksum=stale ? static_cast<USHORT>(p.ip->Checksum^1u) : 0;
+                if(!tcpReady) { p.addr.TCPChecksum=0; tcp->Checksum=0; }
+                CHECK(p.reflect(htons(55000)) && !p.addr.Outbound && p.addr.IPChecksum && p.addr.TCPChecksum);
+                const auto ipSum=p.ip->Checksum, tcpSum=tcp->Checksum;
+                CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0));
+                CHECK(ipSum==p.ip->Checksum && tcpSum==tcp->Checksum);
+            }
+        }
+        tcp->Ack=0;
+    }
     // Compare the ordinary header pointers and the checksum against the SDK.
     // Exercise every vector tail, odd lengths, TCP options and long carry chains.
     for(UINT size=static_cast<UINT>(header+20);size<=header+256;++size) {

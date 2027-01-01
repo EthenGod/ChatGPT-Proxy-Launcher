@@ -127,7 +127,10 @@ template<UINT capacity> struct PacketBuffer {
         addr.Outbound=FALSE;
         // Only ordinary, complete packets have a contiguous pseudo-header.
         if(!plain)return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
-        if(ip && !addr.IPChecksum) {
+        // An outbound IPv4 header may still contain a placeholder even when
+        // IPChecksum is set. Inbound reflection bypasses transmit offload.
+        // Rebuild just the 20-byte header, independently of the TCP checksum.
+        if(ip) {
             ip->Checksum=0;
             ip->Checksum=checksum(raw,20);
             addr.IPChecksum=TRUE;
