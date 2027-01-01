@@ -44,6 +44,23 @@ private:
 } api;
 #undef API
 
+inline USHORT finishChecksum(UINT sum) {
+    sum=(sum&0xffffu)+(sum>>16);
+    return static_cast<USHORT>(~(sum+(sum>>16)));
+}
+// Ordinary IPv4 only. Skip the old checksum at offsets 10..11 entirely.
+// Each 32-bit load contributes two words after folding. Keep all carries.
+inline USHORT ipv4Checksum(const WINDIVERT_IPHDR& ip) {
+    static_assert(sizeof(ip)==20 && offsetof(WINDIVERT_IPHDR,Checksum)==10);
+    const auto bytes=reinterpret_cast<const BYTE*>(&ip);
+    UINT first,second;
+    USHORT ttlProtocol;
+    memcpy(&first,bytes,4);
+    memcpy(&second,bytes+4,4);
+    memcpy(&ttlProtocol,bytes+8,2);
+    const UINT64 sum=UINT64{first}+second+ttlProtocol+ip.SrcAddr+ip.DstAddr;
+    return finishChecksum(static_cast<UINT>((sum&0xffffu)+(sum>>16)));
+}
 // x64, at most WINDIVERT_MTU_MAX bytes. PMADDWD sums pairs of signed words.
 // Flip the sign bit and compensate once for the 32768 bias per word.
 inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
@@ -55,12 +72,14 @@ inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
             const auto block=_mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
             return _mm_madd_epi16(_mm_xor_si128(block,bias),ones);
         };
-        while(length>=64) {
+        // Split off the tail once. Only advance the pointer in the hot loop.
+        const auto end=bytes+(length&~63u);
+        length&=63u;
+        while(bytes!=end) {
             const auto a=_mm_add_epi32(pairs(bytes),pairs(bytes+16));
             const auto b=_mm_add_epi32(pairs(bytes+32),pairs(bytes+48));
             lanes=_mm_add_epi32(lanes,_mm_add_epi32(a,b));
             bytes+=64;
-            length-=64;
         }
         while(length>=16) {
             lanes=_mm_add_epi32(lanes,pairs(bytes));
@@ -78,14 +97,7 @@ inline USHORT checksum(const BYTE* bytes,UINT length,UINT sum=0) {
         length-=2;
     }
     if(length)sum+=*bytes;
-    sum=(sum&0xffffu)+(sum>>16);
-    return static_cast<USHORT>(~(sum+(sum>>16)));
-}
-// On a plain IP packet the two addresses immediately precede the segment.
-// Include them directly without materializing or copying a pseudo-header.
-inline USHORT transportSum(BYTE* packet,UINT n,bool v6,USHORT protocol) {
-    const UINT start=v6?8:12;
-    return checksum(packet+start,n-start,htons(protocol)+htons(static_cast<USHORT>(n-(v6?40:20))));
+    return finishChecksum(sum);
 }
 template<UINT capacity> struct PacketBuffer {
     unsigned char raw[capacity]; UINT n{};
@@ -93,56 +105,73 @@ template<UINT capacity> struct PacketBuffer {
     PWINDIVERT_IPHDR ip{}; PWINDIVERT_IPV6HDR ip6{}; PWINDIVERT_TCPHDR tcp{};
     PWINDIVERT_UDPHDR udp{};
     bool plain=false;
-    bool plainTcp() {
-        if(n<40 || n>capacity)return false;
+    bool plainTransport() {
+        if(n<28 || n>capacity)return false; // shortest IPv4 + UDP
         UINT header;
-        if(raw[0]==0x45 && raw[9]==IPPROTO_TCP) {
+        BYTE protocol;
+        if(raw[0]==0x45) {
             const auto v4=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
             if(ntohs(v4->Length)!=n || (ntohs(v4->FragOff0)&0x3fff))return false;
             header=20;
-        }else if((raw[0]>>4)==6 && raw[6]==IPPROTO_TCP && n>=60) {
-            if(ntohs(reinterpret_cast<PWINDIVERT_IPV6HDR>(raw)->Length)+40u!=n)return false;
+            protocol=v4->Protocol;
+        }else if((raw[0]>>4)==6 && n>=48) {
+            const auto v6=reinterpret_cast<PWINDIVERT_IPV6HDR>(raw);
+            if(ntohs(v6->Length)+40u!=n)return false;
             header=40;
+            protocol=v6->NextHdr;
         }else return false;
-        const auto segment=reinterpret_cast<PWINDIVERT_TCPHDR>(raw+header);
-        if(segment->HdrLength<5 || header+segment->HdrLength*4u>n)return false;
+        if(protocol==IPPROTO_TCP) {
+            if(n<header+20)return false;
+            const auto segment=reinterpret_cast<PWINDIVERT_TCPHDR>(raw+header);
+            if(segment->HdrLength<5 || header+segment->HdrLength*4u>n)return false;
+            tcp=segment;
+        }else if(protocol==IPPROTO_UDP) {
+            const auto segment=reinterpret_cast<PWINDIVERT_UDPHDR>(raw+header);
+            if(ntohs(segment->Length)!=n-header)return false;
+            udp=segment;
+        }else return false;
         if(header==20)ip=reinterpret_cast<PWINDIVERT_IPHDR>(raw);
         else ip6=reinterpret_cast<PWINDIVERT_IPV6HDR>(raw);
-        tcp=segment;
         return true;
     }
     void parse() {
         ip=nullptr;ip6=nullptr;tcp=nullptr;udp=nullptr;
-        plain=plainTcp();
+        plain=plainTransport();
         if(!plain && n<=capacity)
             api.HelperParsePacket(raw,n,&ip,&ip6,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr);
     }
     bool reflect(USHORT proxy){
-        const bool request=tcp->DstPort==htons(443);
+        if(!tcp || (!ip && !ip6))return false;
+        // The exact flow filter admits only the client and the exclusive
+        // listener. A client can itself be bound to port 443.
+        const bool request=tcp->SrcPort!=proxy;
         auto& port=request ? tcp->DstPort : tcp->SrcPort;
-        const auto before=port;
-        port=request ? proxy : htons(443);
+        const auto after=request ? proxy : htons(443);
+        if(plain) {
+            // Swapping addresses preserves both sums. Outbound IPv4 can
+            // carry a placeholder even with IPChecksum set. Always rebuild it.
+            if(ip) {
+                ip->Checksum=ipv4Checksum(*ip);
+                addr.IPChecksum=TRUE;
+            }
+            // RFC 1624 eq. 3 for a valid TCP checksum. Otherwise sum the
+            // original segment with the same adjustment: the complements
+            // cancel the old port and any offload placeholder in the data.
+            const UINT delta=(tcp->Checksum ^ 0xffffu)+(port ^ 0xffffu)+after;
+            if(addr.TCPChecksum)tcp->Checksum=finishChecksum(delta);
+            else {
+                // Both addresses immediately precede the segment.
+                const UINT start=ip6 ? 8 : 12;
+                const auto size=static_cast<USHORT>(n-(ip6 ? 40 : 20));
+                tcp->Checksum=checksum(raw+start,n-start,delta+htons(IPPROTO_TCP)+htons(size));
+                addr.TCPChecksum=TRUE;
+            }
+        }
+        port=after;
         if(ip6) std::swap(ip6->SrcAddr,ip6->DstAddr);
         else std::swap(ip->SrcAddr,ip->DstAddr);
         addr.Outbound=FALSE;
-        // Only ordinary, complete packets have a contiguous pseudo-header.
-        if(!plain)return api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
-        if(ip && !addr.IPChecksum) {
-            ip->Checksum=0;
-            ip->Checksum=checksum(raw,20);
-            addr.IPChecksum=TRUE;
-        }
-        if(!addr.TCPChecksum) {
-            tcp->Checksum=0;
-            tcp->Checksum=transportSum(raw,n,ip6!=nullptr,IPPROTO_TCP);
-            addr.TCPChecksum=TRUE;
-            return true;
-        }
-        // RFC 1624 eq. 3. All three words use the same network byte order.
-        UINT sum=(tcp->Checksum ^ 0xffffu)+(before ^ 0xffffu)+port;
-        sum=(sum&0xffffu)+(sum>>16);
-        tcp->Checksum=static_cast<USHORT>(~(sum+(sum>>16)));
-        return true;
+        return plain || api.HelperCalcChecksums(raw,n,&addr,0)!=FALSE;
     }
     bool sendTo(HANDLE h){return api.Send(h,raw,n,nullptr,&addr)!=FALSE;}
 };
@@ -318,7 +347,7 @@ void watch(HANDLE h,Packet& packet,Session& session,USHORT rtcPort,USHORT quicPo
                         Count(counts.skipped);
                     }
                 }
-            } else if(!ending && (rtcPort || quicPort) && packet.udp) {
+            } else if(!ending && (rtcPort || quicPort) && packet.plain && packet.udp) {
                 Endpoint from{},to{};
                 const auto size=ntohs(packet.udp->Length)-8u;
                 const auto bytes=reinterpret_cast<const BYTE*>(packet.udp+1);

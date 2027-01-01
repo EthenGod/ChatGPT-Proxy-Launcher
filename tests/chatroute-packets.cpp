@@ -100,6 +100,28 @@ static bool CheckFamily(bool v6,bool measure=false) {
     CHECK(p.reflect(htons(55000)));
     CHECK(!p.addr.Outbound && !memcmp(source,remote,width) && !memcmp(dest,local,width));
     CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) && tcp->Checksum);
+    // A Windows outbound SYN can report IPChecksum=1 even with a zero
+    // placeholder. A reflected inbound packet cannot rely on transmit offload.
+    if(!v6) {
+        for(bool reply : {false,true}) for(bool tcpReady : {false,true}) {
+            for(bool stale : {false,true}) {
+                memcpy(source,local,width); memcpy(dest,remote,width);
+                tcp->SrcPort=htons(reply ? 55000 : 54123);
+                tcp->DstPort=htons(reply ? 54123 : 443);
+                tcp->Ack=reply;
+                p.addr.Outbound=TRUE;
+                CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0));
+                CHECK(p.addr.IPChecksum && p.addr.TCPChecksum && p.ip->Checksum);
+                p.ip->Checksum=stale ? static_cast<USHORT>(p.ip->Checksum^1u) : 0;
+                if(!tcpReady) { p.addr.TCPChecksum=0; tcp->Checksum=0; }
+                CHECK(p.reflect(htons(55000)) && !p.addr.Outbound && p.addr.IPChecksum && p.addr.TCPChecksum);
+                const auto ipSum=p.ip->Checksum, tcpSum=tcp->Checksum;
+                CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0));
+                CHECK(ipSum==p.ip->Checksum && tcpSum==tcp->Checksum);
+            }
+        }
+        tcp->Ack=0;
+    }
     // Compare the ordinary header pointers and the checksum against the SDK.
     // Exercise every vector tail, odd lengths, TCP options and long carry chains.
     for(UINT size=static_cast<UINT>(header+20);size<=header+256;++size) {
@@ -123,6 +145,7 @@ static bool CheckFamily(bool v6,bool measure=false) {
         p.n=size;
         if(v6) p.ip6->Length=htons(static_cast<USHORT>(size-40));
         else p.ip->Length=htons(static_cast<USHORT>(size));
+        tcp->SrcPort=htons(443); tcp->DstPort=htons(54123);
         for (UINT i=static_cast<UINT>(header+20);i<size;++i) p.raw[i]=static_cast<BYTE>(i*17+3);
         CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0));
         CHECK(p.addr.TCPChecksum && (v6 || p.addr.IPChecksum));
@@ -134,9 +157,13 @@ static bool CheckFamily(bool v6,bool measure=false) {
         };
         const unsigned checks=size==60 ? 2*65535 : 128;
         for (unsigned i=0;i<checks;++i) {
+            if(1+i/2==54123)continue; // exclusive listener cannot use the client's port
             if(i%5==3) {p.addr.TCPChecksum=0;tcp->Checksum=0;}
             if(!v6 && i%7==4) {p.addr.IPChecksum=0;p.ip->Checksum=0;}
-            CHECK(step(htons(static_cast<USHORT>(1+i/2))));
+            const auto proxy=htons(static_cast<USHORT>(1+i/2));
+            CHECK(step(proxy));
+            CHECK(i%2 ? tcp->SrcPort==htons(443) && tcp->DstPort==htons(54123) :
+                        tcp->SrcPort==htons(54123) && tcp->DstPort==proxy);
             const auto expected=tcp->Checksum;
             const auto ipSum=v6 ? 0 : p.ip->Checksum;
             CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0));
@@ -158,6 +185,77 @@ static bool CheckFamily(bool v6,bool measure=false) {
             CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0) && tcp->Checksum==sum);
         }
     }
+    return true;
+}
+static bool CheckTcpEdges(bool v6) {
+    auto storage=std::make_unique<Packet>();
+    auto& p=*storage;
+    CHECK(!p.reflect(htons(55000)));
+    const UINT header=v6 ? 40 : 20;
+    p.addr.IPv6=v6;
+    memset(p.raw+header+20,0xff,sizeof(p.raw)-header-20);
+    if(v6) {
+        p.raw[0]=0x60; p.raw[6]=IPPROTO_TCP;
+        memset(p.raw+8,0xfe,32);
+    } else {
+        p.raw[0]=0x45; p.raw[1]=0xff; p.raw[6]=0x40; // DF
+        p.raw[8]=255; p.raw[9]=IPPROTO_TCP;
+        memset(p.raw+12,0xfe,8);
+    }
+    auto tcp=reinterpret_cast<PWINDIVERT_TCPHDR>(p.raw+header);
+    tcp->HdrLength=5;
+    for(UINT size : {header+20,header+21,v6 ? 65575u : 65535u}) {
+        p.n=size;
+        const auto length=htons(static_cast<USHORT>(v6 ? size-header : size));
+        memcpy(p.raw+(v6 ? 4 : 2),&length,2);
+        p.parse();
+        CHECK(p.plain && p.tcp==tcp);
+        if(!v6) {
+            p.ip->Id=0;
+            CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0));
+            p.ip->Id=p.ip->Checksum; // A legitimate zero header checksum.
+        }
+        for(bool reply : {false,true}) for(auto placeholder : {0,0x5a3c,0xffff}) {
+            // Both directions have destination 443 when the client binds 443.
+            tcp->SrcPort=htons(reply ? 55000 : 443);
+            tcp->DstPort=htons(443);
+            p.addr.Outbound=TRUE;
+            CHECK(api.HelperCalcChecksums(p.raw,size,&p.addr,0));
+            if(!v6) {
+                CHECK(!p.ip->Checksum);
+                p.ip->Checksum=0xffff;
+            }
+            if(placeholder) {p.addr.TCPChecksum=FALSE;tcp->Checksum=static_cast<USHORT>(placeholder);}
+            CHECK(p.reflect(htons(55000)) && p.addr.TCPChecksum && !p.addr.Outbound);
+            CHECK(tcp->SrcPort==htons(443) && tcp->DstPort==htons(reply ? 443 : 55000));
+            const auto sum=tcp->Checksum;
+            CHECK((v6 || !p.ip->Checksum) && api.HelperCalcChecksums(p.raw,size,&p.addr,0));
+            CHECK(tcp->Checksum==sum);
+        }
+    }
+    // IP options and extension headers must reach the full SDK path.
+    const UINT offset=v6 ? 48 : 24;
+    p.n=offset+20;
+    memset(p.raw,0,p.n);
+    if(v6) {
+        p.raw[0]=0x60; p.raw[5]=28; p.raw[6]=IPPROTO_DSTOPTS;
+        p.raw[40]=IPPROTO_TCP;
+    } else {
+        p.raw[0]=0x46; p.raw[3]=44; p.raw[9]=IPPROTO_TCP;
+    }
+    tcp=reinterpret_cast<PWINDIVERT_TCPHDR>(p.raw+offset);
+    tcp->HdrLength=5; tcp->SrcPort=htons(54123); tcp->DstPort=htons(443);
+    p.addr.Outbound=TRUE;
+    p.parse();
+    CHECK(!p.plain && p.tcp==tcp && p.reflect(htons(55000)));
+    CHECK(tcp->DstPort==htons(55000) && tcp->Checksum && !p.addr.Outbound);
+    const auto sum=tcp->Checksum;
+    CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0) && tcp->Checksum==sum);
+    const auto calculate=api.HelperCalcChecksums;
+    api.HelperCalcChecksums=[](void*,UINT,WINDIVERT_ADDRESS*,UINT64)->BOOL {return FALSE;};
+    const bool sent=p.reflect(htons(55000));
+    api.HelperCalcChecksums=calculate;
+    CHECK(!sent);
     return true;
 }
 static bool CheckOwnerRows() {
@@ -786,7 +884,8 @@ int main(int argc,char** argv) {
         return IceLoop(ports[0],ports[1],ports[2],mode,v6) ? 0 : 1;
     }
     if (argc!=1) return 2;
-    if (!CheckFamily(false) || !CheckFamily(true) || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
+    if (!CheckFamily(false) || !CheckFamily(true) || !CheckTcpEdges(false) || !CheckTcpEdges(true) ||
+        !CheckUdpEdges() || !CheckRtcFamily(false) || !CheckRtcFamily(true) ||
         !CheckLifetime() || !CheckFailures() || !CheckOwnerRows() || !CheckMonitorUdpOwners() || !CheckTcpOwners() ||
         !CheckIngress() || !CheckOwner() || !CheckReaderStop() || !CheckStoreIdentity()) return 1;
     puts("PASS ChatRoute TCP and opt-in STUN/TURN and QUIC v1/v2 IPv4/IPv6 filters, peer checks and packet headers (offline).");

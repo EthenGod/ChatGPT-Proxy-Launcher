@@ -44,18 +44,13 @@ inline bool quicInitial(const BYTE* bytes,UINT length) {
     return boundedLength(body) && body>=20;
 }
 template<UINT N> bool datagram(const PacketBuffer<N>& p,Endpoint& src,Endpoint& dst) {
-    if (!p.udp || !p.addr.Outbound || p.addr.Loopback) return false;
-    const bool v6=p.ip6!=nullptr;
-    const UINT header=v6 ? 40 : 20;
-    if (p.n<header+8 || reinterpret_cast<const BYTE*>(p.udp)!=p.raw+header ||
-        ntohs(p.udp->Length)!=p.n-header || !p.udp->SrcPort) return false;
-    if (v6) {
-        if (p.ip6->NextHdr!=IPPROTO_UDP || ntohs(p.ip6->Length)!=p.n-40) return false;
+    // Only the ordinary parser verifies both lengths and excludes fragments
+    // and extension headers. Never admit the SDK fallback on this path.
+    if (!p.plain || !p.udp || !p.addr.Outbound || p.addr.Loopback || !p.udp->SrcPort) return false;
+    if (p.ip6) {
         src=endpoint(AF_INET6,p.ip6->SrcAddr,p.udp->SrcPort);
         dst=endpoint(AF_INET6,p.ip6->DstAddr,p.udp->DstPort);
     } else {
-        if (!p.ip || p.ip->Protocol!=IPPROTO_UDP || p.ip->HdrLength!=5 ||
-            (ntohs(p.ip->FragOff0)&0x3fff) || ntohs(p.ip->Length)!=p.n) return false;
         src=endpoint(AF_INET,&p.ip->SrcAddr,p.udp->SrcPort);
         dst=endpoint(AF_INET,&p.ip->DstAddr,p.udp->DstPort);
     }
@@ -69,6 +64,9 @@ struct RtcPeer {
     Endpoint local{},remote{};
     BYTE prefix[22]{};
     int length{};
+    alignas(4) BYTE replyHeader[48]{};
+    UINT ipSeed{},udpSeed{};
+    UINT ipLength() const { return remote.si_family==AF_INET6 ? 40 : 20; }
     void set(const Endpoint& from,const Endpoint& to) {
         local=from; remote=to;
         const bool v6=remote.si_family==AF_INET6;
@@ -77,6 +75,25 @@ struct RtcPeer {
         memcpy(prefix+4,ipOf(remote),length-6);
         auto port=portOf(remote);
         memcpy(prefix+length-2,&port,2);
+
+        // This association has fixed addresses and ports. Rebuild the
+        // template on every reuse, with lengths and checksums still zero.
+        memset(replyHeader,0,sizeof(replyHeader));
+        const UINT header=ipLength();
+        if (v6) {
+            auto ip=reinterpret_cast<PWINDIVERT_IPV6HDR>(replyHeader);
+            ip->Version=6; ip->NextHdr=IPPROTO_UDP; ip->HopLimit=64;
+            memcpy(ip->SrcAddr,ipOf(remote),16); memcpy(ip->DstAddr,ipOf(local),16);
+        } else {
+            auto ip=reinterpret_cast<PWINDIVERT_IPHDR>(replyHeader);
+            ip->Version=4; ip->HdrLength=5; ip->Protocol=IPPROTO_UDP; ip->TTL=64;
+            ip->SrcAddr=remote.Ipv4.sin_addr.s_addr; ip->DstAddr=local.Ipv4.sin_addr.s_addr;
+            ipSeed=ipv4Checksum(*ip)^0xffffu;
+        }
+        auto udp=reinterpret_cast<PWINDIVERT_UDPHDR>(replyHeader+header);
+        udp->SrcPort=port; udp->DstPort=portOf(local);
+        const UINT start=v6 ? 8 : 12;
+        udpSeed=checksum(replyHeader+start,header+8-start,htons(IPPROTO_UDP))^0xffffu;
     }
     bool filter(char (&out)[384]) const {
         char a[INET6_ADDRSTRLEN], b[INET6_ADDRSTRLEN];
@@ -102,28 +119,24 @@ struct RtcPeer {
     // loopback socket can deliver data. Recreate only ordinary IP/UDP headers.
     UINT reply(const BYTE* wire,int n,BYTE* packet,WINDIVERT_ADDRESS& addr) const {
         if (n<=length || n>length+static_cast<int>(rtcMax) || memcmp(wire,prefix,length)) return 0;
-        const bool v6=remote.si_family==AF_INET6;
-        const UINT header=v6 ? 40 : 20;
+        const UINT header=ipLength();
         const UINT size=static_cast<UINT>(n-length)+8;
-        memset(packet,0,header+8);
-        if (v6) {
-            auto ip=reinterpret_cast<PWINDIVERT_IPV6HDR>(packet);
-            ip->Version=6; ip->NextHdr=IPPROTO_UDP; ip->HopLimit=64;
-            ip->Length=htons(static_cast<USHORT>(size));
-            memcpy(ip->SrcAddr,ipOf(remote),16); memcpy(ip->DstAddr,ipOf(local),16);
+        const auto netSize=htons(static_cast<USHORT>(size));
+        if (header==40) {
+            memcpy(packet,replyHeader,48);
+            reinterpret_cast<PWINDIVERT_IPV6HDR>(packet)->Length=netSize;
         } else {
+            memcpy(packet,replyHeader,28);
             auto ip=reinterpret_cast<PWINDIVERT_IPHDR>(packet);
-            ip->Version=4; ip->HdrLength=5; ip->Protocol=IPPROTO_UDP; ip->TTL=64;
             ip->Length=htons(static_cast<USHORT>(size+header));
-            ip->SrcAddr=remote.Ipv4.sin_addr.s_addr; ip->DstAddr=local.Ipv4.sin_addr.s_addr;
-            ip->Checksum=checksum(packet,20);
+            ip->Checksum=finishChecksum(ipSeed+ip->Length);
             addr.IPChecksum=TRUE;
         }
         auto udp=reinterpret_cast<PWINDIVERT_UDPHDR>(packet+header);
-        udp->SrcPort=portOf(remote); udp->DstPort=portOf(local);
-        udp->Length=htons(static_cast<USHORT>(size));
+        udp->Length=netSize;
         if (wire+length!=packet+header+8) memcpy(udp+1,wire+length,size-8);
-        const auto sum=transportSum(packet,header+size,v6,IPPROTO_UDP);
+        // The length occurs in both the pseudo-header and the UDP header.
+        const auto sum=checksum(packet+header+8,size-8,udpSeed+2u*netSize);
         udp->Checksum=sum ? sum : 0xffff; // UDP reserves zero for an absent checksum.
         addr.UDPChecksum=TRUE;
         addr.Outbound=FALSE;
@@ -207,7 +220,7 @@ struct RtcFlow {
         // Align the SOCKS payload with the final UDP payload. Replacing the
         // envelope then costs no extra buffer or media copy per datagram.
         alignas(8) BYTE reply[rtcMax+48];
-        auto wire=reply+(peer.remote.si_family==AF_INET6 ? 48 : 28)-peer.length;
+        auto wire=reply+peer.ipLength()+8-peer.length;
         constexpr DWORD idleMs=90000;
         auto deadline=GetTickCount64()+idleMs;
         while (!ending) {
