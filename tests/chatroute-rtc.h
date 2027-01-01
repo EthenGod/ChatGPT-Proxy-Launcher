@@ -3,6 +3,65 @@
 // Never open a WinDivert handle.
 namespace {
 constexpr BYTE binding[20]={0,1,0,0,0x21,0x12,0xa4,0x42,1,2,3,4,5,6,7,8,9,10,11,12};
+// Keep the repeated parse in the timing loop even under /O2.
+__declspec(noinline) unsigned ParseDatagram(UdpPacket& p) {
+    Endpoint a{},b{};
+    p.parse();
+    return datagram(p,a,b) ? portOf(a)+portOf(b) : 0;
+}
+bool CheckUdpEdges() {
+    RtcPeer flow;
+    auto storage=std::make_unique<UdpPacket>();
+    auto& p=*storage;
+    // Recycle one slot across families, addresses and ports.
+    for(int i=0;i<4;++i) {
+        const bool v6=i%2!=0;
+        const ADDRESS_FAMILY family=v6 ? AF_INET6 : AF_INET;
+        BYTE local[16]{192,0,2,1},remote[16]{198,51,100,2};
+        remote[3]+=static_cast<BYTE>(i);
+        auto a=endpoint(family,local,htons(51000));
+        auto b=endpoint(family,remote,htons(static_cast<USHORT>(3478+i)));
+        flow.set(a,b);
+        BYTE wire[25]{};
+        memcpy(wire,flow.prefix,flow.length);
+        wire[flow.length+2]=0xff;
+        const UINT header=v6 ? 40 : 20;
+        p.addr={}; p.addr.IPv6=v6;
+        p.n=flow.reply(wire,flow.length+3,p.raw,p.addr);
+        CHECK(p.n==header+11 && p.raw[p.n-1]==0xff);
+        BYTE expected[51]{};
+        memcpy(expected,p.raw,p.n);
+        CHECK(api.HelperCalcChecksums(p.raw,p.n,&p.addr,0) && !memcmp(p.raw,expected,p.n));
+        p.parse();
+        Endpoint src{},dst{};
+        CHECK(p.plain && p.udp && !p.tcp && !datagram(p,src,dst));
+        p.addr.Outbound=TRUE;
+        CHECK(datagram(p,src,dst) && samePeer(src,b) && samePeer(dst,a));
+        p.addr.Loopback=TRUE; CHECK(!datagram(p,src,dst)); p.addr.Loopback=FALSE;
+        const auto size=p.n;
+        for(p.n=0;p.n<size;++p.n) {
+            p.parse();
+            CHECK(!p.plain && !datagram(p,src,dst));
+        }
+        auto rejected=[&](UINT offset,BYTE replacement) {
+            const auto saved=p.raw[offset];
+            p.raw[offset]=replacement;
+            p.parse();
+            const bool refused=!p.plain && !datagram(p,src,dst);
+            p.raw[offset]=saved;
+            return refused;
+        };
+        CHECK(rejected(v6 ? 5 : 3,0) && rejected(header+5,7) && rejected(header+5,12));
+        if(v6) CHECK(rejected(6,IPPROTO_FRAGMENT) && rejected(6,IPPROTO_DSTOPTS));
+        else CHECK(rejected(0,0x46) && rejected(6,0x20) && rejected(7,1));
+        p.raw[header]=p.raw[header+1]=0;
+        p.parse();
+        CHECK(p.plain && !datagram(p,src,dst));
+        p.n=sizeof(p.raw)+1; p.parse();
+        CHECK(!p.plain && !p.udp && !p.ip && !p.ip6 && !p.tcp);
+    }
+    return true;
+}
 bool CheckRtcFamily(bool v6,bool measure=false) {
     const int family=v6?AF_INET6:AF_INET;
     BYTE source[16]{},dest[16]{};
@@ -136,6 +195,14 @@ bool CheckRtcFamily(bool v6,bool measure=false) {
             }
             const auto ns=std::chrono::duration<double,std::nano>(Clock::now()-start).count()/loops;
             printf("udp_reply IPv%d size=%d ns=%.2f check=%u\n",v6?6:4,size,ns,total);
+            p.addr.Outbound=TRUE;
+            p.n=header+8+size;
+            total=0;
+            const auto readStart=Clock::now();
+            for(int i=0;i<loops;++i)total+=ParseDatagram(p);
+            const auto readNs=std::chrono::duration<double,std::nano>(Clock::now()-readStart).count()/loops;
+            CHECK(total==static_cast<unsigned>(loops)*(portOf(app)+portOf(peer)));
+            printf("udp_parse IPv%d size=%d ns=%.2f check=%u\n",v6?6:4,size,readNs,total);
         }
     }
     return true;
