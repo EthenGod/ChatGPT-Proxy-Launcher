@@ -302,6 +302,7 @@
 - [UDP 收发](extensions/chatroute/Rtc.h)只接受普通包。复用连接槽时重建回包头和校验初值。不能复用进程归属检查结果。`tests/chatroute-rtc.h` 覆盖双栈切换、错误长度、分片和原地回包。用 `packet-tests.exe --bench-packet` 分开测解析和回包，不把单包结果换算成应用延迟。
 - [Skydive 卡在 Starting voice](docs/chatroute.md#skydive-停在-starting-voice) 时，先看本机 TCP 握手，再看 UDP。独立测试的出站 SYN 出现过 `IPChecksum=1`、包头校验值为零且与完整重算不符。0.5.3 起 [Worker.cpp](extensions/chatroute/Worker.cpp) 对普通 IPv4 包固定重算 20 字节包头。`tests/chatroute-packets.cpp` 用 SDK 核对两个方向的零值、错误非零值和两种 TCP 校验状态。保留这组测试。
 - 若 `rtcSent` 增加而 `rtcReceived` 不变，先核对实际出口。Mihomo 自动组的 HTTP 健康检查不能判断 UDP 是否有回包。打开 Skydive 时，用 ChatRoute 的回环 UDP 源端口匹配同一时刻的代理连接。只看对应线路和上下行增量，不保存连接明细。若代理也只有上行，用同一公开 STUN 服务的 IP 和端口在隔离入口[对照各条线路](docs/chatroute.md#单独检查代理出口)。单独调用 ChatRoute 的 `--restart` 只切换本次入口，不修改下次启动的设置。
+- Shadowsocks 的 TCP 正常、原生 UDP 无回包时，可在隔离的 [Mihomo 出站](https://wiki.metacubex.one/config/proxies/ss/#udp-over-tcp)上试 `udp-over-tcp: true`。服务端须支持对应版本。保留 SOCKS5 入口的 UDP，固定同一节点和入口 IP，对照原配置及 `udp-over-tcp-version` 的 1 和 2。先核对连续的 STUN 回包，再测[持续传输](docs/chatroute.md#复测音视频和-quic)和实际对话。节点有多个入口时，交接前复测要用的那个入口。不要把临时 IP 写进长期配置。
 - 不开 TUN 时，Mihomo 的进程规则只能给已进入内核的连接选出口。[固定域名转发](docs/launcher-review.md#固定域名转发)在隔离客户端上验证了 HTTPS 路径。真实应用还需采用对应的域名映射。不要由启动器自动改写全机解析。撤销时先恢复解析，再停监听。
 - [ProxiFyre 评估](docs/launcher-review.md#proxifyre-按程序转发评估)需对照 SOCKS5 域名和本机解析后的 IP。保留原域名校验证书。只有前者成功时，先检查解析和 TLS 域名识别。UDP 要核对回包。不要把隔离代理测试算作驱动、应用或会议验收。
 - [替代工具评估](docs/launcher-review.md#按程序代理的替代方案)要覆盖冷缓存和共享 IP。Meetings 插件存在同名多路径程序，按实际运行路径核对。[缓冲池试验](docs/performance-review.md#按需分配代理缓冲区)需分开看私有提交量和工作集，连续突发期间不要反复缩容。
