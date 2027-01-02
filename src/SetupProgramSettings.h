@@ -104,6 +104,32 @@ inline bool LegacyRoute(const chain::Entry& entry, Json& manifest, const Json& o
     manifest=std::move(next);
     return true;
 }
+inline bool UpgradeRouteSettings(const chain::Entry& entry, Json& manifest, const Json& overrides, bool isolated) {
+    if (entry.schema!=2 || !chatroute::Available(isolated) ||
+        (entry.version!=L"0.5.0" && entry.version!=L"0.5.1" && entry.version!=L"0.5.2" && entry.version!=L"0.5.3"))
+        return false;
+    overrides.Fields({L"enabled",L"settings"});
+    auto canonical=manifest;
+    NormalizeRoute(canonical);
+    auto next=automation::ParseJson(chatroute::Asset(107,isolated));
+    auto previous=next;
+    if (previous.At(L"settings").array.size()!=4) return false;
+    previous[L"settings"].array.pop_back();
+    previous[L"version"]=Json(entry.version);
+    NormalizeRoute(previous);
+    if (!automation::SameJson(canonical,previous) || !entry.config.At(L"requestElevation").Bool()) return false;
+    const auto& old=manifest.At(L"settings").array;
+    const auto dir=automation::ParentPath(entry.manifestPath);
+    const auto key=chatroute::PackageKey(automation::ReadBytes(entry.target,8388608)+
+        automation::ReadBytes(Join(dir,L"companion.ui.json")),
+        static_cast<USHORT>(old[0].At(L"default").Integer(1,65535)),
+        old[1].At(L"default").Bool(),old[2].At(L"default").Bool());
+    if (dir!=Join(automation::ParentPath(dir),key)) return false;
+    for (size_t i=0;i<3;++i) next[L"settings"].array[i][L"default"]=old[i].At(L"default");
+    next[L"config"][L"requestElevation"]=Json(true);
+    manifest=std::move(next);
+    return true;
+}
 inline PCWSTR RestartRoute(const Paths& paths,const chain::Entry& entry,Json manifest,const Json& record) {
     automation::UserLock lock;
     if (lock.Acquire(Join(paths.defaultDirectory,L"chain-start"),0)) return L"unconfirmed";
@@ -125,7 +151,8 @@ inline PCWSTR RestartRoute(const Paths& paths,const chain::Entry& entry,Json man
         !entry.config.At(L"requestElevation").Bool()) return L"unconfirmed";
     const auto status=route::RestartController(entry.target,
         static_cast<USHORT>(entry.config.At(L"socksPort").Integer(1,65535)),
-        entry.config.At(L"rtc").Bool(),entry.config.At(L"quic").Bool());
+        entry.config.At(L"rtc").Bool(),entry.config.At(L"quic").Bool(),
+        entry.config.Has(L"udpRoute") ? entry.config.At(L"udpRoute").String(69) : L"");
     return status==route::RestartStatus::Ready ? L"restarted" :
         status==route::RestartStatus::Inactive ? L"next" : L"unconfirmed";
 }
@@ -155,7 +182,8 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
     if (original.id!=id) throw IoError(ERROR_RETRY);
     auto result=Json::Object();
     if (id==chatroute::Id && !ManagedRoute(paths,original)) return result;
-    const bool upgrading=id==chatroute::Id && !manifest.Has(L"settings") && LegacyRoute(original,manifest,overrides,isolated);
+    const bool upgrading=id==chatroute::Id && (manifest.Has(L"settings") ?
+        UpgradeRouteSettings(original,manifest,overrides,isolated) : LegacyRoute(original,manifest,overrides,isolated));
     if (!manifest.Has(L"settings")) return result;
     const auto signature=Sha256(bytes);
     if (signature.empty()) throw IoError(ERROR_INVALID_DATA);
@@ -210,10 +238,14 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
     const bool restart=request.At(L"restart").Bool() && canRestart && effective.enabled;
     if (id==chatroute::Id) {
         const auto& config=effective.config;
+        const auto policy=config.Has(L"udpRoute") ? config.At(L"udpRoute").String(69) : L"";
+        const bool udp=config.At(L"rtc").Bool() || config.At(L"quic").Bool();
+        if (!route::ValidUdpPolicy(policy) || (!udp && !policy.empty())) throw IoError(ERROR_INVALID_PARAMETER);
         if (upgrading) {
             auto setup=Json::Object();
             setup[L"port"]=config.At(L"socksPort"); setup[L"rtc"]=config.At(L"rtc");
             setup[L"quic"]=config.At(L"quic"); setup[L"remove"]=Json(false);
+            setup[L"udpRoute"]=Json(policy);
             automation::Handle pin;
             if (!LockForVerification(path,paths.defaultDirectory,pin)) throw IoError(ERROR_RETRY);
             automation::CheckFileContents(pin.value,bytes);
@@ -224,7 +256,7 @@ inline Json ProgramSettings(const Paths& paths, const Json& request, bool isolat
             return result;
         }
         if (!isolated) chatroute::Preflight(static_cast<USHORT>(config.At(L"socksPort").Integer(1,65535)),
-            config.At(L"rtc").Bool() || config.At(L"quic").Bool());
+            udp && policy.empty());
     }
     auto change=Json::Object();
     change[L"schemaVersion"]=Json::Number(automation::contract::SetupApi);

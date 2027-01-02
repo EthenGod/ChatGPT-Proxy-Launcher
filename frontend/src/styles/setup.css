@@ -281,7 +281,15 @@ button svg { flex-shrink: 0; }
 .fallback-hint { overflow-wrap: anywhere; }
 .chatroute-row { flex-wrap: wrap; gap: 6px 12px; }
 .chatroute-row .control-button { min-height: 32px; margin-inline-start: auto; padding: 4px 10px; gap: 4px; }
-.chatroute-options { display: grid; gap: 4px; }
+.chatroute-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.udp-route { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--gray-6); padding-block: 8px; overflow-wrap: anywhere; }
+.udp-route .choice-row { flex-wrap: wrap; gap: 6px 12px; }
+.udp-route .menu-trigger span { white-space: normal; overflow-wrap: anywhere; }
+.udp-route .program-advice, .udp-route dl, .udp-route dd { margin: 0; }
+.udp-route dl { font-size: 13px; font-variant-numeric: tabular-nums; }
+.udp-route dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-block: 3px; }
+.udp-route dd { font-weight: 600; }
+.udp-route [role="status"]:empty { display: none; }
 .chatroute-options .setting-row { padding-inline: 0; }
 .chatroute-options .field { margin-bottom: 4px; }
 .programs-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; container: companions / inline-size; }

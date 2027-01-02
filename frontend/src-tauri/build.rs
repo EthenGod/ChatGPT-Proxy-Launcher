@@ -79,6 +79,8 @@ fn main() {
                 "program_settings",
                 "choose_setting_file",
                 "configure_chatroute",
+                "chatroute_nodes",
+                "test_chatroute_udp",
                 "setup_feedback",
                 "open_setup_location",
                 "set_setup_preferences",

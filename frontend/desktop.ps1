@@ -47,6 +47,10 @@ try {
             if ($graph -match '^(tauri|wry|webview2|nsh)(-| )') { throw 'Setup core depends on a UI runtime' }
             & cargo.exe test --locked -p launcher-setup-core --release
             Check-Exit 'Setup core tests'
+            & cargo.exe test --locked -p voice-route --release
+            Check-Exit 'ChatRoute UDP fallback tests'
+            & cargo.exe test --locked -p voice-route --release --features diagnostics
+            Check-Exit 'ChatRoute UDP diagnostic tests'
         }
         finally { Pop-Location }
         return
@@ -97,6 +101,15 @@ try {
             & npm.cmd run build; Check-Exit 'Frontend build'
             if ($Command -eq 'test') { & npm.cmd test; Check-Exit 'Frontend tests' }
             & cargo.exe fmt --all --check; Check-Exit 'Rust format'
+            # Workspace feature unification enables diagnostics. Also exercise
+            # the exact library feature set linked into the native controller.
+            if ($Command -eq 'test') {
+                & cargo.exe test --locked --release -p voice-route
+                Check-Exit 'ChatRoute controller tests'
+            } else {
+                & cargo.exe clippy --locked --release -p voice-route --all-targets -- -D warnings
+                Check-Exit 'ChatRoute controller Clippy'
+            }
             & cargo.exe $Command --workspace --locked --release --features custom-protocol; Check-Exit "Rust $Command"
             if ($Command -eq 'check') {
                 & cargo.exe clippy --workspace --locked --release --all-targets --features custom-protocol -- -D warnings; Check-Exit 'Clippy production'

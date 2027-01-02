@@ -98,8 +98,25 @@ async fn configure_chatroute(
     port: u16,
     rtc: bool,
     quic: bool,
+    udp_route: Option<String>,
 ) -> Result<(), BridgeError> {
-    service::configure_chatroute(state.inner(), remove, port, rtc, quic).await
+    service::configure_chatroute(state.inner(), remove, port, rtc, quic, udp_route).await
+}
+
+#[tauri::command]
+async fn chatroute_nodes(
+    state: tauri::State<'_, NativeState>,
+) -> Result<serde_json::Value, BridgeError> {
+    service::chatroute_nodes(state.inner()).await
+}
+
+#[tauri::command]
+async fn test_chatroute_udp(
+    state: tauri::State<'_, NativeState>,
+    port: u16,
+    udp_route: String,
+) -> Result<serde_json::Value, BridgeError> {
+    service::test_chatroute_udp(state.inner(), port, udp_route).await
 }
 
 #[tauri::command]
@@ -406,6 +423,8 @@ fn main() {
             program_settings,
             choose_setting_file,
             configure_chatroute,
+            chatroute_nodes,
+            test_chatroute_udp,
             setup_feedback,
             open_setup_location,
             set_setup_preferences

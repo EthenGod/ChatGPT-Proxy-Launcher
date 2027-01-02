@@ -1095,6 +1095,68 @@ describe('settings prototype behavior', () => {
     expect(host.close).toHaveBeenCalledOnce()
     expect(screen.queryByText('放弃并关闭')).not.toBeInTheDocument()
   })
+  it('only reads nodes and tests the selected strategy on demand, then saves the opaque ID', async () => {
+    const { user, service } = mount(new MockSetupService('first', 0))
+    const read = vi.spyOn(service, 'chatRouteNodes')
+    const test = vi.spyOn(service, 'testChatRouteUdp')
+    const configure = vi.spyOn(service, 'configureChatRoute')
+    await loaded()
+    await user.click(await screen.findByRole('button', { name: '添加 ChatRoute' }))
+    const prompt = within(await screen.findByRole('dialog'))
+    expect(prompt.queryByText('原生 UDP 不通时')).toBeNull()
+    await user.click(prompt.getByRole('switch', { name: 'WebRTC' }))
+    expect(read).not.toHaveBeenCalled()
+    expect(test).not.toHaveBeenCalled()
+    await user.click(prompt.getByRole('button', { name: '测试当前代理' }))
+    expect(await prompt.findByText('48 ms')).toBeInTheDocument()
+    expect(prompt.getByText('收到回包，握手未完成')).toBeInTheDocument()
+    expect(test).toHaveBeenCalledWith(7890, '')
+    await user.click(prompt.getByRole('button', { name: '原生 UDP 不通时' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '尝试 UDP over TCP v1' }))
+    const confirm = prompt.getByRole('button', { name: '加入链式启动' })
+    expect(confirm).toBeDisabled()
+    expect(prompt.queryByText('48 ms')).toBeNull()
+    await user.click(prompt.getByRole('button', { name: '读取本机节点' }))
+    expect(read).toHaveBeenCalledOnce()
+    await user.click(await prompt.findByRole('button', { name: '备用节点' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: /Sample/ }))
+    await user.click(prompt.getByRole('button', { name: '测试所选节点' }))
+    const udpRoute = 'uot1-' + 'a'.repeat(64)
+    expect(await prompt.findByText('62 ms')).toBeInTheDocument()
+    expect(test).toHaveBeenLastCalledWith(7890, udpRoute)
+    await user.click(confirm)
+    expect(configure).toHaveBeenCalledWith({ remove: false, port: 7890, rtc: true, quic: false, udpRoute })
+  })
+
+  it('shows the saved UDP strategy in ChatRoute settings and clears it with the last UDP switch', async () => {
+    const source = new MockSetupService('normal', 0)
+    await source.configureChatRoute({ remove: false, port: 1080, rtc: true, quic: false })
+    const item = source.programs.find(p => p.name === 'ChatRoute')!
+    const service = Object.assign(source, {
+      readProgramSettings: vi.fn().mockResolvedValue({
+        fields: [{ key: 'socksPort', type: 'number', label: 'SOCKS5', min: 1, max: 65535, apply: 'restart' },
+          { key: 'rtc', type: 'switch', label: 'WebRTC', apply: 'restart' },
+          { key: 'quic', type: 'switch', label: 'QUIC', apply: 'restart' },
+          { key: 'udpRoute', type: 'text', label: 'UDP fallback', apply: 'restart' }],
+        values: { socksPort: 1080, rtc: true, quic: false, udpRoute: 'node-' + 'a'.repeat(64) }, manifest: 'before',
+      }),
+      writeProgramSettings: vi.fn().mockResolvedValue({ state: 'pending', revision: item.revision }),
+    })
+    const { user } = mount(service, true)
+    const row = (await screen.findByText('ChatRoute')).closest('li')!
+    await user.click(within(row).getByRole('button'))
+    const dialog = within(await screen.findByRole('dialog', { name: '程序详情' }))
+    expect(await dialog.findByText('改用指定节点')).toBeVisible()
+    expect(dialog.queryByLabelText('UDP fallback')).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '读取本机节点' }))
+    expect(await dialog.findByText(/Sample/)).toBeInTheDocument()
+    await user.click(dialog.getByRole('switch', { name: 'WebRTC' }))
+    expect(dialog.queryByText('改用指定节点')).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '保存更改' }))
+    expect(service.writeProgramSettings).toHaveBeenCalledWith(item.id, expect.any(String), 'before',
+      { socksPort: 1080, rtc: false, quic: false, udpRoute: '' }, false)
+  })
+
   it('confirms ChatRoute separately, validates the port and refreshes after registering or removing', async () => {
     const { user, service } = mount(new MockSetupService('first', 0))
     const configure = vi.spyOn(service, 'configureChatRoute')

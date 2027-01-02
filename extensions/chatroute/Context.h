@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../../src/AutomationIO.h"
+#include "UdpPolicy.h"
 #include <algorithm>
 #include <cwchar>
 
@@ -9,7 +10,7 @@ using automation::Json;
 using automation::Handle;
 using automation::Invalid;
 constexpr wchar_t Id[] = L"io.github.ethengod.chatroute";
-constexpr wchar_t Version[] = L"0.5.3";
+constexpr wchar_t Version[] = L"0.6.0";
 
 inline std::wstring Env(PCWSTR key) {
     DWORD n = GetEnvironmentVariableW(key, nullptr, 0);
@@ -47,6 +48,7 @@ struct Context {
     USHORT port = 0;
     USHORT rtcPort = 0;
     USHORT quicPort = 0;
+    std::wstring udpRoute;
     bool requestElevation = false;
     bool sent = false;
     Handle restartReady;
@@ -94,16 +96,21 @@ struct Context {
         std::wstring{}.swap(reply);
     }
     void Configure() {
+        rtcPort=quicPort=0;
         const auto& args = input.At(L"arguments");
         if (args.type != Json::Type::Array || args.array.size()!=1 || args.array[0].String()!=L"--chain")
             throw Invalid("invalid-arguments");
         const auto& cfg = input.At(L"config");
-        cfg.Fields({L"socksPort", L"requestElevation", L"rtcSocksPort", L"quicSocksPort", L"rtc", L"quic"});
+        cfg.Fields({L"socksPort", L"requestElevation", L"rtcSocksPort", L"quicSocksPort", L"rtc", L"quic", L"udpRoute"});
         port = static_cast<USHORT>(cfg.At(L"socksPort").Integer(1,65535));
         if (cfg.Has(L"rtcSocksPort")) rtcPort = static_cast<USHORT>(cfg.At(L"rtcSocksPort").Integer(0,65535));
         if (cfg.Has(L"quicSocksPort")) quicPort = static_cast<USHORT>(cfg.At(L"quicSocksPort").Integer(0,65535));
         if (cfg.Has(L"rtc")) rtcPort = cfg.At(L"rtc").Bool() ? (rtcPort ? rtcPort : port) : 0;
         if (cfg.Has(L"quic")) quicPort = cfg.At(L"quic").Bool() ? (quicPort ? quicPort : port) : 0;
+        udpRoute=cfg.Has(L"udpRoute") ? cfg.At(L"udpRoute").String(69) : L"";
+        if (!ValidUdpPolicy(udpRoute) || (!udpRoute.empty() &&
+            ((rtcPort && rtcPort!=port) || (quicPort && quicPort!=port)))) throw Invalid("invalid-udp-route");
+        if (!rtcPort && !quicPort) udpRoute.clear();
         requestElevation = cfg.At(L"requestElevation").Bool();
     }
     bool Send(PCWSTR status, PCWSTR error = nullptr, DWORD pid = 0, ULONGLONG birth = 0) {

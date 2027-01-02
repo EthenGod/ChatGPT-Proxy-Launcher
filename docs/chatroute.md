@@ -26,14 +26,29 @@ ChatRoute 是可单独注册的 Windows x64 扩展。它尝试把 Skydive 和 Me
 
 1. 用内含 ChatRoute 的配置器展开 **代理**。在 **Skydive 和 Meetings 代理** 一行点击 **添加 ChatRoute**。
 2. 阅读授权与代理范围。填写本机免认证 SOCKS5 或混合端口。默认只选 HTTPS。需要测试语音或 QUIC 时，分别打开 WebRTC 或 QUIC。两个选项共用该端口。
-3. 点击 **加入链式启动**。配置器只检查当前驱动服务状态、本机 SOCKS5 握手和所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。
+3. 需要时先[测试和切换 UDP](#测试和切换-udp)。点击 **加入链式启动**。配置器检查驱动服务状态和本机 SOCKS5 握手。未选备用策略时也检查所选 UDP 关联。不会安装驱动、请求提权或启动 ChatGPT。确认后立即写入，不需要再保存。首次部署或启动器早于 v1.1.0 时，仍需部署新版启动器。
 4. 在 **高级设置 → 附加程序** 确认 ChatRoute 已列出。[来源标记](companion-adaptation.md#适配等级)与是否启用分开判断。点开条目可查看[扩展说明](../extensions/chatroute/companion.ui.json)、版本、开发者和反馈地址。下次启动器新建 ChatGPT 进程时再确认 Windows 授权。若此前已有请求失败，请在组件就绪后重新打开目标页面。
 5. 暂时不用时，在 **高级设置 → 附加程序** 关闭 ChatRoute 右侧的开关。下次启动会跳过它，端口和选项都会保留。关闭普通代理开关不会停用 ChatRoute。
 6. 如需移除，回到 **代理**，点击 **移除 ChatRoute**。停用和移除都不会中断当前实例。在 **高级设置 → 附加程序** 点击 ChatRoute 可修改端口、WebRTC 和 QUIC。保存后下次启动生效。选择 **保存并重启此程序** 会断开当前转发，重新请求管理员权限。未运行时只保存。配置器管理的旧包首次保存时升级，完全退出并重新打开 ChatGPT 后生效。手动注册的包仍由原工具管理。
 
 注册只使用配置器内置的程序和清单。组件存放在默认配置目录的 `ChatRoute` 子目录，和普通启动目录分开。不同构建和端口组合分开保存。重新添加时逐字节检查文件，遇到冲突不会覆盖。移除注册会保留文件。设置中的通用代理端口只用于首次填入，之后更改不会自动改写此扩展。
 
+### 测试和切换 UDP
+
+在添加窗口或 **高级设置 → 附加程序 → ChatRoute** 中打开 WebRTC 或 QUIC。默认 **仅用当前代理**，不会主动探测公网，也不会读取节点。
+
+1. 点击 **测试当前代理**。配置器通过所填端口向 `chatgpt.com` 发起 TLS 和 QUIC 握手，并检查 [Cloudflare 的 STUN 回包](https://developers.cloudflare.com/realtime/turn/)。四项并行测试。时间包括代理协商。测试不用账号、麦克风或屏幕共享。
+2. 语音优先看 UDP 3478。[OpenAI 的网络说明](https://help.openai.com/zh-hans-cn/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)列出了语音所需的端口。UDP 443 的 STUN 只检查该端口的双向收发。QUIC 另查 ChatGPT 的 HTTP/3 握手。单项超时可能与测试服务或线路抖动有关。登录后分配的媒体地址可能不同，最后要实际通话确认。
+3. 在 **原生 UDP 不通时** 选择 **改用指定节点**，或选择 **尝试 UDP over TCP**。点击 **读取本机节点**，选一个节点，点 **测试所选节点**。可逐一比较。后者只列出支持此设置的 Shadowsocks 节点。可选择原线路，先试 v1 或按服务商说明选 v2。[服务端也要支持所选版本](https://wiki.metacubex.one/config/proxies/ss/#udp-over-tcp)。
+4. 保存后在下次新建 ChatRoute 实例时生效。每次启动先检查当前代理。WebRTC 用 UDP 3478 测 STUN，QUIC 用 UDP 443 测 STUN。两项单独判断。只对未通过的项目尝试备用节点。HTTPS 保持原端口。备用节点也无法通过检查时报告启动失败。重启前预检失败会保留当前实例。运行期间不定时探测或切换。要取消，选回 **仅用当前代理** 并保存。
+
+只读取 Clash Verge Rev、Clash Verge、Mihomo Party、Clash Party 和独立 Clash、Mihomo 在默认位置的本机 YAML。只识别直接列在 `proxies` 中的受支持节点。跳过重名、禁用 UDP、需要链式拨号的节点。不会下载订阅、执行脚本或展开外部提供器。节点改名、主机或端口变化后需要重新选择。
+
+测试指定节点和启用备用线路时，需以普通权限运行，并打开带有受支持内核的客户端。只允许[已核对摘要的 Windows x64 内核](../frontend/voice-route/src/core.rs)，包括 Mihomo v1.19.35 的 amd64、amd64-v2、amd64-v3 和 v1.19.29 的 amd64-v2。节点名仅供选择。设置只保存模式和节点标识。临时进程只从标准输入接收所选节点配置，监听本机临时端口，随测试或 ChatRoute 结束。不切全局节点，不改订阅。启动时如需备用线路，探测和内核启动可能增加数秒等待。
+
 ## 单独构建
+
+构建还需要 Rust MSVC 工具链。脚本通过 Cargo 编译 UDP 选路静态库。运行 `frontend/desktop.ps1 -Command core` 检查节点配置、切换策略和回环收发。联网测试默认跳过。
 
 使用可信来源的两个目标程序和 WinDivert 2.2.2-A x64。建一个 SDK 目录，直接放入原版 `WinDivert.dll`、`windivert.h` 和 `LICENSE`。[构建脚本](../extensions/chatroute/build.ps1)核对 DLL 和头文件的 SHA-256。构建时固定两个目标程序和 DLL 的长度与摘要。不要放入驱动文件。
 
@@ -56,17 +71,17 @@ if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCod
 保留 `0.3.0` 的固定记录。[首次来源审核](https://github.com/EthenGod/ChatGPT-Launcher-Verified-Programs/pull/2)以 [v1.4.0](https://github.com/EthenGod/ChatGPT-Proxy-Launcher/releases/tag/v1.4.0) 内的 ChatRoute `0.4.0` 为样本。该配置器发布时尚未内置来源规则，仍显示“已适配”。后续内置[来源快照](../src/VerifiedSources.json)的配置器可联网核对对应的不可变正式版。现有来源只支持“发布来源匹配”。未授予 ChatRoute 或同仓其他程序持续信任。启动规则变更后须重新审核。
 
 1. 先从已审核的源码构建 ChatRoute。在运行 `release.cmd` 的进程中将 `CHATGPT_CHATROUTE_PACKAGE` 指向该次生成的绝对包目录。`-WithSetup` 只在自身构建期间设置它。
-2. 打包工具直接从暂存配置器的资源 104、105、107、108 生成 `chatroute.build.json`。控制台输出以最低版本规范化的 `launchPolicySha256`，用于人工比对。旧包只还原三个端口和提权选项。0.5.0 起只还原内置端口、两个转发开关的默认值及提权选项，保留优先级和字段约束。测试包使用全零提交号，禁止发布。
-3. 正式打包要求干净的工作区和对应的 Git 提交。核对发布标签指向该提交。上传两个 EXE、源码 ZIP 和校验文件。两份清单只留在本地。公开不可变发行后，目录维护者可按[官方签名发行索引](verification-servers.md#官方签名发行索引)独立提取资源。0.5.3 仍按已适配程序处理。更新组件版本不会自动获得授信。
+2. 打包工具直接从暂存配置器的资源 104、105、107、108 生成 `chatroute.build.json`。控制台输出以最低版本规范化的 `launchPolicySha256`，用于人工比对。旧包只还原三个端口和提权选项。0.5.0 起还原内置端口、两个转发开关的默认值及提权选项。0.6.0 起还要严格核对备用策略格式，再将默认值还原为空。保留优先级和字段约束。测试包使用全零提交号，禁止发布。
+3. 正式打包要求干净的工作区和对应的 Git 提交。核对发布标签指向该提交。上传两个 EXE、源码 ZIP 和校验文件。两份清单只留在本地。公开不可变发行后，目录维护者可按[官方签名发行索引](verification-servers.md#官方签名发行索引)独立提取资源。0.6.0 仍按已适配程序处理。更新组件版本不会自动获得授信。
 4. 每次对照上次发布的清单。组件文件、启动清单或展示摘要变动时同步提高 `Context.h` 和 `companion.json` 的版本。打包时还会比对本地保留的发布清单。仅启动器变化可复用完全相同的组件。权限或启动策略变化须重新审核。
 
 输出到新建的 `work\chatroute-…\package`。保留整个目录。长期使用前移到只有自己和管理员能写入的本地固定位置，更新上面的三个路径变量。不要将 EXE 另放入普通附加程序目录。不要分享带本机配置的包。
 
-`--check` 检查包内 DLL、驱动服务状态和清单所指端口的 SOCKS5 握手。退出码 0 表示检查通过，2 表示参数或清单错误，5 表示 DLL 或过滤条件不可用，6 表示驱动未运行或不可查询，7 表示 HTTPS 所用的代理不可用，8 表示 WebRTC 端口未通过关联检查，9 表示 QUIC 端口未通过检查。两者共用一个端口时只检查一次，失败返回 8。它不打开驱动，也不检验外网。
+`--check` 检查包内 DLL、驱动服务状态和清单所指端口的 SOCKS5 握手。退出码 0 表示检查通过，2 表示参数或清单错误，5 表示 DLL 或过滤条件不可用，6 表示驱动未运行或不可查询，7 表示 HTTPS 所用的代理不可用，8 表示 WebRTC 端口未通过关联检查，9 表示 QUIC 端口未通过检查。两者共用一个端口时只检查一次，失败返回 8。它只检查原端口，不打开驱动、不读取备用节点，也不检验外网。
 
 ## 可选的 WebRTC UDP 转发
 
-**默认关闭。** 构建时加 `-RtcSocksPort 1080` 开启 WebRTC。加 `-QuicSocksPort 1080` 开启 QUIC。两项可以单独启用。把 1080 换成本机 SOCKS5 或混合端口。可以和 `-SocksPort` 共用，也可以分开。扩展使用 [SOCKS5 UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7)。不读取订阅，不调用内核控制接口，不切换节点。代理负责选择出口。
+**默认关闭。** 构建时加 `-RtcSocksPort 1080` 开启 WebRTC。加 `-QuicSocksPort 1080` 开启 QUIC。两项可以单独启用。把 1080 换成本机 SOCKS5 或混合端口。可以和 `-SocksPort` 共用，也可以分开。扩展使用 [SOCKS5 UDP ASSOCIATE](https://www.rfc-editor.org/rfc/rfc1928.html#section-7)。默认由原代理选择出口。只有主动选择[备用策略](#测试和切换-udp)后，才按策略读取本机节点并尝试独立出口。
 
 | 内核 | 要检查的设置 | 本机双端 ICE 测试 |
 | --- | --- | --- |
@@ -83,8 +98,8 @@ if ($check.ExitCode -ne 0) { throw "ChatRoute preflight failed ($($check.ExitCod
 - **QUIC**　只从同一范围的进程发往 UDP 443 的 [v1](https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.2) 或 [v2](https://www.rfc-editor.org/rfc/rfc9369.html#section-3.2) Initial 包开始。检查公开包头、连接 ID 和长度字段。不解密负载。连接迁移或进程已在传输时，可能错过首包。
 - **目的地**　只跟进相同的本地和远端地址、端口对。两种 UDP 都按原始 IP 转发，无法限定到 HTTPS 的两个域名。扩展不改解析，也不会自动启用下面的 Mihomo 示例。DNS 错误仍可能导致失败。
 - **边界**　没有匹配首包的连接、其他端口、变更地址后的普通数据、常见私网和 `198.18.0.0/15` 虚拟地址不接管。仅支持普通 IPv4、IPv6 头。忽略 SOCKS 分片和不匹配的回包。代理须通过 `127.0.0.1` 提供免认证服务，关联返回 `127.0.0.1` 或通配地址及有效端口。扩展只向本机回环发包。
-- **开销**　不增加进程。开启时驱动先筛选符合特征的请求，其他程序发出同类请求也会经过归属检查。每条入选连接使用一个工作线程和一个代理关联。两种协议合计最多 8 条，每包最多 8192 字节。空闲 90 秒、控制连接断开或目标进程退出时释放。逐包复核本地端口归属。归属不明或共享端口可能直连。已选中的首包遇到关联失败或无空位时丢弃。扩展无法阻止程序另建直连。
-- **排查**　`rtc-proxy-unavailable` 或 `quic-proxy-unavailable` 表示对应的本机代理未接受 UDP 关联，或中继地址不可用。共用端口时优先报告 WebRTC 错误。切换端口前先停止原实例。将 `rtcSocksPort` 和 `quicSocksPort` 都设为 `0` 或移除这两个字段，重新启动后只处理 HTTPS。
+- **开销**　默认不增加进程。使用备用节点期间多一个独立内核。开启时驱动先筛选符合特征的请求，其他程序发出同类请求也会经过归属检查。每条入选连接使用一个工作线程和一个代理关联。两种协议合计最多 8 条，每包最多 8192 字节。空闲 90 秒、控制连接断开或目标进程退出时释放。逐包复核本地端口归属。归属不明或共享端口可能直连。已选中的首包遇到关联失败或无空位时丢弃。扩展无法阻止程序另建直连。
+- **排查**　`rtc-proxy-unavailable` 或 `quic-proxy-unavailable` 表示对应的本机代理未接受 UDP 关联，或中继地址不可用。开启备用策略时也要核对备用节点和 STUN 回包。共用端口时优先报告 WebRTC 错误。切换端口前先停止原实例。将 `rtcSocksPort` 和 `quicSocksPort` 都设为 `0` 或移除这两个字段，重新启动后只处理 HTTPS。
 
 ## 交给启动器管理
 
@@ -120,7 +135,7 @@ if ($item.Count -ne 1 -or !$item[0].valid -or !$item[0].enabled) { throw 'Check 
 
 ## 如何判断是否接通
 
-启用 UDP 时，`--stats` 另列每个目标的计数。依次看选中首包 `rtcSelected`、接受代理关联 `rtcAssociated`、发给代理的包 `rtcSent`、向应用交回的包 `rtcReceived` 和处理失败 `rtcFailed`。QUIC 用 `quic` 前缀，含义相同。只有发送没有回包时，检查线路、解析和目的地址。没有命中首包时，先确认发包进程和端口。单凭这些计数无法证明音视频正常。
+启用 UDP 时，`--stats` 另列每个目标的计数。依次看选中首包 `rtcSelected`、接受代理关联 `rtcAssociated`、发给代理的包 `rtcSent`、向应用交回的包 `rtcReceived` 和处理失败 `rtcFailed`。QUIC 用 `quic` 前缀，含义相同。`rtcFallback` 和 `quicFallback` 为 1 时，表示该项已切换到备用节点。只有发送没有回包时，检查线路、解析和目的地址。没有命中首包时，先确认发包进程和端口。单凭这些计数无法证明音视频正常。
 
 `ipv4` 和 `ipv6` 统计核验通过的初始包，重传可能重复计数。`skipped` 表示没有空位或本地转发准备失败。`accepted` 表示本地已接到连接，`rejected` 表示没有得到支持的 TLS 握手。`upstream` 表示代理接受连接且首批数据已发出，`response` 表示至少有一段返回数据转交给了程序。收到 TLS 报错也可能增加该计数。计数只用于排查，不能作为登录、业务成功或所有流量已代理的证据。
 

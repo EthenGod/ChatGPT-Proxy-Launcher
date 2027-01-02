@@ -679,6 +679,13 @@ int wmain(int argc, wchar_t** argv) {
                 REQUIRE(call(SETUP_CHATROUTE, bad) != 0 && !commit);
             }
             REQUIRE(GetFileAttributesW(reg.c_str()) == INVALID_FILE_ATTRIBUTES);
+            bad=add;
+            bad[L"udpRoute"]=Json(L"node-secret");
+            REQUIRE(call(SETUP_CHATROUTE,bad)!=0 && !commit);
+            const auto fallback=L"uot1-"+std::wstring(64,L'a');
+            bad[L"udpRoute"]=Json(fallback);
+            bad[L"rtc"]=Json(false);
+            REQUIRE(call(SETUP_CHATROUTE,bad)!=0 && !commit);
             REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1);
             auto recordBytes = automation::ReadBytes(reg);
             auto installed = automation::ParseJson(recordBytes);
@@ -688,19 +695,55 @@ int wmain(int argc, wchar_t** argv) {
                 auto request=Json::Object();
                 request[L"id"]=definition.At(L"id");
                 request[L"revision"]=Json(setup::programs::RegistrationRevision(installed));
-                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"fields").array.size()==3);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"fields").array.size()==4);
+                REQUIRE(reply.At(L"values").At(L"udpRoute").String().empty());
                 request[L"manifest"]=reply.At(L"manifest");
                 request[L"values"]=reply.At(L"values");
                 request[L"restart"]=Json(false);
                 request[L"values"][L"socksPort"]=Json::Number(0);
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)!=0 && !commit && automation::ReadBytes(reg)==recordBytes);
                 request[L"values"][L"socksPort"]=Json::Number(2201);
+                request[L"values"][L"udpRoute"]=Json(L"uot1-incomplete");
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)!=0 && !commit && automation::ReadBytes(reg)==recordBytes);
+                request[L"values"][L"udpRoute"]=Json(fallback);
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit==1 && reply.At(L"state").String()==L"pending");
+                REQUIRE(automation::ParseJson(automation::ReadBytes(reg)).At(L"overrides").At(L"settings").At(L"udpRoute").String()==fallback);
                 const auto updated=reply.At(L"revision");
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==ERROR_RETRY && !commit);
                 request[L"revision"]=updated;
                 request[L"values"][L"socksPort"]=Json::Number(1080);
+                request[L"values"][L"udpRoute"]=Json(L"");
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit==1 && automation::ReadBytes(reg)==recordBytes);
+            }
+            // A 0.5 package can have active overrides. Fold edits into the new
+            // defaults in the same registration write and preserve disabled.
+            {
+                auto prior=definition;
+                prior[L"version"]=Json(L"0.5.3");
+                prior[L"settings"].array.pop_back();
+                Put(package,automation::WriteJson(prior));
+                auto old=installed;
+                old[L"overrides"][L"enabled"]=Json(false);
+                old[L"overrides"][L"settings"]=automation::ParseJson(R"({"socksPort":2048})");
+                Put(reg,automation::WriteJson(old));
+                auto request=Json::Object();
+                request[L"id"]=definition.At(L"id");
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(old));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"upgrade").Bool() && !commit);
+                REQUIRE(reply.At(L"values").At(L"socksPort").Integer(1,65535)==2048);
+                request[L"manifest"]=reply.At(L"manifest");
+                request[L"values"]=reply.At(L"values");
+                request[L"values"][L"socksPort"]=Json::Number(2203);
+                request[L"values"][L"udpRoute"]=Json(fallback);
+                request[L"restart"]=Json(false);
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit && reply.At(L"upgraded").Bool());
+                const auto updated=automation::ParseJson(automation::ReadBytes(reg));
+                REQUIRE(!updated.At(L"overrides").At(L"enabled").Bool() && !updated.At(L"overrides").Has(L"settings"));
+                const auto next=automation::ParseJson(automation::ReadBytes(updated.At(L"manifestPath").String()));
+                REQUIRE(next.At(L"settings").array[0].At(L"default").Integer(1,65535)==2203);
+                REQUIRE(next.At(L"settings").array[3].At(L"default").String()==fallback);
+                Put(package,automation::WriteJson(definition));
+                Put(reg,recordBytes);
             }
             // A legacy package remains untouched until the user explicitly saves.
             {
@@ -835,6 +878,11 @@ int wmain(int argc, wchar_t** argv) {
             Put(ui, automation::WriteJson(spoof)); REQUIRE(!verified()); Put(ui, labels);
             const auto original = automation::ReadBytes(package);
             auto changed = definition;
+            changed[L"settings"].array[3][L"default"]=Json(fallback);
+            Put(package, automation::WriteJson(changed)); REQUIRE(verified());
+            changed[L"settings"].array[3][L"default"]=Json(L"uot1-malformed");
+            Put(package, automation::WriteJson(changed)); REQUIRE(!verified());
+            changed=definition;
             changed[L"settings"].array[0][L"default"] = Json::Number(8123);
             Put(package, automation::WriteJson(changed)); REQUIRE(verified());
             changed[L"settings"].array[0][L"default"] = Json::Number(65536);

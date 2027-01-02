@@ -3,7 +3,7 @@
   "priority": "high",
   "id": "io.github.ethengod.chatroute",
   "name": "ChatRoute",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "requires": ["ready-file-v1"],
   "entry": {
     "runtime": "exe",
@@ -18,7 +18,8 @@
   "settings": [
     {"key":"socksPort","label":"SOCKS5","type":"number","min":1,"max":65535,"default":1080,"apply":"restart"},
     {"key":"rtc","label":"WebRTC","type":"switch","default":false,"apply":"restart"},
-    {"key":"quic","label":"QUIC","type":"switch","default":false,"apply":"restart"}
+    {"key":"quic","label":"QUIC","type":"switch","default":false,"apply":"restart"},
+    {"key":"udpRoute","label":"UDP fallback","type":"text","default":"","apply":"restart"}
   ],
   "config": { "requestElevation": false }
 }

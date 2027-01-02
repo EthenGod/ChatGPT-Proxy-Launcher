@@ -73,6 +73,7 @@ export type SetupCommand =
   | 'read_setup_state' | 'validate_setup' | 'save_setup' | 'detect_setup_port'
   | 'choose_setup_directory' | 'add_setup_program' | 'list_setup_programs'
   | 'configure_chatroute' | 'program_settings' | 'choose_setting_file' | 'set_program_enabled'
+  | 'chatroute_nodes' | 'test_chatroute_udp'
   | 'verify_program_source' | 'verification_settings' | 'open_program_link'
   | 'query_update' | 'local_update' | 'setup_feedback' | 'open_setup_location' | 'set_setup_preferences'
 
@@ -104,6 +105,8 @@ export function createSetupService(invoke: SetupTransport): DesktopSetupService 
     chooseDirectory: async initial => (await call<{ path: string }>('choose_setup_directory', { initial })).path || null,
     selectProgram: async () => (await call<{ entry: ProgramEntry | null }>('add_setup_program')).entry,
     configureChatRoute: options => call<void>('configure_chatroute', { ...options }),
+    chatRouteNodes: () => call('chatroute_nodes'),
+    testChatRouteUdp: (port, udpRoute) => call('test_chatroute_udp', { port, udpRoute }),
     listPrograms: async () => parseProgramList(await call('list_setup_programs')),
     checkUpdate: (manual, preview) => invoke<UpdateInfo>('query_update', { request: { manual, preview } }),
     openRelease: tag => call<void>('local_update', { request: { tag } }),

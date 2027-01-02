@@ -155,15 +155,48 @@ pub async fn configure_chatroute(
     port: u16,
     rtc: bool,
     quic: bool,
+    udp_route: Option<String>,
 ) -> Result<(), BridgeError> {
     let _: serde_json::Value = action(
         state,
         Action::ChatRoute,
-        serde_json::json!({"remove":remove,"port":port,"rtc":rtc,"quic":quic}),
+        serde_json::json!({"remove":remove,"port":port,"rtc":rtc,"quic":quic,"udpRoute":udp_route.unwrap_or_default()}),
         0,
     )
     .await?;
     Ok(())
+}
+
+// Use the serialized, close-protected job queue so a transient core is always
+// reaped before leaving the configurator. The sandbox never opens real profiles.
+pub async fn chatroute_nodes(state: &NativeState) -> Reply {
+    if cfg!(feature = "ui-prototype") {
+        return denied();
+    }
+    state.run(move |paths| {
+        if paths.is_some() || cfg!(feature = "test-harness") {
+            return Ok(serde_json::json!([{"id":"a".repeat(64),"name":"Sample","source":"Mihomo","protocol":"ss","uot":true}]));
+        }
+        Ok(serde_json::json!(voice_route::nodes()))
+    }).await
+}
+
+pub async fn test_chatroute_udp(state: &NativeState, port: u16, udp_route: String) -> Reply {
+    if cfg!(feature = "ui-prototype")
+        || port == 0
+        || (!udp_route.is_empty() && voice_route::parse(&udp_route).is_none())
+    {
+        return denied();
+    }
+    state.run(move |paths| {
+        if paths.is_some() || cfg!(feature = "test-harness") {
+            return Ok(serde_json::json!({"tls":48,"quic":null,"quicReply":true,"stun":62,"binding443":51,"sample":true}));
+        }
+        Ok(match voice_route::diagnose(port, &udp_route) {
+            Ok(result) => serde_json::json!(result),
+            Err(code) => serde_json::json!({"error":code}),
+        })
+    }).await
 }
 
 pub async fn list_setup_programs(state: &NativeState) -> Result<ProgramList, BridgeError> {

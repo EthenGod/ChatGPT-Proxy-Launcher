@@ -3,6 +3,7 @@ import { Button, ChoiceMenu, TextField, Toggle } from '../../components/controls
 import type { MessageKey, translator } from '../../i18n'
 import { chatRouteId, type FieldValue, type ListedProgram, type ProgramForm, type SetupService } from './contract'
 import { nativeIssue } from './errors'
+import { UdpRoute, validUdpRoute } from './UdpRoute'
 
 type Values = ProgramForm['values']
 type Props = { program: ListedProgram; service: SetupService; t: ReturnType<typeof translator>; onSaved: (revision: string) => void }
@@ -41,6 +42,9 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const feedback = message && <p role="status" className="program-advice">{t(message)}</p>
   if (!form || !revision || !service.writeProgramSettings) return feedback ?? null
   const fields = visibleFields(form, values)
+  const route = id === chatRouteId && fields.some(f => f.key === 'udpRoute' && f.type === 'text')
+  const routeUdp = values.rtc === true || values.quic === true
+  const invalidRoute = route && routeUdp && !validUdpRoute(String(values.udpRoute))
   const invalid = fields.find(f => f.type === 'number' && (!/^-?\d+$/.test(String(values[f.key])) ||
     Number(values[f.key]) < f.min! || Number(values[f.key]) > f.max!))
   const changed = fields.some(({ key, type }) => {
@@ -52,7 +56,11 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const canRestart = !form.upgrade && status === 'adapted' && form.fields.some(f => f.apply === 'restart')
   const update = (key: string, value: FieldValue) => {
     setMessage(undefined)
-    setValues(previous => ({ ...previous, [key]: value }))
+    setValues(previous => {
+      const updated = { ...previous, [key]: value }
+      if (route && !updated.rtc && !updated.quic) updated.udpRoute = ''
+      return updated
+    })
   }
   const pick = async (key: string) => {
     setBusy(true)
@@ -64,7 +72,7 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
     } finally { setBusy(false) }
   }
   const save = async (restart: boolean, previous?: Values) => {
-    if (busy || (!previous && invalid)) return
+    if (busy || (!previous && (invalid || invalidRoute))) return
     setBusy(true)
     setMessage(undefined)
     try {
@@ -91,6 +99,9 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const checked = checker && form.checkedAt ? new Date((form.checkedAt - 11644473600) * 1000) : null
   return <div className="program-settings">
     {fields.map((f, index) => {
+      if (route && f.key === 'udpRoute') return routeUdp && <UdpRoute key={f.key} value={String(values.udpRoute)}
+        port={invalid ? 0 : Number(values.socksPort)} disabled={busy} service={service} t={t}
+        onBusy={setBusy} onChange={policy => update(f.key, policy)} />
       const label = checker && f.key === 'channel' ? t('ui.update.reminders') : checker && f.key === 'hours' ? t('ui.update.interval')
         : id === chatRouteId && f.key === 'socksPort' ? t('ui.chatroute.port') : f.label
       const choices = checker ? f.choices?.map(c => {
@@ -130,8 +141,8 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
     {canRestart && id === chatRouteId && <p className="program-advice">{t('ui.settings.interrupt')}</p>}
     <div className="program-settings-actions">
       {restore && <Button className="control-button" disabled={busy} onClick={() => void save(false, restore)}>{t('ui.settings.restore')}</Button>}
-      <Button className="control-button settings-save" disabled={busy || (!changed && !form.upgrade) || !!invalid} onClick={() => void save(false)}>{t('setup.action.save')}</Button>
-      {canRestart && <Button className="control-button" disabled={busy || !!invalid}
+      <Button className="control-button settings-save" disabled={busy || (!changed && !form.upgrade) || !!invalid || invalidRoute} onClick={() => void save(false)}>{t('setup.action.save')}</Button>
+      {canRestart && <Button className="control-button" disabled={busy || !!invalid || invalidRoute}
         onClick={() => void save(true)}>{t('ui.settings.restart')}</Button>}
     </div>
     {feedback}

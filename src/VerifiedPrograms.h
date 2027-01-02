@@ -145,12 +145,18 @@ inline void NormalizeRoute(Json& manifest) {
         config.Fields({L"requestElevation"});
         config.At(L"requestElevation").Bool();
         auto& settings = manifest[L"settings"].array;
-        if (settings.size() != 3 || settings[0].At(L"key").String() != L"socksPort" ||
+        if ((settings.size() != 3 && settings.size() != 4) || settings[0].At(L"key").String() != L"socksPort" ||
             settings[1].At(L"key").String() != L"rtc" || settings[2].At(L"key").String() != L"quic")
             throw automation::Invalid("invalid-route-settings");
         settings[0].At(L"default").Integer(1,65535);
         settings[1].At(L"default").Bool();
         settings[2].At(L"default").Bool();
+        if (settings.size() == 4) {
+            if (settings[3].At(L"key").String() != L"udpRoute" ||
+                !route::ValidUdpPolicy(settings[3].At(L"default").String(69)))
+                throw automation::Invalid("invalid-route-policy");
+            settings[3][L"default"] = Json(L"");
+        }
         settings[0][L"default"] = Json::Number(1080);
         settings[1][L"default"] = Json(false);
         settings[2][L"default"] = Json(false);

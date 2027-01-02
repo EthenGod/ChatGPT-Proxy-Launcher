@@ -66,6 +66,24 @@ if ((Get-TargetDigest (Join-Path $runtime 'WinDivert.dll') 'WinDivert.dll') -ne 
 
 Push-Location -LiteralPath $root
 try {
+    # Link only the on-demand fallback. QUIC diagnostics stay in the configurator.
+    $previous = @{}
+    foreach ($key in 'PATH','CARGO_HOME','CARGO_TARGET_DIR','CARGO_ENCODED_RUSTFLAGS') {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    try {
+        if ($env:CHATGPT_RUST_BIN) { $env:PATH = "$env:CHATGPT_RUST_BIN;$env:PATH" }
+        if (!$env:CARGO_HOME -and (Test-Path 'work\ui-toolchain\cargo')) {
+            $env:CARGO_HOME = Join-Path $root 'work\ui-toolchain\cargo'
+        }
+        $env:CARGO_TARGET_DIR = Join-Path $root 'work\voice-target'
+        $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static'+[char]31+"--remap-path-prefix=$root=."
+        if ($env:USERPROFILE) { $env:CARGO_ENCODED_RUSTFLAGS += [string][char]31+"--remap-path-prefix=$env:USERPROFILE=." }
+        & cargo.exe rustc -p voice-route --lib --release --crate-type staticlib --locked --manifest-path frontend\Cargo.toml | Out-Host
+        if ($LASTEXITCODE) { throw "ChatRoute UDP build failed ($LASTEXITCODE)" }
+    } finally {
+        foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key]) }
+    }
     # Keep the relay speed-optimized. The controller and JSON/file helpers run only on setup and exit.
     $cl = "cl /nologo @tools\msvc-common.rsp /MT /D_WIN32_WINNT=0x0A00 /I$folder /Fo:$folder\"
     $common = "$folder\AutomationJson.obj $folder\AutomationIO.obj $folder\TargetFiles.obj"
@@ -73,9 +91,9 @@ try {
     # off the controller and relay startup paths until a newer version exists.
     $libs = 'ws2_32.lib iphlpapi.lib bcrypt.lib advapi32.lib shell32.lib ole32.lib shlwapi.lib wintrust.lib crypt32.lib onecoreuap.lib' +
         ' delayimp.lib /DELAYLOAD:wintrust.dll /DELAYLOAD:crypt32.dll /DELAYLOAD:shlwapi.dll'
-    $compile = "call tools\msvc-env.cmd && $cl /O1 /guard:cf /c extensions\chatroute\Controller.cpp extensions\chatroute\TargetFiles.cpp src\AutomationJson.cpp src\AutomationIO.cpp" +
+    $compile = "call tools\msvc-env.cmd && $cl /O1 /DCHATROUTE_UDP_POLICY /guard:cf /c extensions\chatroute\Controller.cpp extensions\chatroute\TargetFiles.cpp src\AutomationJson.cpp src\AutomationIO.cpp" +
         " && $cl /O2 /guard:cf /Fe:$folder\package\ChatRoute.exe extensions\chatroute\Worker.cpp $folder\Controller.obj $common" +
-        " /link /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT $libs"
+        " /link /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf /DYNAMICBASE /NXCOMPAT $libs work\voice-target\release\voice_route.lib userenv.lib ntdll.lib"
     & cmd.exe /d /c $compile | Out-Host
     if ($LASTEXITCODE) { throw "ChatRoute build failed ($LASTEXITCODE)" }
     if ($TestPackets -or $WithSetup) {

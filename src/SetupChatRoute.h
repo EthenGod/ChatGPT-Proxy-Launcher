@@ -3,6 +3,7 @@
 #include "SetupCommandLine.h"
 #include "CompanionManifest.h"
 #include "../extensions/chatroute/Probe.h"
+#include "../extensions/chatroute/UdpPolicy.h"
 #include <shlobj.h>
 #include <wincrypt.h>
 #include <string_view>
@@ -105,10 +106,12 @@ struct PackageFile {
 inline void Configure(const Paths& paths, const Json& request, bool isolated, uint32_t& commit,
                       const std::string* upgrading = nullptr) {
     if (!Available(isolated)) throw IoError(ERROR_RESOURCE_DATA_NOT_FOUND);
-    request.Fields({L"remove", L"port", L"rtc", L"quic"});
+    request.Fields({L"remove", L"port", L"rtc", L"quic", L"udpRoute"});
     const bool remove = request.At(L"remove").Bool();
     const auto port = static_cast<USHORT>(request.At(L"port").Integer(remove ? 0 : 1, remove ? 0 : 65535));
     const bool rtc = request.At(L"rtc").Bool(), quic = request.At(L"quic").Bool();
+    const auto policy = request.Has(L"udpRoute") ? request.At(L"udpRoute").String(69) : L"";
+    if (!route::ValidUdpPolicy(policy) || (!policy.empty() && !rtc && !quic)) throw IoError(ERROR_INVALID_PARAMETER);
     if (remove && (rtc || quic)) throw IoError(ERROR_INVALID_PARAMETER);
     const auto root = Join(paths.defaultDirectory, L"ChatRoute");
     const auto registration = Registration(paths);
@@ -119,7 +122,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     std::string exe;
     if (!remove) {
         exe = Asset(104, isolated);
-        if (!isolated) Preflight(port, rtc || quic);
+        if (!isolated) Preflight(port, policy.empty() && (rtc || quic));
     }
     automation::UserLock lock;
     if (const auto error = lock.AcquireForSetup(paths, isolated)) throw IoError(error);
@@ -129,7 +132,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
         bool saved = false;
         try {
             chain::RegistryCommand(remove ? L"companion-remove" : L"companion-register", paths,
-                manifest, remove ? Id : L"", Json::Object(), upgrading != nullptr, saved, warnings, expected);
+                manifest, remove ? Id : L"", Json::Object(), upgrading != nullptr, saved, warnings, expected, upgrading != nullptr);
         } catch (...) {
             // Creating dependency warnings may fail after the record changed.
             if (!saved) throw;
@@ -158,13 +161,14 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     if (manifest.At(L"id").String() != Id) throw IoError(ERROR_INVALID_DATA);
     auto& config = manifest[L"config"];
     auto& settings = manifest[L"settings"].array;
-    if (settings.size() != 3) throw IoError(ERROR_INVALID_DATA);
+    if (settings.size() != 4 || settings[3].At(L"key").String() != L"udpRoute") throw IoError(ERROR_INVALID_DATA);
     settings[0][L"default"] = Json::Number(port);
     settings[1][L"default"] = Json(rtc);
     settings[2][L"default"] = Json(quic);
+    settings[3][L"default"] = Json(policy);
     config[L"requestElevation"] = Json(true);
     auto display = Asset(108, isolated);
-    const auto folder = Join(root, PackageKey(exe + display, port, rtc, quic));
+    const auto folder = Join(root, PackageKey(exe + display + route::UdpToken(policy), port, rtc, quic));
     const auto sdk = Join(folder, L"sdk");
     PackageFile program(Join(folder, L"ChatRoute.exe"), std::move(exe));
     PackageFile dll(Join(sdk, L"WinDivert.dll"), Asset(105, isolated));

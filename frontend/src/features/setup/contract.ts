@@ -46,7 +46,11 @@ export interface ListedProgram extends ProgramEntry {
   revision?: string; icon?: string; display?: ProgramDisplay
 }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
-export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean }
+export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean; udpRoute?: string }
+export interface UdpNode { id: string; name: string; source: string; protocol: string; uot: boolean }
+export type UdpReport = { error: string } | {
+  tls: number | null; quic: number | null; quicReply: boolean; stun: number | null; binding443: number | null; sample?: boolean
+}
 export const chatRouteId = 'io.github.ethengod.chatroute'
 export interface Validation {
   valid: boolean; arguments: string; errors: Partial<Record<keyof SetupOptions, MessageKey>>; detail?: string; nativeError?: number
@@ -105,6 +109,8 @@ interface SetupActions {
   reviewSources?(candidates: SourceCandidate[], review: string): Promise<VerificationStatus>
   openProgramLink?(id: string, field: ProgramLink, url: string, requireVerified?: boolean, proof?: { candidate: string; sourceProof: string }): Promise<void>
   configureChatRoute?(options: ChatRouteOptions): Promise<void>
+  chatRouteNodes?(): Promise<UdpNode[]>
+  testChatRouteUdp?(port: number, udpRoute: string): Promise<UdpReport>
   feedback(operation: FeedbackOperation): Promise<FeedbackState>
   openLocation(location: 'startup' | 'deployment' | 'windows' | 'conflict' | 'program-conflict' | 'project' | 'report'): Promise<void>
 }

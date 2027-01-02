@@ -16,6 +16,12 @@
 #include "Session.h"
 #include "Probe.h"
 
+#ifdef CHATROUTE_UDP_POLICY
+extern "C" void* chatroute_udp_open(const char*,size_t,USHORT,BYTE,USHORT*,BYTE*);
+extern "C" HANDLE chatroute_udp_handle(const void*);
+extern "C" void chatroute_udp_close(void*);
+#endif
+
 namespace route {
 namespace {
 std::wstring Self() {
@@ -167,7 +173,38 @@ DWORD Spawn(Session& s, bool ask, Handle& child) {
     child.Reset(pi.hProcess);
     return ERROR_SUCCESS;
 }
-int Start(Context& c) {
+// Only the unelevated controller may open a node configuration. The worker never receives it.
+struct UdpChoice {
+    std::string policy;
+    void* core=nullptr;
+    HANDLE process=nullptr;
+    USHORT port=0;
+    BYTE replaced=0;
+    UdpChoice()=default;
+    UdpChoice(const UdpChoice&)=delete;
+    ~UdpChoice(){
+#ifdef CHATROUTE_UDP_POLICY
+        if(core) chatroute_udp_close(core);
+#endif
+    }
+    bool Prepare(Context& c){
+        if(c.udpRoute.empty())return true;
+        if(!port) {
+            policy=UdpToken(c.udpRoute);
+#ifdef CHATROUTE_UDP_POLICY
+            if(Elevated())return false;
+            const BYTE enabled=static_cast<BYTE>((c.rtcPort?1:0)|(c.quicPort?2:0));
+            core=chatroute_udp_open(policy.data(),policy.size(),c.port,enabled,&port,&replaced);
+            if(core)process=chatroute_udp_handle(core);
+#endif
+        }
+        if(!port || (process&&WaitForSingleObject(process,0)!=WAIT_TIMEOUT))return false;
+        if(replaced&1)c.rtcPort=port;
+        if(replaced&2)c.quicPort=port;
+        return true;
+    }
+};
+int Start(Context& c, UdpChoice& choice) {
     try { c.Configure(); } catch (const Invalid&) { return c.Fail(L"invalid-config"); }
     Shared shared(true);
     if (!shared.data) return c.Fail(L"session-unavailable");
@@ -175,8 +212,12 @@ int Start(Context& c) {
     if (shared.existing) {
         Handle controller;
         if (!Controller(s,controller) || !HealthWindow(s)) return c.Fail(L"instance-busy");
-        if (s.port!=c.port || s.rtcPort!=c.rtcPort || s.quicPort!=c.quicPort) return c.Fail(L"config-conflict");
-        if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
+        const auto wanted=UdpToken(c.udpRoute);
+        if (s.port!=c.port || wanted.size()>=sizeof(s.udpPolicy) ||
+            memcmp(s.udpPolicy,wanted.c_str(),wanted.size()+1) ||
+            (wanted.empty() ? (s.rtcPort!=c.rtcPort || s.quicPort!=c.quicPort) :
+              (!!s.rtcPort!=!!c.rtcPort || !!s.quicPort!=!!c.quicPort))) return c.Fail(L"config-conflict");
+        if (auto error=UdpFailure(s.rtcPort,s.quicPort)) return c.Fail(error);
         if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
         if (!LiveSession(s,controller.value)) return c.Fail(L"instance-busy");
         return c.Send(L"already-running",nullptr,s.owner,s.created) ? 0 : 1;
@@ -186,11 +227,13 @@ int Start(Context& c) {
     if (!DriverRunning()) return c.Fail(L"driver-unavailable");
     if (!LibraryAvailable()) return c.Fail(L"library-invalid");
     if (!Socks(c.port)) return c.Fail(L"proxy-unavailable");
+    if (!choice.Prepare(c)) return c.Fail(c.rtcPort?L"rtc-proxy-unavailable":L"quic-proxy-unavailable");
     if (auto error=UdpFailure(c.rtcPort,c.quicPort)) return c.Fail(error);
     if (GetTickCount64()+1500>=c.deadline) return c.Fail(L"deadline-too-short");
     s.owner=GetCurrentProcessId(); s.created=Birth(GetCurrentProcess()); s.port=c.port;
     s.rtcPort=c.rtcPort;
     s.quicPort=c.quicPort;
+    memcpy(s.udpPolicy,choice.policy.c_str(),choice.policy.size()+1);
     const auto deadline=c.deadline-1200;
     s.deadline=deadline;
     if (!s.created || Stopped(s)) return c.Fail(L"session-unavailable");
@@ -229,11 +272,12 @@ int Start(Context& c) {
     // Child, stop and host handles wake the controller immediately. Only
     // re-read the heartbeat when the last observed one could actually expire.
     while (const auto left=HealthWindow(s)) {
-        const HANDLE running[]={child.value,signals.stop.value,host.value};
+        const HANDLE running[]={child.value,signals.stop.value,host?host.value:choice.process,choice.process};
         const DWORD delay=host ? left : std::min<DWORD>(left,1000); // File-based test host.
-        const auto wake=WaitForMultipleObjects(host?3:2,running,FALSE,delay);
+        const DWORD count=(host?3u:2u)+(choice.process?1u:0u);
+        const auto wake=WaitForMultipleObjects(count,running,FALSE,delay);
         if (wake==WAIT_TIMEOUT && host) continue;
-        if (wake!=WAIT_TIMEOUT && wake!=WAIT_OBJECT_0+2) break;
+        if (wake!=WAIT_TIMEOUT && (!host || wake!=WAIT_OBJECT_0+2)) break;
         if (!HealthWindow(s) || !ChatOpen(host)) break;
     }
     return 0;
@@ -251,22 +295,24 @@ int Stats(Session& session) {
         DWORD written=0;
         if (n<=0 || !WriteFile(output,buffer,static_cast<DWORD>(n),&written,nullptr) ||
             written!=static_cast<DWORD>(n)) return 2;
-        const auto printUdp=[&](const char* key,RtcCounts& u){
-            const auto len=sprintf_s(buffer,"%s %sSelected=%ld %sAssociated=%ld %sSent=%ld %sReceived=%ld %sFailed=%ld\n",
+        const auto printUdp=[&](const char* key,RtcCounts& u,DWORD port){
+            const auto len=sprintf_s(buffer,"%s %sSelected=%ld %sAssociated=%ld %sSent=%ld %sReceived=%ld %sFailed=%ld %sFallback=%d\n",
                 i ? "meetings" : "skydive",key,ReadShared(u.selected),key,ReadShared(u.associated),
-                key,ReadShared(u.sent),key,ReadShared(u.received),key,ReadShared(u.failed));
+                key,ReadShared(u.sent),key,ReadShared(u.received),key,ReadShared(u.failed),
+                key,session.udpPolicy[0] && port!=session.port ? 1 : 0);
             return len>0 && WriteFile(output,buffer,static_cast<DWORD>(len),&written,nullptr) &&
                 written==static_cast<DWORD>(len);
         };
-        if (session.rtcPort && !printUdp("rtc",session.rtc[i])) return 2;
-        if (session.quicPort && !printUdp("quic",session.quic[i])) return 2;
+        if (session.rtcPort && !printUdp("rtc",session.rtc[i],session.rtcPort)) return 2;
+        if (session.quicPort && !printUdp("quic",session.quic[i],session.quicPort)) return 2;
     }
     return 0;
 }
 // A restart can only replace a live controller from this exact installation.
 // Do not ask for elevation or disconnect a session until the new route passes preflight.
-int Restart(wchar_t** argv) {
+int Restart(int argc,wchar_t** argv) {
     Context c;
+    UdpChoice choice;
     const std::wstring token=argv[5];
     GUID guid{};
     if (token.size()!=38 || FAILED(CLSIDFromString(token.c_str(),&guid))) return 2;
@@ -287,6 +333,7 @@ int Restart(wchar_t** argv) {
         }
     }
     cfg[L"requestElevation"]=Json(true);
+    if(argc==7)cfg[L"udpRoute"]=Json(std::wstring(argv[6]));
     c.Configure();
     {
         Shared shared(false);
@@ -294,7 +341,7 @@ int Restart(wchar_t** argv) {
         if (!shared.mapping && !shared.data) return 3;
         if (!shared.data || !Controller(*shared.data,owner) || !HealthWindow(*shared.data) ||
             !ChatOpen(host) || !LibraryAvailable() || !DriverRunning() || !Socks(c.port) ||
-            UdpFailure(c.rtcPort,c.quicPort)) return 4;
+            !choice.Prepare(c) || UdpFailure(c.rtcPort,c.quicPort)) return 4;
         Handle stop(OpenEventW(EVENT_MODIFY_STATE,FALSE,SignalName(shared.data->nonce,false).c_str()));
         if (!stop || !LiveSession(*shared.data,owner.value)) return 4;
         InterlockedExchange(&shared.data->stop,1);
@@ -302,10 +349,10 @@ int Restart(wchar_t** argv) {
         if (WaitForSingleObject(owner.value,7000)!=WAIT_OBJECT_0) return 4;
     }
     c.deadline=GetTickCount64()+30000;
-    return Start(c);
+    return Start(c,choice);
 }
 int Main(int argc, wchar_t** argv) {
-    if (argc==6 && !wcscmp(argv[1],L"--restart")) return Restart(argv);
+    if ((argc==6||argc==7) && !wcscmp(argv[1],L"--restart")) return Restart(argc,argv);
     if (argc==3 && !wcscmp(argv[1],L"--worker")) return Worker(argv[2]);
     if (argc==2 && (!wcscmp(argv[1],L"--stop") || !wcscmp(argv[1],L"--status") || !wcscmp(argv[1],L"--stats"))) {
         Shared shared(false);
@@ -335,6 +382,8 @@ int Main(int argc, wchar_t** argv) {
         context.input[L"arguments"]=manifest.At(L"entry").At(L"arguments");
         context.Configure();
         if (!Socks(context.port)) return 7;
+        // --check is an offline preflight of the configured local ports.
+        // Only the explicit UI test or an opted-in new session may probe outside.
         if (!UdpAvailable(context.rtcPort)) return 8;
         return context.quicPort==context.rtcPort || UdpAvailable(context.quicPort) ? 0 : 9;
     }
@@ -344,7 +393,8 @@ int Main(int argc, wchar_t** argv) {
     for (auto key : {L"CGL_CONTEXT_FILE", L"CGL_CHAIN_PROTOCOL", L"CGL_RUN_ID", L"CGL_ENTRY_ID",
                      L"CGL_LAUNCHER_PATH", L"CGL_LAUNCHER_VERSION", L"CGL_ATTEMPT"})
         SetEnvironmentVariableW(key,nullptr);
-    try { return Start(context); } catch (...) { return context.Fail(L"worker-start-failed"); }
+    UdpChoice choice;
+    try { return Start(context,choice); } catch (...) { return context.Fail(L"worker-start-failed"); }
 }
 }
 }

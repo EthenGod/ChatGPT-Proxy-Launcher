@@ -135,6 +135,12 @@ export class MockSetupService implements PreviewSetupService {
     return { commit: 'saved', message: this.scenario === 'warnings' ? 'ui.save.warnings' : 'setup.status.saved',
       tasks: this.scenario === 'warnings' ? ['startup', 'restart'] : [] }
   }
+  async chatRouteNodes() {
+    return [{ id: 'a'.repeat(64), source: 'Mihomo', name: 'Sample', protocol: 'ss', uot: true }]
+  }
+  async testChatRouteUdp() {
+    return { tls: 48, quic: null, quicReply: true, stun: 62, binding443: 51, sample: true }
+  }
   async configureChatRoute({ remove }: ChatRouteOptions) {
     await wait(0)
     this.snapshot.chatRoute = !remove

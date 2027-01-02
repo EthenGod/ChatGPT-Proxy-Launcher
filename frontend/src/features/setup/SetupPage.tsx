@@ -15,6 +15,7 @@ import { useSetupValidation } from './useSetupValidation'
 import { ArgumentPreview } from './ArgumentPreview'
 import { SetupSkeleton, useDelayedLoading } from './SetupSkeleton'
 import { FeedbackDialog } from './FeedbackDialog'
+import { UdpRoute, validUdpRoute } from './UdpRoute'
 import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
 import { canUpdateInstalled, SetupUpdates } from './SetupUpdates'
@@ -107,6 +108,9 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const [routePort, setRoutePort] = useState('')
   const [routeRtc, setRouteRtc] = useState(false)
   const [routeQuic, setRouteQuic] = useState(false)
+  const [udpRoute, setUdpRoute] = useState('')
+  const [checkingUdp, setCheckingUdp] = useState(false)
+  const routeUdp = routeRtc || routeQuic
   const [routeError, setRouteError] = useState<MessageKey>()
   const [programRevision, setProgramRevision] = useState(0)
   const [dialog, setDialog] = useState<DialogState>(null)
@@ -349,14 +353,17 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setRoutePort(options && /^(127\.0\.0\.1|localhost)$/i.test(options.host) ? options.port : '')
     setRouteRtc(false)
     setRouteQuic(false)
+    setUdpRoute('')
     setRouteError(undefined)
     openDialog(registered ? 'route-remove' : 'route-add')
   }
   async function configureRoute(remove: boolean) {
-    if (!service.configureChatRoute || locked || (!remove && portErrorKey(routePort)) || !beginOperation('route')) return
+    if (!service.configureChatRoute || locked || checkingUdp || (!remove && (portErrorKey(routePort) ||
+      (routeUdp && !validUdpRoute(udpRoute)))) || !beginOperation('route')) return
     setRouteError(undefined)
     try {
-      await service.configureChatRoute({ remove, port: remove ? 0 : Number(routePort), rtc: !remove && routeRtc, quic: !remove && routeQuic })
+      await service.configureChatRoute({ remove, port: remove ? 0 : Number(routePort), rtc: !remove && routeRtc, quic: !remove && routeQuic,
+        ...(!remove && routeUdp && udpRoute ? { udpRoute } : {}) })
       if (!alive.current) return
       setDialogOpen(false)
       setSnapshot(current => current && { ...current, chatRoute: !remove })
@@ -706,7 +713,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
           <Button className="button danger-button" disabled={busy} onClick={() => void save(true)}>{t('ui.update.back')}</Button></>
         : routeOpen ? <><Button ref={cancelButton} className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
           <Button className={removing ? 'button danger-button' : 'button primary-button'} aria-busy={busy}
-            disabled={busy || (!removing && !!portErrorKey(routePort))} onClick={() => void configureRoute(removing)}>
+            disabled={busy || checkingUdp || (!removing && (!!portErrorKey(routePort) || (routeUdp && !validUdpRoute(udpRoute))))} onClick={() => void configureRoute(removing)}>
             {busy && <LoaderCircle size={16} className="spinner" aria-hidden="true" />}{t(removing ? 'ui.chatroute.stop' : 'ui.chatroute.confirm')}
           </Button></>
         : pickerOpen ? <><Button className="button secondary-button" disabled={busy} onClick={() => setDialogOpen(false)}>{t('download.cancel')}</Button>
@@ -718,11 +725,16 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
       </div>}
       {dialog === 'downgrade' && snapshot && <p>{t('ui.update.confirm', { from: snapshot.deployedVersion, to: snapshot.setupVersion })}</p>}
       {dialog === 'route-add' && <div className="chatroute-options">
-        <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy}
+        <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy || checkingUdp}
           error={routePort && portErrorKey(routePort) ? t('ui.invalid.port') : undefined}
           onChange={event => { setRoutePort(event.currentTarget.value); setRouteError(undefined) }} />
-        <Toggle label="WebRTC" checked={routeRtc} disabled={busy} onChange={value => { setRouteRtc(value); setRouteError(undefined) }} />
-        <Toggle label="QUIC" checked={routeQuic} disabled={busy} onChange={value => { setRouteQuic(value); setRouteError(undefined) }} />
+        <Toggle label="WebRTC" checked={routeRtc} disabled={busy || checkingUdp}
+          onChange={value => { setRouteRtc(value); if (!value && !routeQuic) setUdpRoute(''); setRouteError(undefined) }} />
+        <Toggle label="QUIC" checked={routeQuic} disabled={busy || checkingUdp}
+          onChange={value => { setRouteQuic(value); if (!value && !routeRtc) setUdpRoute(''); setRouteError(undefined) }} />
+        {routeUdp && service.testChatRouteUdp && <UdpRoute value={udpRoute} port={portErrorKey(routePort) ? 0 : Number(routePort)}
+          disabled={busy || checkingUdp} service={service} t={t} onBusy={setCheckingUdp}
+          onChange={value => { setUdpRoute(value); setRouteError(undefined) }} />}
       </div>}
       {routeOpen && routeError && <p className="field-error" role="alert" ref={observeTextReflow}>{t(routeError)}</p>}
       {pickerOpen && <SingleChoice value={selection} onChange={setSelection} disabled={busy} label={dialogTitle}

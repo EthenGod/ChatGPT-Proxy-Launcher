@@ -143,5 +143,5 @@ struct DependencyPlan {
 bool SortEntries(const std::vector<Record>& records, std::vector<size_t>& order, DependencyPlan* plan = nullptr);
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& id, const Json& request, bool replace, bool& committed, Json& warnings,
-    const std::string* expectedRecord = nullptr);
+    const std::string* expectedRecord = nullptr, bool settingsInManifest = false);
 }

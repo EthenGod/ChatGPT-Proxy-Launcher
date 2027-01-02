@@ -114,6 +114,8 @@ Registered programs start before regular shortcuts. Dependencies must be ready f
 
 If your setup tool includes ChatRoute, open **Proxy → Add ChatRoute**. Check the local SOCKS5 or mixed port and confirm. WinDivert 2.2 must already be running. ChatRoute requests administrator access each time it starts a new relay process. Remove it from the same row. [Scope and limitations (Chinese)](docs/chatroute.md#通过配置器添加)
 
+If voice fails to connect, enable **WebRTC** and select **Test current proxy**. You can also [choose a fallback node or try UDP over TCP (Chinese)](docs/chatroute.md#测试和切换-udp). For an existing setup, open **Advanced settings → Companion programs → ChatRoute**.
+
 1. Open the setup tool and expand **Advanced settings**. **Companion programs** lists entries in the startup folder and registered extensions. Click an entry for its name, path, arguments and developer information. Click Refresh after adding, replacing or removing files.
    - **Unadapted** covers ordinary entries and programs without a confirmed manifest.
    - **Adapted** means the extension is registered with a valid manifest.

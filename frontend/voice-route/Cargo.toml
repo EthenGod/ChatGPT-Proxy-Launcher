@@ -1,0 +1,21 @@
+[package]
+name = "voice-route"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+
+[features]
+diagnostics = ["dep:quinn-proto", "dep:rustls", "dep:webpki-roots", "dep:bytes"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
+sha2 = "0.11.1"
+uuid = { version = "1.29.2", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_Security","Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock"] }
+quinn-proto = { version = "0.11.19", default-features = false, features = ["rustls-ring"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+bytes = { version = "1", optional = true }

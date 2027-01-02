@@ -87,7 +87,7 @@ std::string EncodeRecord(const Entry& entry, const Json& overrides) {
 }
 Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, const std::wstring& manifest,
     const std::wstring& inputId, const Json& request, bool replace, bool& committed, Json& warnings,
-    const std::string* expectedRecord) {
+    const std::string* expectedRecord, bool settingsInManifest) {
     auto data = Json::Object(); committed = false;
     if (operation == L"companion-list") {
         const auto records = ReadRegistry(paths.defaultDirectory, RegistrationJson::Metadata);
@@ -150,6 +150,9 @@ Json RegistryCommand(const std::wstring& operation, const setup::Paths& paths, c
             if (!replace && !automation::SamePath(candidate.manifestPath, current->json.At(L"manifestPath").String())) throw automation::IoError(ERROR_ALREADY_EXISTS);
             if (!current->json.Has(L"overrides")) throw Invalid("missing-field");
             registered = std::move(current->json[L"overrides"]);
+            // A setup upgrade has already folded the edited values into the
+            // new defaults. Preserve enabled, without restoring stale values.
+            if (settingsInManifest && replace && expectedRecord) registered.object.erase(L"settings");
             candidate = ReadRegistrationCandidate(id, candidate.manifestPath, registered);
         }
         if (candidate.id != id) throw Invalid("manifest-id-changed");

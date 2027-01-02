@@ -26,6 +26,7 @@ serde_json = { version = "1", optional = true }
 sha2 = { version = "0.11.1", optional = true }
 
 [dependencies]
+voice-route = { path = "../voice-route", features = ["diagnostics"] }
 toml_edit = "0.25.19"
 sha2 = "0.11.1"
 uuid = { version = "1.29.2", features = ["v4"] }

@@ -53,6 +53,7 @@ struct Session {
     RtcCounts rtc[2];
     DWORD quicPort;
     RtcCounts quic[2];
+    char udpPolicy[70]; // Mode and opaque selector only. No configuration bytes.
 };
 enum State : LONG { Starting, Online, Closing, DriverFailed, LibraryFailed };
 inline bool Stopped(Session& s) { return ReadShared(s.stop)!=0; }

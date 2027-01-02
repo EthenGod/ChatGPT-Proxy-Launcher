@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "setup-core"]
+members = ["src-tauri", "setup-core", "voice-route"]
 # The standalone repair library has its own staticlib profile and lockfile.
 exclude = ["repair"]
 resolver = "2"

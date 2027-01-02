@@ -97,7 +97,7 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     REQUIRE(!c.document.At(L"retry").At(L"safe").Bool());
     REQUIRE(c.document.At(L"retry").At(L"maxAttempts").Integer(1,1)==1);
     REQUIRE(!c.document.At(L"config").At(L"requestElevation").Bool());
-    REQUIRE(c.document.At(L"priority").String()==L"high" && c.document.At(L"settings").array.size()==3);
+    REQUIRE(c.document.At(L"priority").String()==L"high" && c.document.At(L"settings").array.size()==4);
     // The isolated legacy launcher has no discovery record. Preserve its v1 override tests.
     c.document[L"schemaVersion"]=Json::Number(1);
     c.document.object.erase(L"priority");
@@ -138,6 +138,13 @@ static int Run(const std::wstring& base,const std::wstring& self) {
     config[L"socksPort"]=Json::Number(port); config[L"extra"]=Json(true); c.Save();
     REQUIRE(check(L"failed",L"invalid-config"));
     config.object.erase(L"extra"); c.Save();
+    config[L"udpRoute"]=Json(L"node-bad"); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config[L"udpRoute"]=Json(L"uot1-"+std::wstring(64,L'a'));
+    config[L"rtcSocksPort"]=Json::Number(port==65535?65534:port+1); c.Save();
+    REQUIRE(check(L"failed",L"invalid-config"));
+    config.object.erase(L"udpRoute");
+    config.object.erase(L"rtcSocksPort");
     config[L"quicSocksPort"]=Json::Number(-1); c.Save();
     REQUIRE(check(L"failed",L"invalid-config"));
     config[L"quicSocksPort"]=Json::Number(port); c.Save();

@@ -139,6 +139,8 @@ $enabled=@($config.app.security.capabilities)
 Require ($capability.permissions -ccontains 'allow-setup-feedback') 'Missing main window feedback permission'
 Require ($binaryText.Contains('setup_feedback')) 'Tauri stripped the feedback command'
 Require ($capability.permissions -ccontains 'allow-verify-program-source') 'Missing main window verification permission'
+Require ($capability.permissions -ccontains 'allow-chatroute-nodes' -and $capability.permissions -ccontains 'allow-test-chatroute-udp') 'Missing ChatRoute diagnostics permissions'
+Require ($binaryText.Contains('chatroute_nodes') -and $binaryText.Contains('test_chatroute_udp')) 'Tauri stripped the ChatRoute diagnostics commands'
 Require ($binaryText.Contains('verify_program_source')) 'Tauri stripped the source verification command'
 Require ($capability.permissions -ccontains 'allow-verification-settings') 'Missing main window verification settings permission'
 Require ($binaryText.Contains('verification_settings')) 'Tauri stripped verification settings'

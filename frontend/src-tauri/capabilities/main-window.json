@@ -27,6 +27,8 @@
     "allow-program-settings",
     "allow-choose-setting-file",
     "allow-configure-chatroute",
+    "allow-chatroute-nodes",
+    "allow-test-chatroute-udp",
     "allow-setup-feedback",
     "allow-open-setup-location",
     "allow-set-setup-preferences"
