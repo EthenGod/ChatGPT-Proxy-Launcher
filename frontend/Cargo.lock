@@ -4055,6 +4055,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.1",
+ "tokio",
  "uuid",
  "webpki-roots",
  "windows-sys 0.61.2",

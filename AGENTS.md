@@ -50,7 +50,7 @@
 - `extensions/chatroute/Endpoints.h` 匹配双栈连接及所属进程。用 `build.ps1 -TestPackets` 离线检查数据包。可选[出口探针](docs/chatroute.md#单独检查代理出口)不参与构建。
 - `extensions/chatroute/TargetFiles.*` 核验商店版 Skydive 更新和文件摘要。`Targets.h` 绑定运行进程、包名与路径。只有显式运行 `packet-tests.exe --check-installed-skydive` 才会在测试中读取本机商店包。
 - `extensions/chatroute/Rtc.h` 和 `SocksUdp.h` 处理默认关闭的 WebRTC 和 QUIC 转发。`tests/chatroute-rtc.h` 配合 `tests/probe-chatroute-ice.py` 和 `tests/probe-chatroute-transport.py` [复测双端 ICE、合成音视频及 QUIC](docs/chatroute.md#复测本机-udp-和-ice)。只在显式选择公网测试时访问指定服务。
-- `frontend/src/features/setup/UdpRoute.tsx` 管理 ChatRoute 的 UDP 备用策略。`frontend/voice-route/src/` 共用本机节点读取、独立内核和 STUN 检查。只有配置器启用 `diagnostics`。离线测试见 `tests/rust/voice_*.rs`。
+- `frontend/src/features/setup/UdpRoute.tsx` 管理 ChatRoute 的 UDP 备用策略。`frontend/voice-route/src/` 共用本机节点读取、独立内核和 STUN 检查。`outbound.rs` 解析 JSON 出站。`uot.rs` 处理 UDP over TCP v1 和 v2。只有配置器启用 `diagnostics`。离线测试见 `tests/rust/voice_*.rs`。
 - [更新与启动修复](docs/developer-guide.md#启动检查与修复)由 `src/UpdateCheck.h`、`src/SetupUpdate.h`、`src/UpdateSchedule.h` 和 `src/LauncherUpdate.cpp` 负责。完整构建通过 `tools/build-update.cmd` 静态链接 `frontend/repair`。`src/UpdateRepair.h` 接收 Rust 校验后的配置变更。配置器的更新入口见 `SetupUpdates.tsx`。离线样本见 `tests/update-tests.cpp`。隔离窗口用 `tests/ui-update-checks.js` 验证菜单和保存。
 - `src/StartupApps.cpp` 处理 ChatGPT 启动后的附加程序。只读专用目录第一层；`tests/companion-tests.cpp` 用隔离目录和测试子进程验证。
 - `src/SetupCommandLine.cpp` 是后台部署及扩展注册入口。`AutomationJson` / `AutomationIO` 提供有界 JSON、路径、结果文件和用户锁。`src/JsonFields.h` 定义链式上下文即时编码的只读字段。GUI 与后台共用 `SetupCore::Preflight/Apply`。快捷方式和注册项通过 `AutomationIO::RemoveUnchangedFile` 核对并删除；并发、错误和句柄测试在 `tests/file-tests.cpp`。

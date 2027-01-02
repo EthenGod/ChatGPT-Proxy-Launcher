@@ -47,7 +47,7 @@ export interface ListedProgram extends ProgramEntry {
 }
 export interface ProgramList { entries: ListedProgram[]; incomplete: boolean }
 export interface ChatRouteOptions { remove: boolean; port: number; rtc: boolean; quic: boolean; udpRoute?: string }
-export interface UdpNode { id: string; name: string; source: string; protocol: string; uot: boolean }
+export interface UdpNode { id: string; name: string; source: string; protocol: string; uot: boolean; udp: boolean }
 export type UdpReport = { error: string } | {
   tls: number | null; quic: number | null; quicReply: boolean; stun: number | null; binding443: number | null; sample?: boolean
 }

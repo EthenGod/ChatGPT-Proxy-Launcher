@@ -111,6 +111,10 @@ $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'companion.json') 
 $manifest.settings[0].default = $SocksPort
 $manifest.settings[1].default = $RtcSocksPort -ne 0
 $manifest.settings[2].default = $QuicSocksPort -ne 0
+if (($RtcSocksPort -and $RtcSocksPort -ne $SocksPort) -or ($QuicSocksPort -and $QuicSocksPort -ne $SocksPort)) {
+    # Respect explicitly supplied, independent relay ports.
+    $manifest.settings[3].default = ''
+}
 if ($RtcSocksPort -and $RtcSocksPort -ne $SocksPort) { $manifest.config | Add-Member -NotePropertyName rtcSocksPort -NotePropertyValue $RtcSocksPort }
 if ($QuicSocksPort -and $QuicSocksPort -ne $SocksPort) { $manifest.config | Add-Member -NotePropertyName quicSocksPort -NotePropertyValue $QuicSocksPort }
 $manifest.config.requestElevation = [bool]$RequestElevation

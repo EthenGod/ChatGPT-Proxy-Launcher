@@ -686,6 +686,13 @@ int wmain(int argc, wchar_t** argv) {
             bad[L"udpRoute"]=Json(fallback);
             bad[L"rtc"]=Json(false);
             REQUIRE(call(SETUP_CHATROUTE,bad)!=0 && !commit);
+            // Missing means the new default. Explicit empty still means native only.
+            REQUIRE(call(SETUP_CHATROUTE,add)==0 && commit==1);
+            const auto firstRoute=automation::ParseJson(automation::ReadBytes(reg));
+            const auto automatic=automation::ParseJson(automation::ReadBytes(firstRoute.At(L"manifestPath").String()));
+            REQUIRE(automatic.At(L"settings").array[3].At(L"default").String()==L"uot1");
+            REQUIRE(call(SETUP_CHATROUTE,remove)==0 && commit==1);
+            add[L"udpRoute"]=Json(L"");
             REQUIRE(call(SETUP_CHATROUTE, add) == 0 && commit == 1);
             auto recordBytes = automation::ReadBytes(reg);
             auto installed = automation::ParseJson(recordBytes);
@@ -715,6 +722,26 @@ int wmain(int argc, wchar_t** argv) {
                 request[L"values"][L"udpRoute"]=Json(L"");
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && commit==1 && automation::ReadBytes(reg)==recordBytes);
             }
+            // A saved 0.6.0 policy, including native only, wins over the new default.
+            {
+                auto prior=definition;
+                prior[L"version"]=Json(L"0.6.0");
+                Put(package,automation::WriteJson(prior));
+                auto request=Json::Object();
+                request[L"id"]=definition.At(L"id");
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(installed));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"upgrade").Bool() && !commit);
+                REQUIRE(reply.At(L"values").At(L"udpRoute").String().empty());
+                auto old=installed;
+                old[L"overrides"][L"settings"]=Json::Object();
+                old[L"overrides"][L"settings"][L"udpRoute"]=Json(fallback);
+                Put(reg,automation::WriteJson(old));
+                request[L"revision"]=Json(setup::programs::RegistrationRevision(old));
+                REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"upgrade").Bool() && !commit);
+                REQUIRE(reply.At(L"values").At(L"udpRoute").String()==fallback);
+                Put(package,automation::WriteJson(definition));
+                Put(reg,recordBytes);
+            }
             // A 0.5 package can have active overrides. Fold edits into the new
             // defaults in the same registration write and preserve disabled.
             {
@@ -731,6 +758,7 @@ int wmain(int argc, wchar_t** argv) {
                 request[L"revision"]=Json(setup::programs::RegistrationRevision(old));
                 REQUIRE(call(SETUP_PROGRAM_SETTINGS,request)==0 && reply.At(L"upgrade").Bool() && !commit);
                 REQUIRE(reply.At(L"values").At(L"socksPort").Integer(1,65535)==2048);
+                REQUIRE(reply.At(L"values").At(L"udpRoute").String()==L"uot1");
                 request[L"manifest"]=reply.At(L"manifest");
                 request[L"values"]=reply.At(L"values");
                 request[L"values"][L"socksPort"]=Json::Number(2203);

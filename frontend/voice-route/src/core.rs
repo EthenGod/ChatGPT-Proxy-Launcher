@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Start exactly one verified local core, without passing a subscription to the child.
-use crate::catalog;
+use crate::catalog::{self, Family};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -30,22 +30,41 @@ use windows_sys::Win32::{
 
 // SHA-256 of the extracted upstream Windows x64 executables, not the archives.
 // Do not run an unverified core merely because it has a familiar name.
-const ENGINES: &[(u64, &str)] = &[
+const ENGINES: &[(u64, &str, Family)] = &[
+    (
+        73973248,
+        "60b7336156e510111d69ebe58a82d3cef4f96450ee1c4aa65927bd2c4bf4f663",
+        Family::SingBox,
+    ), // 1.14.10
+    (
+        34864640,
+        "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
+        Family::Xray,
+    ), // 26.11.9
+    (
+        39981056,
+        "e7a78aa95f164569658e8d1affb566c510be119e643b71cfab45be12de649cec",
+        Family::V2ray,
+    ), // 5.53.0
     (
         61185024,
         "0d406bcc913958c8d8e43ac418c58d7519b938d1503b6f965770a2bb9ea002b2",
+        Family::Clash,
     ), // v1.19.35 amd64-v3
     (
         61185024,
         "ae3ac5ffb692123e0ab06a0a2620a73381d945a5222ed9c3a843038e0c203db0",
+        Family::Clash,
     ), // v1.19.35 amd64
     (
         61208576,
         "ab30f18dbe4daa7923ce119287e6493c190a63eb18ca12ecbc00ab2549ae7a89",
+        Family::Clash,
     ), // v1.19.35 amd64-v2
     (
         47458816,
         "98986b574e41f92b22ed65aa42a61ad8cadf886cc7b3f76b722cd73a3a52d878",
+        Family::Clash,
     ), // v1.19.29 amd64-v2
 ];
 fn unelevated() -> bool {
@@ -68,7 +87,7 @@ fn unelevated() -> bool {
             && level.TokenIsElevated == 0
     }
 }
-fn candidates() -> BTreeSet<PathBuf> {
+pub(crate) fn candidates() -> BTreeSet<PathBuf> {
     let mut files = BTreeSet::new();
     // SAFETY: snapshot and process handles are checked before use. Both buffers are caller-owned.
     unsafe {
@@ -92,6 +111,9 @@ fn candidates() -> BTreeSet<PathBuf> {
             let known = matches!(
                 name.as_str(),
                 "verge-mihomo.exe"
+                    | "sing-box.exe"
+                    | "xray.exe"
+                    | "v2ray.exe"
                     | "mihomo.exe"
                     | "clash-meta.exe"
                     | "mihomo-windows-amd64.exe"
@@ -138,10 +160,10 @@ fn candidates() -> BTreeSet<PathBuf> {
     }
     files
 }
-fn verified(path: &Path) -> Option<File> {
+pub(crate) fn verified(path: &Path, family: Family) -> Option<File> {
     let mut f = catalog::plain(path)?;
     let size = f.metadata().ok()?.len();
-    if !ENGINES.iter().any(|x| x.0 == size) {
+    if !ENGINES.iter().any(|x| x.0 == size && x.2 == family) {
         return None;
     }
     let mut hash = Sha256::new();
@@ -156,7 +178,7 @@ fn verified(path: &Path) -> Option<File> {
     let digest = crate::hex(&hash.finalize());
     ENGINES
         .iter()
-        .any(|x| x.0 == size && x.1 == digest)
+        .any(|x| x.0 == size && x.1 == digest && x.2 == family)
         .then_some(f)
 }
 fn owns_port(pid: u32, port: u16) -> bool {
@@ -211,14 +233,16 @@ impl Core {
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
-    pub fn start(policy: &str) -> Result<Self, &'static str> {
+    pub(crate) fn start(policy: &str) -> Result<(Self, Option<crate::uot::Stream>), &'static str> {
         if !unelevated() {
             return Err("elevated");
         }
         let (mode, node) = catalog::resolve(policy).ok_or("missing")?;
+        let family = node.family;
+        let wrap = node.bridge_target(mode);
         let (exe, _pin) = candidates()
             .into_iter()
-            .find_map(|p| verified(&p).map(|f| (p, f)))
+            .find_map(|p| verified(&p, family).map(|f| (p, f)))
             .ok_or("engine")?;
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "port")?;
         let port = tcp.local_addr().map_err(|_| "port")?.port();
@@ -228,10 +252,13 @@ impl Core {
         fs::create_dir(&dir).map_err(|_| "core")?;
         let scratch = Scratch(dir);
         let mut cmd = Command::new(exe);
+        match family {
+            Family::Clash => cmd.arg("-d").arg(&scratch.0).args(["-f", "-"]),
+            Family::SingBox => cmd.args(["run", "-c", "stdin"]),
+            Family::Xray => cmd.args(["run", "-c", "stdin:", "-format", "json"]),
+            Family::V2ray => cmd.args(["run", "-format", "json"]),
+        };
         cmd.current_dir(&scratch.0)
-            .arg("-d")
-            .arg(&scratch.0)
-            .args(["-f", "-"])
             .env_clear()
             .env("SystemRoot", env::var_os("SystemRoot").ok_or("core")?)
             .stdin(Stdio::piped())
@@ -253,7 +280,7 @@ impl Core {
         while Instant::now() < end && core.alive() {
             if writer.is_finished() && owns_port(core.child.id(), port) {
                 if matches!(writer.join(), Ok(Ok(()))) {
-                    return Ok(core);
+                    return Ok((core, wrap));
                 }
                 break;
             }

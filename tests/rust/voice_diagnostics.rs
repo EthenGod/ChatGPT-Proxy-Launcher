@@ -18,7 +18,15 @@ fn selected_node() {
     let node = nodes.next().expect("selected node missing");
     assert!(nodes.next().is_none());
     let mode = std::env::var("CHATROUTE_TEST_MODE").unwrap();
-    let report = diagnose(0, &format!("{mode}-{}", node.id)).expect("probe failed");
+    // Test the default adapter behind exactly one isolated outbound without
+    // changing a running proxy or allowing its global group to select a peer.
+    let report = if let Some(version) = mode.strip_prefix("stream-") {
+        let core = Route::start(0, &format!("node-{}", node.id)).expect("isolate");
+        diagnose(core.udp(), version)
+    } else {
+        diagnose(0, &format!("{mode}-{}", node.id))
+    }
+    .expect("probe failed");
     println!("{report:?}");
     assert!(report.tls.is_some() && report.stun.is_some());
 }

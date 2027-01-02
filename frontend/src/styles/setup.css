@@ -281,15 +281,34 @@ button svg { flex-shrink: 0; }
 .fallback-hint { overflow-wrap: anywhere; }
 .chatroute-row { flex-wrap: wrap; gap: 6px 12px; }
 .chatroute-row .control-button { min-height: 32px; margin-inline-start: auto; padding: 4px 10px; gap: 4px; }
-.chatroute-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.udp-route { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--gray-6); padding-block: 8px; overflow-wrap: anywhere; }
-.udp-route .choice-row { flex-wrap: wrap; gap: 6px 12px; }
+.chatroute-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.dialog:has(.chatroute-options, .udp-switches) { width: min(500px, calc(100vw - 32px)); }
+.udp-switches, .udp-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr)); gap: 8px; }
+.udp-switches { gap: 0 24px; }
+.udp-switches .setting-row { min-height: 36px; padding: 4px 0; }
+.udp-route { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--gray-6); padding-top: 12px; overflow-wrap: anywhere; }
+.udp-route .choice-row { flex-wrap: wrap; padding: 0; gap: 6px 12px; }
+.udp-route .choice-row .menu-trigger { margin-inline-start: auto; }
 .udp-route .menu-trigger span { white-space: normal; overflow-wrap: anywhere; }
-.udp-route .program-advice, .udp-route dl, .udp-route dd { margin: 0; }
-.udp-route dl { font-size: 13px; font-variant-numeric: tabular-nums; }
-.udp-route dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-block: 3px; }
-.udp-route dd { font-weight: 600; }
+.udp-route .program-advice, .udp-route .field-error { margin: 0; }
+.udp-target { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.udp-target > span, .udp-target .text-button { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.udp-target .text-button, .udp-target .icon-button { margin-inline-start: auto; }
+.udp-target .menu-trigger { flex: 1; min-width: 0; text-align: start; justify-content: space-between; }
+.udp-target svg, .udp-results svg { flex: none; }
+.udp-actions { padding-top: 4px; }
+.udp-actions .control-button { font-size: 14px; white-space: normal; padding-inline: 6px; }
+.udp-route [role="status"] { display: grid; gap: 8px; font-size: 13px; color: var(--gray-11); }
 .udp-route [role="status"]:empty { display: none; }
+.udp-results { border-spacing: 0; table-layout: fixed; width: 100%; font-variant-numeric: tabular-nums; color: var(--gray-12); }
+.udp-results th, .udp-results td { text-align: end; padding: 6px 4px; font-weight: normal; }
+.udp-results th:first-child { width: 40%; text-align: start; padding-inline-start: 0; }
+.udp-results thead th { color: var(--gray-11); font-size: 12px; }
+.udp-results tbody > tr > * { border-top: 1px solid var(--gray-6); }
+.udp-results td > span { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.udp-results [data-result="ok"] { color: var(--green-11); }
+.udp-results [data-result="partial"] { color: var(--amber-11); }
+.udp-results [data-result="failed"] { color: var(--red-11); }
 .chatroute-options .setting-row { padding-inline: 0; }
 .chatroute-options .field { margin-bottom: 4px; }
 .programs-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; container: companions / inline-size; }

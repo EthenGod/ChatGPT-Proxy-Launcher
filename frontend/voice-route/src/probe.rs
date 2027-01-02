@@ -65,7 +65,6 @@ fn socks(port: u16, cmd: u8, dst: &[u8], end: Instant) -> io::Result<(TcpStream,
     read(&mut sock, &mut p, end)?;
     Ok((sock, u16::from_be_bytes(p)))
 }
-#[cfg(feature = "diagnostics")]
 pub(crate) const OPENAI: &[u8] = b"\x03\x0bchatgpt.com\x01\xbb";
 #[cfg(feature = "diagnostics")]
 pub(crate) fn connect(port: u16, end: Instant) -> io::Result<TcpStream> {

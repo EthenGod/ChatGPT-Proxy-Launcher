@@ -13,6 +13,15 @@ use std::{
 };
 
 const LIMIT: u64 = 4 * 1024 * 1024;
+#[path = "outbound.rs"]
+mod outbound;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Family {
+    Clash,
+    SingBox,
+    Xray,
+    V2ray,
+}
 const SOURCES: &[(&str, &str, &str)] = &[
     (
         "Clash Verge Rev",
@@ -34,9 +43,11 @@ pub struct Node {
     pub name: String,
     pub protocol: String,
     pub uot: bool,
+    pub udp: bool,
 }
 pub(crate) struct Candidate {
     pub node: Node,
+    pub family: Family,
     proxy: Value,
     hosts: Value,
     dns: Value,
@@ -48,6 +59,16 @@ pub enum Mode {
     Uot2,
 }
 pub fn parse(policy: &str) -> Option<(Mode, &str)> {
+    if policy == "uot1" || policy == "uot2" {
+        return Some((
+            if policy == "uot1" {
+                Mode::Uot1
+            } else {
+                Mode::Uot2
+            },
+            "",
+        ));
+    }
     let (mode, id) = policy.split_once('-')?;
     if id.len() != 64
         || !id
@@ -132,7 +153,7 @@ fn safe_options(v: &Value) -> bool {
     match v {
         Value::Object(o) => o.iter().all(|(k, x)| {
             !matches!(
-                k.as_str(),
+                k.to_ascii_lowercase().as_str(),
                 "dialer-proxy"
                     | "interface-name"
                     | "routing-mark"
@@ -147,6 +168,20 @@ fn safe_options(v: &Value) -> bool {
                     | "path-file"
                     | "provider"
                     | "proxy-providers"
+                    | "detour"
+                    | "bind_interface"
+                    | "routing_mark"
+                    | "private_key_path"
+                    | "certificate_path"
+                    | "key_path"
+                    | "certificatefile"
+                    | "keyfile"
+                    | "certificates"
+                    | "proxysettings"
+                    | "dialerproxy"
+                    | "domain_resolver"
+                    | "download"
+                    | "plugin_path"
             ) && safe_options(x)
         }),
         Value::Array(a) => a.iter().all(safe_options),
@@ -164,9 +199,21 @@ fn candidate(src: &'static str, cfg: &Value, p: &Value) -> Option<Candidate> {
         || !safe_options(p)
         || !matches!(
             protocol,
-            "ss" | "anytls" | "trojan" | "vmess" | "vless" | "socks5" | "hysteria2" | "tuic"
+            "ss" | "anytls"
+                | "trojan"
+                | "vmess"
+                | "vless"
+                | "socks5"
+                | "hysteria2"
+                | "tuic"
+                | "hysteria"
+                | "ssr"
+                | "snell"
+                | "http"
+                | "mieru"
+                | "naive"
         )
-        || p.get("udp").is_some_and(|x| x != true)
+        || p.get("udp").is_some_and(|x| !x.is_boolean())
         || p.get("plugin").is_some_and(|x| {
             !matches!(
                 x.as_str(),
@@ -178,7 +225,8 @@ fn candidate(src: &'static str, cfg: &Value, p: &Value) -> Option<Candidate> {
     }
     let mut proxy = p.clone();
     proxy["name"] = json!("out");
-    proxy["udp"] = json!(true);
+    let udp = p.get("udp") != Some(&Value::Bool(false)) && !matches!(protocol, "http" | "naive");
+    proxy["udp"] = json!(udp);
     let mut hosts = json!({});
     if let Some(aliases) = cfg.get("hosts").and_then(|m| m.get(host)) {
         match aliases {
@@ -226,21 +274,56 @@ fn candidate(src: &'static str, cfg: &Value, p: &Value) -> Option<Candidate> {
         source: src,
         name: name.into(),
         protocol: protocol.into(),
-        uot: protocol == "ss" && p.pointer("/smux/enabled") != Some(&Value::Bool(true)),
+        uot: true,
+        udp,
     };
     Some(Candidate {
         node,
+        family: Family::Clash,
         proxy,
         hosts,
         dns,
     })
 }
 impl Candidate {
-    pub(crate) fn config(mut self, mode: Mode, port: u16) -> Option<Vec<u8>> {
-        if mode != Mode::Node {
-            if !self.node.uot {
-                return None;
+    // Prefer an actual version switch. Otherwise frame packets over the
+    // outbound's TCP stream, never pass a made-up field to the engine.
+    pub fn needs_bridge(&self, mode: Mode) -> bool {
+        if mode == Mode::Node {
+            return false;
+        }
+        if !self.node.udp {
+            return true;
+        }
+        match (self.family, self.node.protocol.as_str()) {
+            (Family::Clash, "ss") => {
+                self.proxy.pointer("/smux/enabled") == Some(&Value::Bool(true))
             }
+            (Family::SingBox, "socks" | "shadowsocks") => {
+                self.proxy.pointer("/multiplex/enabled") == Some(&Value::Bool(true))
+            }
+            (Family::Clash | Family::SingBox, "anytls") => mode != Mode::Uot2,
+            _ => true,
+        }
+    }
+    pub(crate) fn bridge_target(&self, mode: Mode) -> Option<crate::uot::Stream> {
+        if !self.needs_bridge(mode) {
+            return None;
+        }
+        let mut target = crate::uot::Stream::new(mode)?;
+        if self.family == Family::SingBox {
+            target.name = crate::uot::LOCAL_ALIAS;
+        }
+        Some(target)
+    }
+    pub(crate) fn config(mut self, mode: Mode, port: u16) -> Option<Vec<u8>> {
+        if (mode == Mode::Node && !self.node.udp) || (mode != Mode::Node && !self.node.uot) {
+            return None;
+        }
+        if self.family != Family::Clash {
+            return outbound::config(self, mode, port);
+        }
+        if mode != Mode::Node && !self.needs_bridge(mode) && self.node.protocol == "ss" {
             self.proxy["udp-over-tcp"] = json!(true);
             self.proxy["udp-over-tcp-version"] = json!(if mode == Mode::Uot1 { 1 } else { 2 });
         }
@@ -287,25 +370,42 @@ fn walk(mut f: impl FnMut(Candidate)) {
             visit(source, &cfg, &mut f)
         }
     }
+    outbound::walk(&mut f);
 }
-pub fn nodes() -> Vec<Node> {
+// Two portable profiles can give the same public identity different secrets.
+// Never let file enumeration order choose credentials for a saved node.
+fn unique_nodes(scan: impl FnOnce(&mut dyn FnMut(Candidate))) -> Vec<Node> {
+    let mut seen = HashSet::new();
+    let mut ambiguous = HashSet::new();
     let mut out = Vec::new();
-    walk(|c| {
-        if out.len() < 2048 {
+    scan(&mut |c| {
+        if seen.contains(&c.node.id) {
+            ambiguous.insert(c.node.id);
+        } else if out.len() < 2048 {
+            seen.insert(c.node.id.clone());
             out.push(c.node)
         }
     });
+    out.retain(|n| !ambiguous.contains(&n.id));
     out
+}
+pub fn nodes() -> Vec<Node> {
+    unique_nodes(|f| walk(f))
 }
 pub(crate) fn resolve(policy: &str) -> Option<(Mode, Candidate)> {
     let (mode, id) = parse(policy)?;
     let mut found = None;
+    let mut ambiguous = false;
     walk(|c| {
-        if c.node.id == id {
-            found = Some((mode, c))
+        if c.node.id == id && found.replace((mode, c)).is_some() {
+            ambiguous = true;
         }
     });
-    found
+    if ambiguous {
+        None
+    } else {
+        found
+    }
 }
 #[cfg(test)]
 #[path = "../../../tests/rust/voice_catalog.rs"]

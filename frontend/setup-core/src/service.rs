@@ -160,7 +160,8 @@ pub async fn configure_chatroute(
     let _: serde_json::Value = action(
         state,
         Action::ChatRoute,
-        serde_json::json!({"remove":remove,"port":port,"rtc":rtc,"quic":quic,"udpRoute":udp_route.unwrap_or_default()}),
+        serde_json::json!({"remove":remove,"port":port,"rtc":rtc,"quic":quic,
+            "udpRoute":udp_route.as_deref().unwrap_or(if rtc || quic { "uot1" } else { "" })}),
         0,
     )
     .await?;
@@ -175,7 +176,10 @@ pub async fn chatroute_nodes(state: &NativeState) -> Reply {
     }
     state.run(move |paths| {
         if paths.is_some() || cfg!(feature = "test-harness") {
-            return Ok(serde_json::json!([{"id":"a".repeat(64),"name":"Sample","source":"Mihomo","protocol":"ss","uot":true}]));
+            return Ok(serde_json::json!([
+                {"id":"a".repeat(64),"name":"Sample","source":"Xray","protocol":"vless","udp":true,"uot":true},
+                {"id":"b".repeat(64),"name":"TCP","source":"sing-box","protocol":"http","udp":false,"uot":true}
+            ]));
         }
         Ok(serde_json::json!(voice_route::nodes()))
     }).await

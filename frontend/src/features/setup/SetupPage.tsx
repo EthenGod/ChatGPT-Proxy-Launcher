@@ -15,7 +15,7 @@ import { useSetupValidation } from './useSetupValidation'
 import { ArgumentPreview } from './ArgumentPreview'
 import { SetupSkeleton, useDelayedLoading } from './SetupSkeleton'
 import { FeedbackDialog } from './FeedbackDialog'
-import { UdpRoute, validUdpRoute } from './UdpRoute'
+import { defaultUdpRoute, UdpRoute, UdpSwitches, validUdpRoute } from './UdpRoute'
 import { SetupStatus, type OperationIssue } from './SetupStatus'
 import type { ListedProgram, SaveResult, SetupService, WindowHost } from './contract'
 import { canUpdateInstalled, SetupUpdates } from './SetupUpdates'
@@ -108,7 +108,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
   const [routePort, setRoutePort] = useState('')
   const [routeRtc, setRouteRtc] = useState(false)
   const [routeQuic, setRouteQuic] = useState(false)
-  const [udpRoute, setUdpRoute] = useState('')
+  const [udpRoute, setUdpRoute] = useState(defaultUdpRoute)
   const [checkingUdp, setCheckingUdp] = useState(false)
   const routeUdp = routeRtc || routeQuic
   const [routeError, setRouteError] = useState<MessageKey>()
@@ -353,7 +353,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setRoutePort(options && /^(127\.0\.0\.1|localhost)$/i.test(options.host) ? options.port : '')
     setRouteRtc(false)
     setRouteQuic(false)
-    setUdpRoute('')
+    setUdpRoute(defaultUdpRoute)
     setRouteError(undefined)
     openDialog(registered ? 'route-remove' : 'route-add')
   }
@@ -363,7 +363,7 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
     setRouteError(undefined)
     try {
       await service.configureChatRoute({ remove, port: remove ? 0 : Number(routePort), rtc: !remove && routeRtc, quic: !remove && routeQuic,
-        ...(!remove && routeUdp && udpRoute ? { udpRoute } : {}) })
+        ...(!remove && routeUdp ? { udpRoute } : {}) })
       if (!alive.current) return
       setDialogOpen(false)
       setSnapshot(current => current && { ...current, chatRoute: !remove })
@@ -728,10 +728,13 @@ export function SetupPage({ service, host, scenarioControls, onLanguageChange, s
         <TextField label={t('ui.chatroute.port')} inputMode="numeric" value={routePort} disabled={busy || checkingUdp}
           error={routePort && portErrorKey(routePort) ? t('ui.invalid.port') : undefined}
           onChange={event => { setRoutePort(event.currentTarget.value); setRouteError(undefined) }} />
-        <Toggle label="WebRTC" checked={routeRtc} disabled={busy || checkingUdp}
-          onChange={value => { setRouteRtc(value); if (!value && !routeQuic) setUdpRoute(''); setRouteError(undefined) }} />
-        <Toggle label="QUIC" checked={routeQuic} disabled={busy || checkingUdp}
-          onChange={value => { setRouteQuic(value); if (!value && !routeRtc) setUdpRoute(''); setRouteError(undefined) }} />
+        <UdpSwitches rtc={routeRtc} quic={routeQuic} disabled={busy || checkingUdp}
+          onChange={(key, value) => {
+            if (key === 'rtc') setRouteRtc(value)
+            else setRouteQuic(value)
+            if (!value && !(key === 'rtc' ? routeQuic : routeRtc)) setUdpRoute(defaultUdpRoute)
+            setRouteError(undefined)
+          }} />
         {routeUdp && service.testChatRouteUdp && <UdpRoute value={udpRoute} port={portErrorKey(routePort) ? 0 : Number(routePort)}
           disabled={busy || checkingUdp} service={service} t={t} onBusy={setCheckingUdp}
           onChange={value => { setUdpRoute(value); setRouteError(undefined) }} />}

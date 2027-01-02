@@ -155,7 +155,7 @@ inline void NormalizeRoute(Json& manifest) {
             if (settings[3].At(L"key").String() != L"udpRoute" ||
                 !route::ValidUdpPolicy(settings[3].At(L"default").String(69)))
                 throw automation::Invalid("invalid-route-policy");
-            settings[3][L"default"] = Json(L"");
+            settings[3][L"default"] = Json(manifest.At(L"version").String()==L"0.6.0" ? L"" : L"uot1");
         }
         settings[0][L"default"] = Json::Number(1080);
         settings[1][L"default"] = Json(false);

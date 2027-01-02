@@ -110,7 +110,7 @@ inline void Configure(const Paths& paths, const Json& request, bool isolated, ui
     const bool remove = request.At(L"remove").Bool();
     const auto port = static_cast<USHORT>(request.At(L"port").Integer(remove ? 0 : 1, remove ? 0 : 65535));
     const bool rtc = request.At(L"rtc").Bool(), quic = request.At(L"quic").Bool();
-    const auto policy = request.Has(L"udpRoute") ? request.At(L"udpRoute").String(69) : L"";
+    const auto policy = request.Has(L"udpRoute") ? request.At(L"udpRoute").String(69) : (rtc || quic ? L"uot1" : L"");
     if (!route::ValidUdpPolicy(policy) || (!policy.empty() && !rtc && !quic)) throw IoError(ERROR_INVALID_PARAMETER);
     if (remove && (rtc || quic)) throw IoError(ERROR_INVALID_PARAMETER);
     const auto root = Join(paths.defaultDirectory, L"ChatRoute");

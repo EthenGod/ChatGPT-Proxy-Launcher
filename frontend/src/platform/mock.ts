@@ -136,7 +136,10 @@ export class MockSetupService implements PreviewSetupService {
       tasks: this.scenario === 'warnings' ? ['startup', 'restart'] : [] }
   }
   async chatRouteNodes() {
-    return [{ id: 'a'.repeat(64), source: 'Mihomo', name: 'Sample', protocol: 'ss', uot: true }]
+    return [
+      { id: 'a'.repeat(64), source: 'Xray', name: 'Sample', protocol: 'vless', udp: true, uot: true },
+      { id: 'b'.repeat(64), source: 'sing-box', name: 'TCP', protocol: 'http', udp: false, uot: true },
+    ]
   }
   async testChatRouteUdp() {
     return { tls: 48, quic: null, quicReply: true, stun: 62, binding443: 51, sample: true }

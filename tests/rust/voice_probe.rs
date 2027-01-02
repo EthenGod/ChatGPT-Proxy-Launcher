@@ -71,6 +71,7 @@ fn selective_fallback_only_for_failed_ports() {
             let result = choose(
                 enabled,
                 1080,
+                false,
                 |port, mask, _| match port {
                     1080 => {
                         assert_eq!(mask, enabled);
@@ -94,11 +95,31 @@ fn selective_fallback_only_for_failed_ports() {
         }
     }
     assert_eq!(
-        choose(1, 1080, |_, m, _| m, || Ok(((), 1081))),
+        choose(1, 1080, false, |_, m, _| m, || Ok(((), 1081))),
         Err("probe")
     );
     assert_eq!(
-        choose::<()>(2, 1080, |_, m, _| m, || Err("missing")),
+        choose::<()>(2, 1080, false, |_, m, _| m, || Err("missing")),
         Err("missing")
+    );
+    for blocked in 0..=3 {
+        let result = choose(
+            3,
+            1080,
+            true,
+            |port, m, _| {
+                if port == 1080 {
+                    m
+                } else {
+                    blocked
+                }
+            },
+            || Ok(((), 1081)),
+        );
+        assert_eq!(result, Ok((blocked != 3).then_some(((), 3 & !blocked))));
+    }
+    assert_eq!(
+        choose::<()>(1, 1080, true, |_, m, _| m, || Err("port")),
+        Ok(None)
     );
 }

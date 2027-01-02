@@ -100,13 +100,15 @@ inline bool LegacyRoute(const chain::Entry& entry, Json& manifest, const Json& o
     settings.at(0)[L"default"]=Json::Number(port);
     settings.at(1)[L"default"]=Json(rtc!=0);
     settings.at(2)[L"default"]=Json(quic!=0);
+    if (!rtc && !quic) settings.at(3)[L"default"]=Json(L"");
     next[L"config"][L"requestElevation"]=Json(true);
     manifest=std::move(next);
     return true;
 }
 inline bool UpgradeRouteSettings(const chain::Entry& entry, Json& manifest, const Json& overrides, bool isolated) {
+    const bool hasPolicy=entry.version==L"0.6.0";
     if (entry.schema!=2 || !chatroute::Available(isolated) ||
-        (entry.version!=L"0.5.0" && entry.version!=L"0.5.1" && entry.version!=L"0.5.2" && entry.version!=L"0.5.3"))
+        (!hasPolicy && entry.version!=L"0.5.0" && entry.version!=L"0.5.1" && entry.version!=L"0.5.2" && entry.version!=L"0.5.3"))
         return false;
     overrides.Fields({L"enabled",L"settings"});
     auto canonical=manifest;
@@ -114,18 +116,21 @@ inline bool UpgradeRouteSettings(const chain::Entry& entry, Json& manifest, cons
     auto next=automation::ParseJson(chatroute::Asset(107,isolated));
     auto previous=next;
     if (previous.At(L"settings").array.size()!=4) return false;
-    previous[L"settings"].array.pop_back();
+    if (!hasPolicy) previous[L"settings"].array.pop_back();
     previous[L"version"]=Json(entry.version);
     NormalizeRoute(previous);
     if (!automation::SameJson(canonical,previous) || !entry.config.At(L"requestElevation").Bool()) return false;
     const auto& old=manifest.At(L"settings").array;
     const auto dir=automation::ParentPath(entry.manifestPath);
     const auto key=chatroute::PackageKey(automation::ReadBytes(entry.target,8388608)+
-        automation::ReadBytes(Join(dir,L"companion.ui.json")),
+        automation::ReadBytes(Join(dir,L"companion.ui.json"))+
+        (hasPolicy ? route::UdpToken(old[3].At(L"default").String(69)) : std::string{}),
         static_cast<USHORT>(old[0].At(L"default").Integer(1,65535)),
         old[1].At(L"default").Bool(),old[2].At(L"default").Bool());
     if (dir!=Join(automation::ParentPath(dir),key)) return false;
-    for (size_t i=0;i<3;++i) next[L"settings"].array[i][L"default"]=old[i].At(L"default");
+    for (size_t i=0;i<old.size();++i) next[L"settings"].array[i][L"default"]=old[i].At(L"default");
+    if (!hasPolicy && !entry.config.At(L"rtc").Bool() && !entry.config.At(L"quic").Bool())
+        next[L"settings"].array[3][L"default"]=Json(L"");
     next[L"config"][L"requestElevation"]=Json(true);
     manifest=std::move(next);
     return true;

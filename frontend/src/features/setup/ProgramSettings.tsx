@@ -3,7 +3,7 @@ import { Button, ChoiceMenu, TextField, Toggle } from '../../components/controls
 import type { MessageKey, translator } from '../../i18n'
 import { chatRouteId, type FieldValue, type ListedProgram, type ProgramForm, type SetupService } from './contract'
 import { nativeIssue } from './errors'
-import { UdpRoute, validUdpRoute } from './UdpRoute'
+import { defaultUdpRoute, UdpRoute, UdpSwitches, validUdpRoute } from './UdpRoute'
 
 type Values = ProgramForm['values']
 type Props = { program: ListedProgram; service: SetupService; t: ReturnType<typeof translator>; onSaved: (revision: string) => void }
@@ -44,6 +44,7 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const fields = visibleFields(form, values)
   const route = id === chatRouteId && fields.some(f => f.key === 'udpRoute' && f.type === 'text')
   const routeUdp = values.rtc === true || values.quic === true
+  const grouped = route && ['rtc', 'quic'].every(key => fields.some(f => f.key === key && f.type === 'switch'))
   const invalidRoute = route && routeUdp && !validUdpRoute(String(values.udpRoute))
   const invalid = fields.find(f => f.type === 'number' && (!/^-?\d+$/.test(String(values[f.key])) ||
     Number(values[f.key]) < f.min! || Number(values[f.key]) > f.max!))
@@ -59,6 +60,9 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
     setValues(previous => {
       const updated = { ...previous, [key]: value }
       if (route && !updated.rtc && !updated.quic) updated.udpRoute = ''
+      else if (route && !previous.rtc && !previous.quic) {
+        updated.udpRoute = form.values.rtc || form.values.quic ? form.values.udpRoute! : defaultUdpRoute
+      }
       return updated
     })
   }
@@ -99,6 +103,9 @@ export function ProgramSettings({ program: { id, revision, status }, service, t,
   const checked = checker && form.checkedAt ? new Date((form.checkedAt - 11644473600) * 1000) : null
   return <div className="program-settings">
     {fields.map((f, index) => {
+      if (grouped && f.key === 'quic') return null
+      if (grouped && f.key === 'rtc') return <UdpSwitches key={f.key} rtc={values.rtc === true}
+        quic={values.quic === true} disabled={busy} onChange={update} />
       if (route && f.key === 'udpRoute') return routeUdp && <UdpRoute key={f.key} value={String(values.udpRoute)}
         port={invalid ? 0 : Number(values.socksPort)} disabled={busy} service={service} t={t}
         onBusy={setBusy} onChange={policy => update(f.key, policy)} />

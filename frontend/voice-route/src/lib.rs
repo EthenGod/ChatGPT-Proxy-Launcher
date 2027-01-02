@@ -5,6 +5,7 @@ mod core;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod probe;
+mod uot;
 pub use catalog::{nodes, parse, Mode, Node};
 pub use core::Core;
 fn hex(bytes: &[u8]) -> String {
@@ -17,6 +18,44 @@ fn hex(bytes: &[u8]) -> String {
 }
 #[cfg(feature = "diagnostics")]
 pub use diagnostics::{diagnose, Report};
+
+// A route may use the existing proxy, a single isolated node, or a UoT
+// adapter on top of either. Drop the adapter before its upstream process.
+struct Route {
+    bridge: Option<uot::Bridge>,
+    core: Option<Core>,
+    tcp: u16,
+}
+impl Route {
+    fn start(port: u16, policy: &str) -> Result<Self, &'static str> {
+        let (mode, id) = parse(policy).ok_or("missing")?;
+        let (core, wrap) = if id.is_empty() {
+            if port == 0 {
+                return Err("port");
+            }
+            (None, uot::Stream::new(mode))
+        } else {
+            let (c, wrap) = Core::start(policy)?;
+            (Some(c), wrap)
+        };
+        let tcp = core.as_ref().map_or(port, |c| c.port);
+        let bridge = wrap
+            .map(|target| uot::Bridge::start(tcp, target))
+            .transpose()
+            .map_err(|_| "port")?;
+        Ok(Self { bridge, core, tcp })
+    }
+    fn udp(&self) -> u16 {
+        self.bridge.as_ref().map_or(self.tcp, |b| b.port)
+    }
+    fn alive(&mut self) -> bool {
+        self.core.as_mut().is_none_or(Core::alive)
+            && self
+                .bridge
+                .as_ref()
+                .is_none_or(|b| b.worker.as_ref().is_some_and(|h| !h.is_finished()))
+    }
+}
 
 #[cfg(not(feature = "diagnostics"))]
 mod controller {
@@ -46,6 +85,7 @@ mod controller {
     pub(super) fn choose<T>(
         enabled: u8,
         port: u16,
+        follow_current: bool,
         check: impl Fn(u16, u8, Duration) -> u8,
         start: impl FnOnce() -> Result<(T, u16), &'static str>,
     ) -> Result<Option<(T, u8)>, &'static str> {
@@ -53,11 +93,19 @@ mod controller {
         if missing == 0 {
             return Ok(None);
         }
-        let (core, backup) = start()?;
-        if check(backup, missing, Duration::from_millis(4200)) != 0 {
+        let (core, backup) = match start() {
+            Ok(route) => route,
+            Err(_) if follow_current => return Ok(None),
+            Err(code) => return Err(code),
+        };
+        let failed = check(backup, missing, Duration::from_millis(4200));
+        // A working voice route must survive a blocked 443 probe. A user-
+        // specified replacement still has to pass its full preflight.
+        if failed != 0 && !follow_current {
             return Err("probe");
         }
-        Ok(Some((core, missing)))
+        let switched = missing & !failed;
+        Ok((switched != 0).then_some((core, switched)))
     }
 
     // Only the ordinary controller calls this once per new session. The elevated
@@ -70,11 +118,11 @@ mod controller {
         enabled: u8,
         chosen: *mut u16,
         replaced: *mut u8,
-    ) -> *mut Core {
+    ) -> *mut Route {
         if key.is_null()
             || chosen.is_null()
             || replaced.is_null()
-            || len != 69
+            || !matches!(len, 4 | 69)
             || port == 0
             || !(1..=3).contains(&enabled)
         {
@@ -85,13 +133,13 @@ mod controller {
         let Ok(policy) = std::str::from_utf8(std::slice::from_raw_parts(key, len)) else {
             return null_mut();
         };
-        if parse(policy).is_none() {
+        let Some((_, id)) = parse(policy) else {
             return null_mut();
-        }
+        };
         let result = std::panic::catch_unwind(|| {
-            choose(enabled, port, failed, || {
-                let core = Core::start(policy)?;
-                let backup = core.port;
+            choose(enabled, port, id.is_empty(), failed, || {
+                let core = Route::start(port, policy)?;
+                let backup = core.udp();
                 Ok((core, backup))
             })
         });
@@ -104,7 +152,7 @@ mod controller {
                 if !c.alive() {
                     return null_mut();
                 }
-                *chosen = c.port;
+                *chosen = c.udp();
                 *replaced = mask;
                 Box::into_raw(Box::new(c))
             }
@@ -112,11 +160,19 @@ mod controller {
         }
     }
     #[no_mangle]
-    unsafe extern "C" fn chatroute_udp_handle(p: *const Core) -> *mut std::ffi::c_void {
-        (*p).child.as_raw_handle()
+    unsafe extern "C" fn chatroute_udp_handle(p: *const Route) -> *mut std::ffi::c_void {
+        let route = &*p;
+        if let Some(c) = &route.core {
+            return c.child.as_raw_handle();
+        }
+        route
+            .bridge
+            .as_ref()
+            .and_then(|b| b.worker.as_ref())
+            .map_or(null_mut(), AsRawHandle::as_raw_handle)
     }
     #[no_mangle]
-    unsafe extern "C" fn chatroute_udp_close(p: *mut Core) {
+    unsafe extern "C" fn chatroute_udp_close(p: *mut Route) {
         if !p.is_null() {
             drop(Box::from_raw(p))
         }

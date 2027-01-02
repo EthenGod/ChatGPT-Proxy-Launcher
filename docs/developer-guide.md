@@ -172,7 +172,7 @@ Send-CglReply -Context $context -Status ready
 | [frontend/setup-core/](../frontend/setup-core/) | 配置器公共 Rust 包，编译同一份 C++ 部署核心 |
 | [frontend/setup-core/src/](../frontend/setup-core/src/) | 命令分流、任务队列、MCP 管理和原生调用 |
 | [frontend/voice-route/](../frontend/voice-route/) | ChatRoute 和配置器共用的 UDP 选路库 |
-| [frontend/voice-route/src/](../frontend/voice-route/src/) | 读取本机节点、启动独立代理、校验 STUN 回包和测试 ChatGPT 握手 |
+| [frontend/voice-route/src/](../frontend/voice-route/src/) | 读取 YAML 和 JSON 节点、按需启动独立代理、转发 UDP over TCP、校验 STUN 回包和测试 ChatGPT 握手 |
 | [frontend/src/](../frontend/src/) | 正式页面和模拟页面的入口 |
 | [frontend/src/assets/](../frontend/src/assets/) | 附加程序示例图标 |
 | [frontend/src/components/](../frontend/src/components/) | 共用控件、滚动和外观过渡 |

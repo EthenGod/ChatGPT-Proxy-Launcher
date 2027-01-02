@@ -2,7 +2,7 @@
 //! Fixed anonymous tests only. Do not infer an authenticated voice session from any of them.
 use crate::{
     probe::{self, left, Relay, OPENAI},
-    Core,
+    Route,
 };
 use bytes::BytesMut;
 use quinn_proto::{
@@ -178,14 +178,15 @@ pub fn diagnose(port: u16, policy: &str) -> Result<Report, &'static str> {
     let core = if policy.is_empty() {
         None
     } else {
-        Some(Core::start(policy)?)
+        Some(Route::start(port, policy)?)
     };
-    let port = core.as_ref().map(|c| c.port).unwrap_or(port);
+    let tcp = core.as_ref().map_or(port, |c| c.tcp);
+    let port = core.as_ref().map_or(port, Route::udp);
     if port == 0 {
         return Err("port");
     }
     let report = std::thread::scope(|scope| {
-        let https = scope.spawn(|| tls(port));
+        let https = scope.spawn(|| tls(tcp));
         let h3 = scope.spawn(|| {
             let mut received = false;
             (quic(port, &mut received), received)

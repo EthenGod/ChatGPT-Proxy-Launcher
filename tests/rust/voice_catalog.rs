@@ -19,13 +19,19 @@ secret: hidden
 #[test]
 fn no_credentials_or_global_settings_cross_ui() {
     let mut nodes = list(FIXTURE);
-    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes.len(), 3);
+    let disabled = nodes.pop().unwrap();
+    assert!(!disabled.node.udp && disabled.node.uot);
+    assert!(disabled.config(Mode::Node, 39102).is_none());
     let label = serde_json::to_string(&nodes[0].node).unwrap();
     for bad in ["password", "fixture-only", "test.invalid", "hidden", "8443"] {
         assert!(!label.contains(bad))
     }
     assert!(nodes[0].node.uot);
-    assert!(nodes.pop().unwrap().config(Mode::Uot1, 39102).is_none());
+    let anytls = nodes.pop().unwrap();
+    assert!(anytls.needs_bridge(Mode::Uot1));
+    assert!(!anytls.needs_bridge(Mode::Uot2));
+    assert!(anytls.config(Mode::Uot1, 39102).is_some());
     let config: Value =
         serde_json::from_slice(&nodes.pop().unwrap().config(Mode::Uot1, 39102).unwrap()).unwrap();
     assert_eq!(config["proxies"].as_array().unwrap().len(), 1);
@@ -39,13 +45,25 @@ fn no_credentials_or_global_settings_cross_ui() {
 }
 #[test]
 fn reject_ambiguous_names_and_stale_selection() {
+    let portable = unique_nodes(|push| {
+        for c in list(FIXTURE)
+            .into_iter()
+            .chain(list(&FIXTURE.replace("fixture-only", "other")))
+        {
+            push(c);
+        }
+    });
+    assert!(portable.is_empty());
     let id = list(FIXTURE)[0].node.id.clone();
     assert_eq!(
         id,
         list(&FIXTURE.replace("fixture-only", "rotated"))[0].node.id
     );
     assert_ne!(id, list(&FIXTURE.replace("8443", "8444"))[0].node.id);
-    assert!(list(&FIXTURE.replace("Test 2", "测试 一号")).is_empty());
+    assert_eq!(list(&FIXTURE.replace("Test 2", "测试 一号")).len(), 1);
+    assert_eq!(parse("uot1"), Some((Mode::Uot1, "")));
+    assert_eq!(parse("uot2"), Some((Mode::Uot2, "")));
+    assert!(parse("node").is_none() && parse("uot1-").is_none());
     assert!(decode("proxies: []\nproxies: []").is_none());
     assert!(decode("x: &x [1]\ny: *x").is_none());
     assert_eq!(
